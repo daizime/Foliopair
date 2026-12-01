@@ -643,7 +643,7 @@ export function buildAcademicPptxBuffer(deck: AcademicSlideDeck): Buffer {
     data: Buffer.from(
       `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties">
-  <Application>Foliopair Desktop</Application>
+  <Application>Foliopair</Application>
   <Slides>${slides.length}</Slides>
   <ScaleCrop>false</ScaleCrop>
   <LinksUpToDate>false</LinksUpToDate>
@@ -723,9 +723,9 @@ export function buildAcademicPptxBuffer(deck: AcademicSlideDeck): Buffer {
     name: 'ppt/theme/theme1.xml',
     data: Buffer.from(
       `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="FoliopairAcademic">
+<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Foliopair Academic">
   <a:themeElements>
-    <a:clrScheme name="FoliopairAcademic">
+    <a:clrScheme name="Foliopair Academic">
       <a:dk1><a:srgbClr val="${PALETTE.slateDark}"/></a:dk1>
       <a:lt1><a:srgbClr val="${PALETTE.white}"/></a:lt1>
       <a:dk2><a:srgbClr val="${PALETTE.navy}"/></a:dk2>
@@ -739,11 +739,11 @@ export function buildAcademicPptxBuffer(deck: AcademicSlideDeck): Buffer {
       <a:hlink><a:srgbClr val="${PALETTE.royal}"/></a:hlink>
       <a:folHlink><a:srgbClr val="6B7280"/></a:folHlink>
     </a:clrScheme>
-    <a:fontScheme name="FoliopairFonts">
+    <a:fontScheme name="Foliopair Fonts">
       <a:majorFont><a:latin typeface="Calibri"/><a:ea typeface="Microsoft YaHei UI"/><a:cs typeface=""/></a:majorFont>
       <a:minorFont><a:latin typeface="Calibri"/><a:ea typeface="Microsoft YaHei UI"/><a:cs typeface=""/></a:minorFont>
     </a:fontScheme>
-    <a:fmtScheme name="FoliopairFormats">
+    <a:fmtScheme name="Foliopair Formats">
       <a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:fillStyleLst>
       <a:lnStyleLst><a:ln w="9525"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln><a:ln w="19050"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln><a:ln w="25400"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln></a:lnStyleLst>
       <a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst>

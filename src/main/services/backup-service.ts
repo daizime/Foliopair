@@ -24,7 +24,7 @@ import {
 } from '../../shared/schemas'
 import { formatAnnotationsMarkdown } from './annotation-export'
 import type { LibraryDatabase } from './database'
-import type { DocumentService } from './document-service'
+import { validatePdfHeader, validatePdfSize, type DocumentService } from './document-service'
 import {
   RESEARCH_PROFILE_SETTINGS_KEY,
   TRANSLATION_SETTINGS_KEY,
@@ -302,7 +302,7 @@ function restoreFoldersFromBackup(
   return idMap
 }
 
-/** 打包与恢复 Foliopair 文献库。便携备份排除加密 API 密钥。 */
+/** 打包与恢复 Foliopair 文献库，兼容 Zotero / EndNote / Mendeley / Obsidian 导入格式；显式排除加密 API 密钥。 */
 export class BackupService {
   constructor(
     private readonly database: LibraryDatabase,
@@ -478,7 +478,7 @@ export class BackupService {
           `专业术语：${glossary.length} 条`,
           '',
           '如何在其他工具中使用：',
-          '- Foliopair：在文献库左下角点击「恢复备份」并选择本 .zip 文件，恢复文献、分类文件夹及专属术语表。',
+          '- Foliopair：在文献库左下角点击「恢复备份」并选择本 .zip 文件即可一键无损还原（含分类文件夹与专属术语表）。',
           '- Zotero / JabRef / Mendeley：解压后直接导入 library.bib 或 library.ris（已按分类文件夹建子目录并关联 pdfs/ 与标签）。',
           '- EndNote：解压后通过 File -> Import -> File 导入 library.ris（Reference Manager / RIS 格式）。',
           '- Obsidian / Notion：直接将 notes/ 文件夹中的分类目录与 Markdown 笔记拖入仓库。',
@@ -522,6 +522,14 @@ export class BackupService {
       throw new Error('Foliopair 备份清单解析失败。')
     }
     const manifest = backupManifestSchema.parse(parsedJson)
+    // 写入任何文献或分类前先核对清单引用的全部 PDF，避免中途失败留下半恢复状态。
+    for (const doc of manifest.documents) {
+      const pdfEntry = entries.get(doc.pdfPath)
+      if (!pdfEntry) throw new Error(`备份包缺少 PDF 文件：${doc.pdfPath}`)
+      if (!validatePdfSize(pdfEntry.byteLength) || !validatePdfHeader(pdfEntry)) {
+        throw new Error(`备份包中的 PDF 无效或超出大小限制：${doc.pdfPath}`)
+      }
+    }
 
     const folderIdMap = restoreFoldersFromBackup(this.database, manifest.folders)
 
