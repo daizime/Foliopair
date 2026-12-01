@@ -14,7 +14,7 @@ export async function createTestData(): Promise<string> {
 
 export async function launchApp(
   dataDir: string,
-  options: { deviceScaleFactor?: number; keepOnboardingOpen?: boolean } = {}
+  options: { deviceScaleFactor?: number; keepOnboardingOpen?: boolean; storageHome?: string } = {}
 ): Promise<{ app: ElectronApplication; page: Page }> {
   const factor = options.deviceScaleFactor
   if (factor !== undefined && (!Number.isFinite(factor) || factor <= 0)) {
@@ -24,10 +24,10 @@ export async function launchApp(
     ...(process.env.PAPERFLOW_EXECUTABLE ? { executablePath: process.env.PAPERFLOW_EXECUTABLE } : {}),
     args: [
       ...(process.env.PAPERFLOW_EXECUTABLE ? [] : [resolve('out/main/index.js')]),
-      '--user-data-dir=' + dataDir,
+      ...(options.storageHome ? [] : ['--user-data-dir=' + dataDir]),
       ...(factor === undefined ? [] : ['--force-device-scale-factor=' + factor])
     ],
-    env: { ...process.env, ELECTRON_RENDERER_URL: '' }
+    env: { ...process.env, ELECTRON_RENDERER_URL: '', ...(options.storageHome ? { FOLIOPAIR_TEST_STORAGE_HOME: options.storageHome } : {}) }
   })
   try {
     const page = await app.firstWindow()

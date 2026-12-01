@@ -281,11 +281,11 @@ describe('科研画像本地持久化、术语合并、提示词注入与备份�
 
       // 构造不含 researchProfile 的旧版备份并确认可正常恢复
       const entries = readZipBuffer(exported.zipBuffer)
-      const rawManifest = JSON.parse(entries.get('paperflow-backup.json')!.toString('utf8')) as Record<string, unknown>
+      const rawManifest = JSON.parse(entries.get('foliopair-backup.json')!.toString('utf8')) as Record<string, unknown>
       delete rawManifest.researchProfile
       const legacyEntries = Array.from(entries.entries()).map(([name, data]) => ({
         name,
-        data: name === 'paperflow-backup.json' ? Buffer.from(JSON.stringify(rawManifest), 'utf8') : data,
+        data: name === 'foliopair-backup.json' ? Buffer.from(JSON.stringify(rawManifest), 'utf8') : data,
         compress: !name.endsWith('.pdf')
       }))
       const legacyZip = createZipBuffer(legacyEntries)

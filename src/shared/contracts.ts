@@ -673,6 +673,17 @@ export interface ExportFolderBibtexResult {
   count: number
 }
 
+export interface ApplicationStorage {
+  directory: string
+  canMove: boolean
+}
+
+export type ApplicationUpdateStatus = { currentVersion: string } & (
+  | { status: 'current' | 'unsupported' }
+  | { status: 'available'; latestVersion: string; canInstall: boolean }
+  | { status: 'error'; message: string }
+)
+
 export interface PaperFlowAPI {
   importPdf(): Promise<ImportPdfBatchResult>
   importPdfBytes(input: ImportPdfBytesInput): Promise<ImportResult>
@@ -741,6 +752,12 @@ export interface PaperFlowAPI {
   getResearchProfile(): Promise<ResearchProfile | null>
   saveResearchProfile(input: SaveResearchProfileInput): Promise<ResearchProfile>
   setWindowTheme(theme: ReadingTheme): Promise<void>
+  getApplicationStorage(): Promise<ApplicationStorage>
+  openApplicationStorage(): Promise<void>
+  moveApplicationStorage(): Promise<boolean>
+  confirmLibraryLoaded(): Promise<string | null>
+  checkApplicationUpdate(): Promise<ApplicationUpdateStatus>
+  applyApplicationUpdate(): Promise<'installing' | 'opened'>
 }
 export const MAX_PDF_BYTES = 100 * 1024 * 1024
 
@@ -820,5 +837,11 @@ export const CHANNELS = {
   copyImageDataUrl: 'clipboard:write-image',
   getResearchProfile: 'profile:get',
   saveResearchProfile: 'profile:save',
-  setWindowTheme: 'window:set-theme'
+  setWindowTheme: 'window:set-theme',
+  getApplicationStorage: 'application:get-storage',
+  openApplicationStorage: 'application:open-storage',
+  moveApplicationStorage: 'application:move-storage',
+  confirmLibraryLoaded: 'application:library-loaded',
+  checkApplicationUpdate: 'application:check-update',
+  applyApplicationUpdate: 'application:apply-update'
 } as const

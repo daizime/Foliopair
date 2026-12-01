@@ -293,7 +293,7 @@ function safePdfFilenameFromTitle(title: string): string {
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 80)
-  return `${cleaned || 'paperflow-article'}.pdf`
+  return `${cleaned || 'foliopair-article'}.pdf`
 }
 
 function parseExpandedKeywords(rawOutput: string): string[] {
@@ -447,7 +447,7 @@ export class LiteratureSearchService {
 
     const limit = validated.limit ?? 15
     const perSourceLimit = Math.min(25, Math.max(limit, 12))
-    const headers = { 'User-Agent': 'PaperFlowDesktop/0.1.1 (Academic Reader)' }
+    const headers = { 'User-Agent': 'Foliopair (Academic Reader)' }
 
     let oaRequestUrl: string
     let oaSingleWork = false
@@ -586,7 +586,7 @@ export class LiteratureSearchService {
         {
           redirect: 'manual',
           headers: {
-            'User-Agent': 'PaperFlowDesktop/0.1.1 (Academic Reader)',
+            'User-Agent': 'Foliopair (Academic Reader)',
             Accept: 'application/pdf,*/*;q=0.8'
           }
         },
@@ -692,7 +692,7 @@ export class LiteratureSearchService {
     const validated = enrichCitationInputSchema.parse(input)
     const rawDoi = validated.doi?.trim() ?? ''
     const rawTitle = validated.title?.trim() ?? ''
-    const headers = { 'User-Agent': 'PaperFlowDesktop/0.1.1 (Academic Reader)' }
+    const headers = { 'User-Agent': 'Foliopair (Academic Reader)' }
 
     let cleanDoi = ''
     if (rawDoi) {

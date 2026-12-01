@@ -255,7 +255,7 @@ function stripTopLevelDir(normalizedPath: string): string {
 
 function shouldBeExecutable(relPath: string, executables: ReadonlySet<string>, isElf: boolean): boolean {
   if (isElf || executables.has(relPath)) return true
-  if (/^(paperflow|paperflow\.bin|chrome-sandbox|chrome_crashpad_handler)$/.test(relPath)) return true
+  if (/^(foliopair|foliopair\.bin|chrome-sandbox|chrome_crashpad_handler)$/.test(relPath)) return true
   if (/\.so(\.\d+)*$/.test(relPath)) return true
   if (/\.node$/.test(relPath)) return true
   return false
@@ -376,9 +376,9 @@ async function verifyTarGzArchive(tarGzPath: string): Promise<{ topDir: string; 
     const mode = parseTarNumber(header.subarray(100, 108)) & 0o7777
     const payload = tarBuf.subarray(offset + TAR_BLOCK_SIZE, offset + TAR_BLOCK_SIZE + size)
 
-    if (typeflag === '0' && relPath === 'paperflow') {
+    if (typeflag === '0' && relPath === 'foliopair') {
       if (!payload.subarray(0, 10).toString('utf8').startsWith('#!/bin/sh\n') || payload.includes(0x0d)) {
-        throw new Error('Linux 启动脚本 paperflow 格式无效：缺少 #!/bin/sh LF 头或包含 CR 换行符')
+        throw new Error('Linux 启动脚本 foliopair 格式无效：缺少 #!/bin/sh LF 头或包含 CR 换行符')
       }
       launcherVerified = true
     }
@@ -401,8 +401,8 @@ async function verifyTarGzArchive(tarGzPath: string): Promise<{ topDir: string; 
   }
 
   const requiredChecks: Array<{ relPath: string; mode: number; expectElf: boolean }> = [
-    { relPath: 'paperflow', mode: 0o755, expectElf: false },
-    { relPath: 'paperflow.bin', mode: 0o755, expectElf: true },
+    { relPath: 'foliopair', mode: 0o755, expectElf: false },
+    { relPath: 'foliopair.bin', mode: 0o755, expectElf: true },
     { relPath: 'chrome-sandbox', mode: 0o755, expectElf: true },
     { relPath: 'chrome_crashpad_handler', mode: 0o755, expectElf: true },
     { relPath: 'resources/app.asar', mode: 0o644, expectElf: false },
@@ -428,7 +428,7 @@ async function verifyTarGzArchive(tarGzPath: string): Promise<{ topDir: string; 
     }
   }
   if (!launcherVerified) {
-    throw new Error('Linux 包未校验到有效 POSIX 启动脚本 paperflow')
+    throw new Error('Linux 包未校验到有效 POSIX 启动脚本 foliopair')
   }
 
   return { topDir, entries }
@@ -452,7 +452,7 @@ async function main(): Promise<void> {
   }
 
   const zipPath = await ensureLinuxElectronZip(electronPkg.version, expectedSha256)
-  const zipAudit = await inspectZipUnixMetadata(zipPath, 'paperflow.bin')
+  const zipAudit = await inspectZipUnixMetadata(zipPath, 'foliopair.bin')
   if (zipAudit.symlinks.length > 0 && process.platform === 'win32') {
     throw new Error(
       `Electron Linux ZIP 包含符号链接，Windows NTFS 解压可能失真:\n${zipAudit.symlinks.join('\n')}`

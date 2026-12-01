@@ -30,7 +30,7 @@ function digest(value: unknown): string { return createHash('sha256').update(JSO
 function configDigest(config: CliConfiguration): string {
   return digest([config.preset, config.command, config.model, config.extraArgs, config.timeoutSec])
 }
-export function cliArgumentTemplate(config: CliConfiguration, outputPath = '<PaperFlow 临时输出文件>'): string[] {
+export function cliArgumentTemplate(config: CliConfiguration, outputPath = '<Foliopair 临时输出文件>'): string[] {
   if (config.preset === 'codex') {
     return ['exec', '--skip-git-repo-check', '--sandbox', 'read-only', '--ephemeral', '-o', outputPath,
       ...(config.model ? ['-m', config.model] : []), ...config.extraArgs, '-']
@@ -53,7 +53,9 @@ async function executableIdentity(executable: string): Promise<ExecutableIdentit
 }
 
 function fingerprint(config: CliConfiguration, identity: ExecutableIdentity): string {
-  return digest([configDigest(config), identity.path, identity.sha256, cliArgumentTemplate(config)])
+  // 已保存的授权使用此固定占位符参与哈希。
+  const args = cliArgumentTemplate(config, '<PaperFlow 临时输出文件>')
+  return digest([configDigest(config), identity.path, identity.sha256, args])
 }
 
 /** 授权记录独立于可由 renderer 保存的配置；执行路径只核验，绝不后台弹框。 */

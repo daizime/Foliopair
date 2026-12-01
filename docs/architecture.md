@@ -1,4 +1,4 @@
-# Foliopair（原 PaperFlow）架构说明
+# Foliopair 架构说明
 
 > 更新注记（`v0.2.1`，2026-11-28）：界面与品牌已更名为 **Foliopair**，同时保持底层 `PaperFlow` 数据目录（`appId: org.paperflow.desktop`、`userData/PaperFlow`、`paperflow.sqlite`、`paperflow-backup.json`）与 `window.paperflow` 桥接契约向后兼容；当前 Preload 已扩展至 **67** 个冻结 `window.paperflow` 业务 API（新增 `setWindowTheme` 联动无框主题标题栏）、SQLite `PRAGMA user_version = 7` 七张表（含 `doc.summary.v1:*` 文档摘要缓存），新增单/双栏版面保真分段翻译（右对齐与零遮挡重排）、跨页/跨批次语义上下文连贯翻译（`translation-context.ts`）、自定义快捷键、按 Base URL 绑定密钥及本机 CLI 执行系统授权确认。安全沙盒策略、协议校验与 `--publish never` 构建约束保持不变。
 
@@ -58,7 +58,7 @@ flowchart LR
 
 ## IPC 业务契约
 
-`src/shared/contracts.ts` 的 `PaperFlowAPI` 通过 `contextBridge` 暴露十六个业务方法。PDF 字节是 `Uint8Array`，界面不会获得文献绝对路径、内部文件名或原始 API 密钥。
+`src/shared/contracts.ts` 的 `PaperFlowAPI` 通过 `contextBridge` 暴露业务方法。PDF 字节是 `Uint8Array`。数据存储页面可读取当前数据目录，PDF 读取仍以文献 ID 为参数。
 
 | API | channel | 校验与行为 |
 | --- | --- | --- |
@@ -83,19 +83,19 @@ flowchart LR
 
 ## 本地存储与导入一致性
 
-默认文件位于 Electron `app.getPath('userData')`：
+应用使用 Electron `app.getPath('userData')` 作为文献与配置的根目录。
 
 ```text
 userData/
-  paperflow.sqlite
-  paperflow.sqlite-wal / paperflow.sqlite-shm  （数据库打开时可能存在）
+  foliopair.sqlite
+  foliopair.sqlite-wal / foliopair.sqlite-shm  （数据库打开时可能存在）
   library/
     <UUID>.pdf
 ```
 
-主进程支持绝对路径的 `--user-data-dir` 启动参数，供隔离测试或本机自选数据目录使用；renderer 不提供路径配置接口。数据库不写入安装目录。
+主进程按显式 `--user-data-dir`、本机目录配置、旧版文献库、新版默认目录的顺序选择数据目录。Windows 安装器将数据路径存入 `%LOCALAPPDATA%\Foliopair\data-dir.txt`。应用内迁移由主进程打开原生目录选择器，重启时校验复制件，并在新文献库加载成功后清理与来源快照相符的旧文件。旧版数据库在迁移后使用新版文件名。
 
-`PRAGMA user_version = 2` 管理建表与非破坏升级事务（支持从 `v0` 全新初始化以及从 `v1` 平滑升级并保留已有文献与阅读进度；拒绝未来未知版本）。启用外键、WAL、5 秒 busy timeout。核心业务表共四张：
+`PRAGMA user_version = 7` 管理建表与非破坏升级事务。启用外键、WAL 和 5 秒 busy timeout。基础存储表包括下面几张。
 
 | 表 | 字段与约束 |
 | --- | --- |

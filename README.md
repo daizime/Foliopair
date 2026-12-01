@@ -1,8 +1,8 @@
 # Foliopair
 
-**原名 PaperFlow · 面向科研论文的本地安全隔离双语 PDF 阅读器 · `AGPL-3.0-only` · `Windows x64 / Linux x64`**
+**面向科研论文的本地安全隔离双语 PDF 阅读器 · `AGPL-3.0-only` · `Windows x64 / Linux x64`**
 
-Foliopair（原 PaperFlow）基于 **Electron 44 + React 19 + TypeScript + PDF.js 6.4 + SQLite（better-sqlite3）** 构建，聚焦「**本地优先、版面保真、安全隔离、兼容主流学术工作流**」的论文精读体验（为保障历史版本平滑升级，底层仍兼容沿用 `PaperFlow` 数据目录、`paperflow.sqlite`、`paperflow-backup.json` 与 `window.paperflow` 桥接契约）：
+Foliopair 基于 **Electron 44 + React 19 + TypeScript + PDF.js 6.4 + SQLite（better-sqlite3）** 构建，面向本地优先、版面保真、安全隔离的论文精读工作流。
 
 - 文献库存储、多级学科分类整理、PDF 版面解析、自动大纲、图表裁剪速览、引用提取与便携备份全部运行在**本地且不依赖大模型**；
 - 双语翻译、划句 AI 伴读、AI 论文对话、学术技能与摘要速览通过 Electron 主进程受控代理接入 **OpenAI 兼容 API**（DeepSeek / OpenAI / 本机 Ollama 等）或 **本机 AI CLI**（Codex CLI / Gemini CLI / 自定义 CLI），译文与对话记录持久化缓存于本地 SQLite，API Key 按完整 Base URL 绑定并经系统安全模块 `safeStorage` 加密保存；
@@ -38,7 +38,7 @@ Foliopair（原 PaperFlow）基于 **Electron 44 + React 19 + TypeScript + PDF.j
 - **混合式 AI 论文对话助手**：支持在可拖拽改尺寸悬浮窗与右侧抽屉间切换、多栏焦点/全部打开文献/自由对话上下文、流式输出、`停止/重新生成`、`[P.N]` 页码点击回跳与一键存为批注笔记。
 - **学术技能、自定义技能与 `.pptx` 导出**：内置 4 项科研技能（`FOCUS`、`组会汇报`、`相关工作`、`多篇对比`）并支持自定义学术技能与组会 PPT 预览/原生 `.pptx` 导出。
 - **划句批注、图表速览、大纲与引用**：黄/绿/蓝/粉四色 PDF 高亮与右侧批注抽屉；`Fig. N` / `Table N` / `[N]` 画幅优先高清截图速览与一键复制；无书签 PDF 自动章节大纲；以及支持 OpenAlex / DOI 元数据补全的 **BibTeX / IEEE / GB/T 7714 / RIS** 一键复制和整库/分类 `.bib` 批量导出。
-- **自定义快捷键面板**：按 `?` 查看并自定义全部阅读快捷键（`T`、`V`、`B`、`O`、`A`、`C`、`I`、`H`、`Ctrl+F`、`←/→`、`Esc` 等）。
+- **自定义快捷键**：通过顶栏齿轮进入「应用设置 → 快捷键」，也可按 `?` 直达。支持阅读主题、视图、文献库、批注、图片速览等操作的按键绑定。
 
 ### 5. 适配主流文献阅读器的一键备份与恢复（`.zip`）
 在文献库底部点击「一键备份 / 恢复备份」，内置零外部依赖的标准 PKZIP 引擎（UTF-8 文件名、CRC32 校验、Zip-Slip 路径防护与体积/条目上限），将整库打包为单个便携 `.zip` 文件：
@@ -49,7 +49,7 @@ Foliopair（原 PaperFlow）基于 **Electron 44 + React 19 + TypeScript + PDF.j
 | `library.bib` | 标准 BibTeX（含 `file` 附件路径与 `keywords` 标签），可直接导入 **Zotero / JabRef / Mendeley** |
 | `library.ris` | 标准 RIS 格式（含 `L1` 附件与 `KW` 标签），可直接导入 **EndNote / Zotero / Mendeley** |
 | `notes/*.md` | 各文献高亮与批注 Markdown 笔记，可直接拖入 **Obsidian / Notion / Logseq** |
-| `paperflow-backup.json` | Foliopair（兼容 PaperFlow）无损恢复清单（文献元数据、星标/标签、阅读进度、批注及定位框、SQLite 译文缓存与自定义术语表，支持幂等恢复） |
+| `foliopair-backup.json` | Foliopair 恢复清单（文献元数据、星标/标签、阅读进度、批注及定位框、SQLite 译文缓存与自定义术语表，支持幂等恢复和读取旧版备份） |
 
 > **安全说明**：便携 `.zip` 备份包刻意**不包含**已加密存储的翻译 API Key，防止分享或跨设备迁移备份时意外泄露个人凭据。
 
@@ -83,7 +83,7 @@ pnpm dev
 | `pnpm test:e2e` | 运行 Playwright 真实 Electron 桌面端到端测试（需先执行 `pnpm build`） |
 | `pnpm build` | 生产构建到 `out/` |
 | `pnpm dist:win` | 构建 Windows x64 NSIS 安装包 `release/Foliopair-<version>-win-x64-setup.exe`（`--publish never`） |
-| `pnpm pack:win` | 构建 Windows 解包版 `release/win-unpacked/PaperFlow.exe`（`--publish never`，保留兼容可执行文件名） |
+| `pnpm pack:win` | 构建 Windows 解包版 `release/win-unpacked/Foliopair.exe`（`--publish never`） |
 | `pnpm dist:linux` | 构建 Linux x64 便携 `.tar.gz`（`release/Foliopair-<version>-linux-x64.tar.gz`，支持跨平台构建并校验 Electron SHA-256 与 POSIX 权限） |
 | `pnpm dist:linux:deb` | 在 Ubuntu/Debian 上封装 `release/Foliopair-<version>-linux-x64.deb`（包名维持 `paperflow`、桌面入口显示为 `Foliopair`） |
 | `pnpm fixtures` | 重新生成可再分发的原创合成测试 PDF |
@@ -96,13 +96,21 @@ pnpm dev
 ## 本地数据与安全边界
 
 ### 数据目录与升级兼容
-为确保 `PaperFlow` 老用户无缝覆盖升级，默认用户数据目录仍位于 Electron `app.getPath('userData')`（Windows 通常为 `%APPDATA%/PaperFlow`，Linux 通常为 `~/.config/PaperFlow`），亦可通过启动参数 `--user-data-dir=<绝对路径>` 指定独立便携目录：
-- `paperflow.sqlite`：WAL 模式、外键开启、`user_version = 7`（支持 `v1→v7` 非破坏平滑迁移），包含 `documents`、`reader_state`、`translation_cache`、`app_settings`（含文档摘要缓存 `doc.summary.v1:*`）、`annotations`、`folders`、`chat_messages` 七张表。
-- `library/<UUID>.pdf`：本地文献副本，渲染层不接触绝对路径。
+Windows 首次安装时可分开选择程序安装目录和数据目录。默认数据目录为 `%APPDATA%\Foliopair`，Linux 默认使用 `${XDG_CONFIG_HOME:-~/.config}/Foliopair`。已存在的旧版默认文献库会继续使用原位置。`--user-data-dir=<绝对路径>` 优先于安装或应用设置中的目录，用于独立启动。
+
+- `foliopair.sqlite` 保存文献目录、分类、阅读记录、批注、译文缓存和应用配置。升级时兼容已有的 `paperflow.sqlite`。
+- `library/<UUID>.pdf` 保存文献，阅读页面通过主进程按文献 ID 读取。
+- 在「应用设置 → 数据存储」选择空文件夹后，程序关闭旧库并重启，复制和校验数据库、文献及本地设置。新库成功加载后，程序只清理与迁移快照一致的旧文献和设置文件。
+
+### 软件更新
+
+安装版启动时检查 [GitHub Releases](https://github.com/daizime/Foliopair/releases)。点击关闭后不再重复提示同一版本，发现更新版本时会再次提醒；也可在「应用设置 → 软件更新」随时手动检查。Windows 安装版点击「更新」后下载一个安装包并校验 SHA-256，覆盖安装并启动新版。Linux 与 Windows 解包版提供对应发行包下载入口，由系统工具或用户完成安装。
+
+供更新检查使用的正式发行版需要附带同版本的 `SHA256SUMS-v<version>.txt`，其中每行包含 SHA-256 和资产文件名。
 
 ### 安全隔离约定
 - 强制启用 `sandbox: true`、`contextIsolation: true`、`webSecurity: true`，禁用 `nodeIntegration`、外部页面导航、弹窗与渲染层权限请求；
-- Preload 仅暴露 67 个冻结的 `window.paperflow` 业务方法；主进程 IPC 逐一校验窗口来源、主 frame、精确协议 URL（`app://bundle`）与 Zod 入参（含剪贴板、URL 协议、私有网段防 SSRF 与 CLI 参数元字符拦截）；
+- Preload 仅暴露冻结的 `window.paperflow` 业务方法。主进程 IPC 校验窗口来源、主 frame、精确协议 URL（`app://bundle`）和 Zod 入参。
 - PDF 解析与渲染使用本地打包的 PDF.js Worker、CMaps 与 WASM，不加载任何外部 CDN，不执行 PDF 外部链接或表单脚本；外部翻译 API、余额/学术检索请求与本机 CLI 均仅在主进程服务内受控执行。
 
 ---

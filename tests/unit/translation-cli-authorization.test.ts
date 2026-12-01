@@ -88,7 +88,7 @@ describe('本机 CLI 主进程授权（只读取合成文件，绝不执行程�
   test('Codex/Gemini/自定义确切参数模板保持兼容，内部临时输出路径不影响用户配置授权', () => {
     const config = configuration()
     expect(cliArgumentTemplate({ ...config, preset: 'codex', model: 'synthetic-model', extraArgs: ['--color', 'never'] }))
-      .toEqual(['exec', '--skip-git-repo-check', '--sandbox', 'read-only', '--ephemeral', '-o', '<PaperFlow 临时输出文件>', '-m', 'synthetic-model', '--color', 'never', '-'])
+      .toEqual(['exec', '--skip-git-repo-check', '--sandbox', 'read-only', '--ephemeral', '-o', '<Foliopair 临时输出文件>', '-m', 'synthetic-model', '--color', 'never', '-'])
     expect(cliArgumentTemplate({ ...config, preset: 'gemini', model: 'synthetic-model' })).toEqual(['-m', 'synthetic-model', '--synthetic'])
   })
 })

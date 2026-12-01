@@ -1042,3 +1042,99 @@ test('主动开启双栏后预译前两页，普通打开及恢复视图不发�
     await rm(workDir, { recursive: true, force: true })
   }
 })
+
+test('翻译不可用时以悬浮窗显示错误提示，不占固定版面空间且不自动消失', async () => {
+  const server = createServer(async (req, res) => {
+    for await (const chunk of req) {
+      void chunk
+    }
+    res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8' })
+    res.end('upstream gateway unavailable')
+  })
+
+  await new Promise<void>(resolveListen => server.listen(0, '127.0.0.1', () => resolveListen()))
+  const apiBaseUrl = `http://127.0.0.1:${(server.address() as { port: number }).port}/v1`
+
+  const dataDir = await createTestData()
+  const running = await launchApp(dataDir, { deviceScaleFactor: 1 })
+  const failures: string[] = []
+  running.page.on('pageerror', error => failures.push(error.message))
+
+  try {
+    const { app, page } = running
+
+    await importFixture(app, page, 'verification/layout-analysis/' + layoutManifest.file.name)
+    await expect(page.locator('.pdf-page[data-page-number="1"]')).toHaveAttribute('data-rendered', 'true', {
+      timeout: 30000
+    })
+
+    await page.getByRole('group', { name: '视图模式', exact: true }).getByRole('button', { name: '双栏', exact: true }).click()
+    await waitForPageReady(page, 1)
+
+    const beforeError = await page.evaluate(() => {
+      const pdf = document.querySelector('.pdf-scroll')!.getBoundingClientRect()
+      const trans = document.querySelector('.translation-scroll')!.getBoundingClientRect()
+      return { pdfTop: pdf.top, transTop: trans.top }
+    })
+    expect(Math.abs(beforeError.pdfTop - beforeError.transTop)).toBeLessThanOrEqual(2)
+
+    const unconfiguredClose = page.getByRole('button', { name: '关闭未配置提示', exact: true })
+    if (await unconfiguredClose.isVisible().catch(() => false)) {
+      await unconfiguredClose.click()
+    }
+
+    await page.getByRole('button', { name: '翻译设置', exact: true }).click()
+    const settingsDialog = page.getByRole('dialog', { name: '翻译与 AI 引擎设置', exact: true })
+    await expect(settingsDialog).toBeVisible()
+    await page.getByLabel('API Base URL', { exact: true }).fill(apiBaseUrl)
+    await page.getByLabel('API 模型名称', { exact: true }).fill('mock-503-v1')
+    await page.getByLabel('API Key', { exact: true }).fill('sk-e2e-503-9999')
+    await page.getByRole('button', { name: '保存设置', exact: true }).click()
+    await expect(settingsDialog).toHaveCount(0)
+
+    const floatingError = page.getByTestId('translation-error-floating')
+    await page.waitForTimeout(400)
+    const translateBtn = page.getByRole('button', { name: '翻译本页', exact: true })
+    if ((await floatingError.count()) === 0 && (await translateBtn.isVisible().catch(() => false))) {
+      await translateBtn.click()
+    }
+
+    await expect(floatingError).toBeVisible({ timeout: 15000 })
+    await expect(floatingError).toHaveAttribute('role', 'alert')
+    await expect(floatingError).toContainText('翻译暂时不可用')
+    await expect(floatingError).toContainText('HTTP 503')
+    await expect(floatingError).not.toContainText('Error invoking remote method')
+    await expect(floatingError.locator('.translation-usage-toast__progress')).toHaveCount(0)
+
+    const layoutMetrics = await page.evaluate(() => {
+      const layer = document.querySelector('.translation-error-layer')!
+      const layerPosition = window.getComputedStyle(layer).position
+      const pdf = document.querySelector('.pdf-scroll')!.getBoundingClientRect()
+      const trans = document.querySelector('.translation-scroll')!.getBoundingClientRect()
+      return { layerPosition, pdfTop: pdf.top, transTop: trans.top }
+    })
+    expect(layoutMetrics.layerPosition).toBe('absolute')
+    expect(Math.abs(layoutMetrics.transTop - beforeError.transTop)).toBeLessThanOrEqual(1)
+    expect(Math.abs(layoutMetrics.pdfTop - layoutMetrics.transTop)).toBeLessThanOrEqual(2)
+
+    // 停顿超过一般 Toast 时长确认不会自动消失
+    await page.waitForTimeout(2200)
+    await expect(floatingError).toBeVisible()
+
+    // 手动关闭后，再点击「翻译本页」复现错误并测试「打开设置」入口
+    await floatingError.getByRole('button', { name: '关闭', exact: true }).click()
+    await expect(floatingError).toHaveCount(0)
+
+    await translateBtn.click()
+    await expect(floatingError).toBeVisible({ timeout: 15000 })
+    await floatingError.getByRole('button', { name: '打开设置', exact: true }).click()
+    await expect(floatingError).toHaveCount(0)
+    await expect(settingsDialog).toBeVisible()
+    await page.getByRole('button', { name: '关闭设置', exact: true }).click()
+
+    expect(failures).toEqual([])
+  } finally {
+    await running.app.close()
+    await new Promise<void>(resolveClose => server.close(() => resolveClose()))
+  }
+})

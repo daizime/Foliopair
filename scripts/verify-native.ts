@@ -9,7 +9,7 @@ async function verify(): Promise<void> {
   const app = await electron.launch({ args: [resolve('out/main/index.js'), '--user-data-dir=' + dataDirectory], env: { ...process.env, ELECTRON_RENDERER_URL: '' } })
   try {
     const page = await app.firstWindow()
-    await page.getByText('PaperFlow', { exact: true }).waitFor()
+    await page.getByText('Foliopair', { exact: true }).waitFor()
     console.log(await app.evaluate(() => {
       const { createRequire } = process.getBuiltinModule('node:module')
       const require = createRequire(process.cwd() + '/package.json')

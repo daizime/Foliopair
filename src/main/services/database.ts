@@ -278,9 +278,9 @@ function toPublicDocument(record: StoredDocumentRecord): DocumentRecord {
 export class LibraryDatabase {
   private readonly database: Database.Database
 
-  constructor(filename: string) {
-    if (filename !== ':memory:') mkdirSync(dirname(filename), { recursive: true })
-    this.database = new Database(filename)
+  constructor(filename: string, options?: { fileMustExist?: boolean }) {
+    if (filename !== ':memory:' && !options?.fileMustExist) mkdirSync(dirname(filename), { recursive: true })
+    this.database = new Database(filename, options)
     try {
       this.database.pragma('foreign_keys = ON')
       this.database.pragma('journal_mode = WAL')
@@ -294,7 +294,7 @@ export class LibraryDatabase {
 
   private migrate(): void {
     const version = this.database.pragma('user_version', { simple: true }) as number
-    if (version > 7) throw new Error('文献数据库版本较新，请使用更新版本的 PaperFlow。')
+    if (version > 7) throw new Error('文献数据库版本较新，请使用更新版本的 Foliopair。')
     if (version === 7) return
     this.database.transaction(() => {
       if (version < 1) {
@@ -419,6 +419,13 @@ export class LibraryDatabase {
         this.database.exec('PRAGMA user_version = 7;')
       }
     })()
+  }
+
+  verifyIntegrity(): void {
+    if (this.database.pragma('integrity_check', { simple: true }) !== 'ok' ||
+        (this.database.pragma('foreign_key_check') as unknown[]).length > 0) {
+      throw new Error('文献数据库未通过完整性校验。')
+    }
   }
 
   listDocuments(): DocumentRecord[] {
@@ -1208,7 +1215,29 @@ export class LibraryDatabase {
     return tx()
   }
 
+  /** 将 WAL 日志截断并切回 DELETE 模式，便于旧库文件安全更名为 foliopair.sqlite。 */
+  foldWalForRename(): void {
+    if (!this.database.open || this.database.memory || this.database.readonly) return
+    const [result] = this.database.pragma('wal_checkpoint(TRUNCATE)') as Array<{
+      busy: number
+      log: number
+      checkpointed: number
+    }>
+    if (result && (result.busy !== 0 || result.log !== result.checkpointed)) {
+      throw new Error('文献数据库尚有待提交的数据。')
+    }
+    this.database.pragma('journal_mode = DELETE')
+  }
+
   close(): void {
-    if (this.database.open) this.database.close()
+    if (!this.database.open) return
+    try {
+      if (!this.database.memory && !this.database.readonly) {
+        this.database.pragma('wal_checkpoint(TRUNCATE)')
+      }
+    } catch {
+      // 忽略关闭前 checkpoint 异常，仍确保关闭数据库句柄
+    }
+    this.database.close()
   }
 }

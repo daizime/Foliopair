@@ -1347,23 +1347,6 @@ export function TranslationPanel({
           aria-hidden="true"
         />
       ) : null}
-      {translationError ? (
-        <div role="alert" className="translation-header__error">
-          <span>{translationError}</span>
-          <div className="translation-header__error-actions">
-            <button
-              type="button"
-              onClick={() => {
-                onDismissTranslationError()
-                onOpenSettings()
-              }}
-            >
-              打开设置
-            </button>
-            <button type="button" onClick={onDismissTranslationError}>关闭</button>
-          </div>
-        </div>
-      ) : null}
       {staleScopeNotice && !translatingPage ? (
         <div role="status" className="translation-stale-banner" data-testid="translation-stale-scope-banner">
           <span>{staleScopeNotice}</span>
@@ -1471,6 +1454,42 @@ export function TranslationPanel({
         )}
       </div>
       {bottomPill ? <div className="translation-bottom-dock">{bottomPill}</div> : null}
+      {translationError ? (
+        <div
+          className="translation-error-layer"
+          style={{ top: `${Math.max(0, mirror.headerOffsetPx) + 12}px` }}
+        >
+          <div
+            role="alert"
+            data-testid="translation-error-floating"
+            className="translation-header__error"
+          >
+            <button
+              type="button"
+              className="translation-header__error-close"
+              aria-label="关闭错误提示"
+              onClick={onDismissTranslationError}
+            >
+              ×
+            </button>
+            <div className="translation-header__error-head">翻译暂时不可用</div>
+            <div className="translation-header__error-body">{translationError}</div>
+            <div className="translation-header__error-actions">
+              <button
+                type="button"
+                className="translation-header__error-primary"
+                onClick={() => {
+                  onDismissTranslationError()
+                  onOpenSettings()
+                }}
+              >
+                打开设置
+              </button>
+              <button type="button" onClick={onDismissTranslationError}>关闭</button>
+            </div>
+          </div>
+        </div>
+      ) : null}
       {splitDropActive ? (
         <div className="split-drop-overlay split-drop-overlay--full" aria-hidden="true">
           <div className="split-drop-overlay__badge">放到右侧形成双开对照</div>

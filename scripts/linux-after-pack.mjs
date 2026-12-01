@@ -14,18 +14,18 @@ const LAUNCHER_SCRIPT = [
   '  esac',
   'done',
   'if [ "$has_ozone" -eq 0 ] && [ -n "${DISPLAY:-}" ]; then',
-  '  exec "$DIR/paperflow.bin" --ozone-platform=x11 "$@"',
+  '  exec "$DIR/foliopair.bin" --ozone-platform=x11 "$@"',
   'fi',
-  'exec "$DIR/paperflow.bin" "$@"',
+  'exec "$DIR/foliopair.bin" "$@"',
   ''
 ].join('\n')
 
-/** 在 Linux 打包后把二进制改名为 paperflow.bin，并生成在 X11 可用时默认加 --ozone-platform=x11 的 POSIX 启动脚本。 */
+/** 在 Linux 打包后把二进制改名为 foliopair.bin，并生成在 X11 可用时默认加 --ozone-platform=x11 的 POSIX 启动脚本。 */
 export default async function afterPack(context) {
   if (context.electronPlatformName !== 'linux') return
 
-  const launcherPath = join(context.appOutDir, 'paperflow')
-  const binaryPath = join(context.appOutDir, 'paperflow.bin')
+  const launcherPath = join(context.appOutDir, 'foliopair')
+  const binaryPath = join(context.appOutDir, 'foliopair.bin')
 
   await rename(launcherPath, binaryPath)
   await writeFile(launcherPath, LAUNCHER_SCRIPT, { encoding: 'utf8', mode: 0o755 })

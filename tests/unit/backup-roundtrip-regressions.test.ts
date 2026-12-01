@@ -106,10 +106,11 @@ describe('合成文献的备份往返、旧包兼容和恢复幂等', () => {
 
   async function legacyArchive(zip: Uint8Array): Promise<Buffer> {
     const entries = readZipBuffer(zip)
-    const manifest = JSON.parse(entries.get('paperflow-backup.json')!.toString('utf8')) as BackupManifest
+    const manifest = JSON.parse(entries.get('foliopair-backup.json')!.toString('utf8')) as BackupManifest
     // 旧版 schemaVersion=1 批注不含 UUID，其余载荷保持真实生成的 PDF。
     for (const annotation of manifest.annotations) delete annotation.id
-    entries.set('paperflow-backup.json', Buffer.from(JSON.stringify(manifest), 'utf8'))
+    entries.delete('foliopair-backup.json')
+    entries.set('paperflow-backup.json', Buffer.from(JSON.stringify({ ...manifest, app: 'PaperFlow' }), 'utf8'))
     return createZipBuffer([...entries].map(([name, data]) => ({ name, data })))
   }
 

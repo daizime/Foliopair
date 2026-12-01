@@ -7,10 +7,13 @@ test('T01 真实桌面启动、安全隔离与导航阻止', async () => {
     await expect(page.getByText('尚未翻译', { exact: true })).toBeVisible()
     expect(await page.evaluate(() => typeof (globalThis as Record<string, unknown>).require)).toBe('undefined')
     expect(await page.evaluate(() => Object.keys(window.paperflow).sort())).toEqual([
+      'applyApplicationUpdate',
       'cancelAiChat',
       'cancelTranslation',
+      'checkApplicationUpdate',
       'clearChatMessages',
       'clearDocumentTranslations',
+      'confirmLibraryLoaded',
       'copyImageDataUrl',
       'copyText',
       'createAnnotation',
@@ -29,6 +32,7 @@ test('T01 真实桌面启动、安全隔离与导航阻止', async () => {
       'exportMarkdownContent',
       'exportSlideDeckPptx',
       'exportTranslationDocument',
+      'getApplicationStorage',
       'getDocumentTranslationScope',
       'getPageTranslations',
       'getProviderBalance',
@@ -48,8 +52,10 @@ test('T01 真实桌面启动、安全隔离与导航阻止', async () => {
       'listDocuments',
       'listFolders',
       'listReaderProgress',
+      'moveApplicationStorage',
       'onAiChatStream',
       'onTranslationProgress',
+      'openApplicationStorage',
       'openExternalUrl',
       'pickCliExecutable',
       'readPdfBytes',

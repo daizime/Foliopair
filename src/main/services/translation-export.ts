@@ -22,7 +22,7 @@ export function formatTranslationExportMarkdown(
   format: 'bilingual-md' | 'zh-md',
   pages: readonly ExportTranslationPage[]
 ): string {
-  const cleanTitle = title.trim() || 'PaperFlow 论文译文'
+  const cleanTitle = title.trim() || 'Foliopair 论文译文'
   const lines: string[] = [
     `# ${cleanTitle}（${format === 'bilingual-md' ? '中英对照译文' : '中文译文'}）`,
     '',
@@ -80,7 +80,7 @@ export function buildTranslationExportHtml(
   mode: 'zh-only' | 'bilingual',
   pages: readonly ExportTranslationPage[]
 ): string {
-  const cleanTitle = escapeHtml(title.trim() || 'PaperFlow 论文译文')
+  const cleanTitle = escapeHtml(title.trim() || 'Foliopair 论文译文')
   const modeLabel = mode === 'bilingual' ? '中英对照排版导出' : '中文译文排版导出'
   const sectionsHtml = pages
     .map(page => {
@@ -218,7 +218,7 @@ export function buildTranslationExportHtml(
 <body>
   <header class="doc-cover">
     <h1 class="doc-title">${cleanTitle}</h1>
-    <div class="doc-meta">PaperFlow · ${modeLabel} · 共 ${pages.length} 页</div>
+    <div class="doc-meta">Foliopair · ${modeLabel} · 共 ${pages.length} 页</div>
   </header>
   ${sectionsHtml}
 </body>
@@ -229,10 +229,10 @@ export function buildTranslationExportHtml(
  * 在隔离沙盒隐藏窗口（禁用 JS）中将排版 HTML 渲染为 A4 PDF Buffer，不依赖任何外部工具或 Python 运行时。
  */
 export async function renderTranslationHtmlToPdfBuffer(html: string): Promise<Buffer> {
-  const tempDir = mkdtempSync(join(tmpdir(), 'paperflow-pdf-export-'))
+  const tempDir = mkdtempSync(join(tmpdir(), 'foliopair-pdf-export-'))
   const htmlPath = join(tempDir, 'export.html')
   const allowedUrl = pathToFileURL(htmlPath).href
-  const partition = `paperflow-pdf-export-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+  const partition = `foliopair-pdf-export-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
   const exportSession = session.fromPartition(partition)
   exportSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
   exportSession.setPermissionCheckHandler(() => false)

@@ -95,7 +95,7 @@ import {
 } from './features/study/SelectionCompanionBar'
 import { AnnotationsDrawer } from './features/study/AnnotationsDrawer'
 import { CitationModal } from './features/study/CitationModal'
-import { ShortcutsModal } from './features/study/ShortcutsModal'
+import { ShortcutSettings } from './features/study/ShortcutSettings'
 import {
   CUSTOM_SHORTCUTS_STORAGE_KEY,
   findShortcutConflict,
@@ -120,6 +120,7 @@ import {
   matchSelectionRegionsToSentences
 } from './features/translation/sentence-alignment'
 import { buildPageTranslationContext } from './features/translation/translation-context'
+import { formatTranslationErrorMessage } from './features/translation/translation-error'
 import {
   buildPageTranslationInputs,
   buildSingleBlockTranslationInput,
@@ -132,6 +133,8 @@ import {
   type ActiveSentenceLink
 } from './features/translation/pane-translation-helpers'
 import { WorkspaceHeader, type ReadingTheme } from './features/workspace/WorkspaceHeader'
+import { ApplicationSettings, type ApplicationSettingsSection } from './features/workspace/ApplicationSettings'
+import { ApplicationUpdateNotice, ApplicationUpdateSettings, useApplicationUpdate } from './features/workspace/ApplicationUpdate'
 import { WorkspaceTabsBar, type ReaderViewMode } from './features/workspace/WorkspaceTabsBar'
 import { UsageToastLayer } from './features/workspace/UsageToastLayer'
 import {
@@ -245,6 +248,15 @@ function getBlockPlainText(block: PageLayoutResult['blocks'][number]): string {
 
 export default function App(): React.JSX.Element {
   const library = useLibrary()
+  const { loading: libraryLoading, loadError: libraryLoadError, reportNotice: reportLibraryNotice } = library
+  const confirmedLibraryLoad = useRef(false)
+  useEffect(() => {
+    if (libraryLoading || libraryLoadError || confirmedLibraryLoad.current) return
+    confirmedLibraryLoad.current = true
+    void window.paperflow.confirmLibraryLoaded().then(notice => {
+      if (notice) reportLibraryNotice(notice)
+    }).catch(() => {})
+  }, [libraryLoading, libraryLoadError, reportLibraryNotice])
   const [dropActive, setDropActive] = useState(false)
   const [libraryCollapsed, setLibraryCollapsed] = useState(false)
   const [libraryWidthPx, setLibraryWidthPx] = useState<number>(() => {
@@ -302,7 +314,8 @@ export default function App(): React.JSX.Element {
     initialQuery?: string
     initialTags?: string[]
   }>({ open: false })
-  const [shortcutsOpen, setShortcutsOpen] = useState(false)
+  const [appSettingsSection, setAppSettingsSection] = useState<ApplicationSettingsSection | null>(null)
+  const appUpdate = useApplicationUpdate()
   const [shortcutOverrides, setShortcutOverrides] = useState<ShortcutOverrides>(() =>
     loadStoredShortcuts(typeof localStorage !== 'undefined' ? localStorage : null, CUSTOM_SHORTCUTS_STORAGE_KEY)
   )
@@ -1417,11 +1430,7 @@ export default function App(): React.JSX.Element {
     }
   }, [selectedDocumentId, visibleTranslationPages, effectivePrimaryViewMode, loadPageCache])
 
-  // 翻页时清理前一页遗留的翻译错误横幅，并预读邻近页 SQLite 缓存
-  useEffect(() => {
-    setTranslationError(null)
-  }, [mirrorState.currentPage])
-
+  // 预读邻近页 SQLite 缓存
   useEffect(() => {
     if (!selectedDocumentId || mirrorState.pageCount <= 0) return
     const minPage = Math.max(1, mirrorState.currentPage - 1)
@@ -1460,7 +1469,7 @@ export default function App(): React.JSX.Element {
         if (selectedDocumentIdRef.current !== targetDocumentId) return
         setTranslationsByPage(prev => mergePageTranslationRecords(prev, pageNumber, result.items))
       } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : String(err)
+        const message = formatTranslationErrorMessage(err)
         if (!/已取消/.test(message)) {
           handleTranslationErrorToast(message)
         }
@@ -1585,7 +1594,7 @@ export default function App(): React.JSX.Element {
         if (selectedDocumentIdRef.current !== targetDocumentId) return
         setTranslationsByPage(prev => mergePageTranslationRecords(prev, pageNumber, result.items))
       } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : String(err)
+        const message = formatTranslationErrorMessage(err)
         if (!/已取消/.test(message)) {
           handleTranslationErrorToast(message)
         }
@@ -1780,7 +1789,7 @@ export default function App(): React.JSX.Element {
           library.reportNotice(`连续翻译已完成（已自动跳过自第 ${skippedFromPage} 页起的参考文献页）。`)
         }
       } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : String(err)
+        const message = formatTranslationErrorMessage(err)
         if (!/已取消/.test(message)) {
           handleTranslationErrorToast(message)
         }
@@ -2238,7 +2247,7 @@ export default function App(): React.JSX.Element {
           })
         }
       } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : String(err)
+        const message = formatTranslationErrorMessage(err)
         if (!/已取消/.test(message)) {
           handleTranslationErrorToast(message)
           if (selectedDocumentIdRef.current === targetDocId) {
@@ -2730,7 +2739,7 @@ export default function App(): React.JSX.Element {
           annotationId: created.id
         })
       } catch (err: unknown) {
-        setTranslationError(err instanceof Error ? err.message : String(err))
+        setTranslationError(formatTranslationErrorMessage(err))
       } finally {
         setSavingAnnotation(false)
       }
@@ -2791,7 +2800,7 @@ export default function App(): React.JSX.Element {
             quoteText: snapshot.quoteText,
             pageNumber: snapshot.pageNumber,
             answer: null,
-            error: err instanceof Error ? err.message : String(err)
+            error: formatTranslationErrorMessage(err)
           })
         })
     },
@@ -2839,7 +2848,7 @@ export default function App(): React.JSX.Element {
         return next
       })
     } catch (err: unknown) {
-      setTranslationError(err instanceof Error ? err.message : String(err))
+      setTranslationError(formatTranslationErrorMessage(err))
     } finally {
       setSavingAnnotation(false)
     }
@@ -3579,8 +3588,8 @@ export default function App(): React.JSX.Element {
     const onKeyDown = (event: KeyboardEvent): void => {
       if (onboardingOpen || event.defaultPrevented) return
       if (event.key === 'Escape') {
-        if (shortcutsOpen) {
-          setShortcutsOpen(false)
+        if (appSettingsSection) {
+          setAppSettingsSection(null)
         } else if (citationOpen) {
           setCitationOpen(false)
         } else if (!settingsOpen) {
@@ -3607,11 +3616,11 @@ export default function App(): React.JSX.Element {
       if (matchesShortcutEvent(event, shortcuts.toggleShortcuts)) {
         event.preventDefault()
         setCitationOpen(false)
-        setShortcutsOpen(open => !open)
+        setAppSettingsSection(section => section === 'shortcuts' ? null : 'shortcuts')
         return
       }
 
-      if (shortcutsOpen || citationOpen) return
+      if (appSettingsSection || citationOpen) return
 
       if (matchesShortcutEvent(event, shortcuts.toggleTheme)) {
         event.preventDefault()
@@ -3682,7 +3691,7 @@ export default function App(): React.JSX.Element {
   }, [
     onboardingOpen,
     settingsOpen,
-    shortcutsOpen,
+    appSettingsSection,
     citationOpen,
     shortcuts,
     peekState,
@@ -4110,8 +4119,8 @@ export default function App(): React.JSX.Element {
             setAiChatOpen(false)
           }
         }}
-        shortcutsOpen={shortcutsOpen}
-        onToggleShortcuts={() => setShortcutsOpen(open => !open)}
+        appSettingsOpen={appSettingsSection !== null}
+        onOpenAppSettings={() => setAppSettingsSection('storage')}
       />
       {openTabs.length > 0 || hasDocument ? (
         <WorkspaceTabsBar
@@ -4973,15 +4982,25 @@ export default function App(): React.JSX.Element {
           })
         }
       />
-      <ShortcutsModal
-        open={shortcutsOpen}
-        shortcuts={shortcuts}
-        onUpdateShortcut={handleUpdateShortcut}
-        onSwapShortcuts={handleSwapShortcuts}
-        onResetShortcut={handleResetShortcut}
-        onResetAllShortcuts={handleResetAllShortcuts}
-        onClose={() => setShortcutsOpen(false)}
-      />
+      {appSettingsSection || settingsOpen || onboardingOpen ? null : <ApplicationUpdateNotice update={appUpdate} />}
+      {appSettingsSection ? (
+        <ApplicationSettings
+          section={appSettingsSection}
+          onSelect={setAppSettingsSection}
+          onClose={() => setAppSettingsSection(null)}
+          updates={<ApplicationUpdateSettings update={appUpdate} />}
+          shortcuts={(
+            <ShortcutSettings
+              shortcuts={shortcuts}
+              onUpdateShortcut={handleUpdateShortcut}
+              onSwapShortcuts={handleSwapShortcuts}
+              onResetShortcut={handleResetShortcut}
+              onResetAllShortcuts={handleResetAllShortcuts}
+              onClose={() => setAppSettingsSection(null)}
+            />
+          )}
+        />
+      ) : null}
       <CitationModal
         open={citationOpen && hasDocument}
         document={activeDocument}

@@ -22,6 +22,7 @@ import {
   scrollOppositePaneToActiveLink,
   type ActiveSentenceLink
 } from './pane-translation-helpers'
+import { formatTranslationErrorMessage } from './translation-error'
 import { buildPageTranslationContext } from './translation-context'
 import { hitTestPageSentence, matchSelectionRegionsToSentences } from './sentence-alignment'
 import { countTranslatedBlocks, type TargetSentenceSelection } from './TranslationPanel'
@@ -140,10 +141,6 @@ export function usePaneTranslation({
   }, [translationRevision])
 
   useEffect(() => {
-    setTranslationError(null)
-  }, [mirror.currentPage])
-
-  useEffect(() => {
     if (viewMode === 'source' || !documentId || mirror.pageCount <= 0) return
     const minPage = Math.max(1, mirror.currentPage - 1)
     const maxPage = Math.min(mirror.pageCount, mirror.currentPage + 1)
@@ -210,7 +207,7 @@ export function usePaneTranslation({
         if (documentIdRef.current !== targetDocId) return
         setTranslationsByPage(prev => mergePageTranslationRecords(prev, pageNumber, result.items))
       } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : String(err)
+        const message = formatTranslationErrorMessage(err)
         if (!/已取消/.test(message)) {
           onTranslationError?.(targetDocId, message)
         }
@@ -261,7 +258,7 @@ export function usePaneTranslation({
         if (documentIdRef.current !== targetDocId) return
         setTranslationsByPage(prev => mergePageTranslationRecords(prev, pageNumber, result.items))
       } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : String(err)
+        const message = formatTranslationErrorMessage(err)
         if (!/已取消/.test(message)) {
           onTranslationError?.(targetDocId, message)
         }

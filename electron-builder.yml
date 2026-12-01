@@ -1,5 +1,5 @@
 appId: org.paperflow.desktop
-productName: PaperFlow
+productName: Foliopair
 electronDist: node_modules/electron/dist
 afterPack: scripts/linux-after-pack.mjs
 directories:
@@ -15,20 +15,22 @@ asar: true
 asarUnpack:
   - '**/*.node'
 win:
-  executableName: PaperFlow
+  executableName: Foliopair
   icon: build/icon.ico
   target:
     - target: nsis
       arch: [x64]
 nsis:
   artifactName: Foliopair-${version}-win-${arch}-setup.${ext}
+  include: build/installer.nsh
+  differentialPackage: false
   oneClick: false
   perMachine: false
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   shortcutName: Foliopair
 linux:
-  executableName: paperflow
+  executableName: foliopair
   icon: build/icon.png
   category: Office;Education;Science
   artifactName: Foliopair-${version}-linux-${arch}.${ext}

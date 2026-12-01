@@ -12,8 +12,7 @@ import {
 } from './shortcuts'
 import './study.css'
 
-export interface ShortcutsModalProps {
-  open: boolean
+export interface ShortcutSettingsProps {
   shortcuts: ShortcutMap
   onUpdateShortcut(actionId: ShortcutActionId, combo: string): void
   onSwapShortcuts(actionA: ShortcutActionId, actionB: ShortcutActionId): void
@@ -30,15 +29,14 @@ interface RecordingFeedback {
   pendingCombo?: string
 }
 
-export function ShortcutsModal({
-  open,
+export function ShortcutSettings({
   shortcuts,
   onUpdateShortcut,
   onSwapShortcuts,
   onResetShortcut,
   onResetAllShortcuts,
   onClose
-}: ShortcutsModalProps): React.JSX.Element | null {
+}: ShortcutSettingsProps): React.JSX.Element {
   const [recordingId, setRecordingId] = useState<ShortcutActionId | null>(null)
   const [feedback, setFeedback] = useState<RecordingFeedback | null>(null)
 
@@ -49,14 +47,7 @@ export function ShortcutsModal({
   )
 
   useEffect(() => {
-    if (!open) {
-      setRecordingId(null)
-      setFeedback(null)
-    }
-  }, [open])
-
-  useEffect(() => {
-    if (!open || !recordingId) return
+    if (!recordingId) return
     const handleCaptureKeyDown = (event: KeyboardEvent): void => {
       event.preventDefault()
       event.stopPropagation()
@@ -106,31 +97,12 @@ export function ShortcutsModal({
 
     window.addEventListener('keydown', handleCaptureKeyDown, true)
     return () => window.removeEventListener('keydown', handleCaptureKeyDown, true)
-  }, [open, recordingId, shortcuts, onUpdateShortcut])
-
-  if (!open) return null
+  }, [recordingId, shortcuts, onUpdateShortcut])
 
   return (
-    <div
-      className="translation-modal-backdrop"
-      role="presentation"
-      onClick={event => {
-        if (event.target === event.currentTarget) onClose()
-      }}
-    >
-      <div className="translation-modal study-modal" role="dialog" aria-modal="true" aria-label="快捷键一览">
-        <div className="translation-modal__header">
-          <div>
-            <h3>快捷键一览</h3>
-            <div className="translation-modal__subtitle">
-              点击右侧键帽即可录制新快捷键；按 Esc 取消当前录制
-            </div>
-          </div>
-          <button type="button" className="translation-modal__close" aria-label="关闭快捷键面板" onClick={onClose}>
-            ×
-          </button>
-        </div>
+    <>
         <div className="translation-modal__body study-shortcuts-body">
+          <p className="app-settings__instruction">点击键帽录制快捷键，按 Esc 取消录制。</p>
           {feedback ? (
             <div
               role={feedback.kind === 'error' || feedback.kind === 'conflict' ? 'alert' : 'status'}
@@ -251,7 +223,6 @@ export function ShortcutsModal({
             </button>
           </div>
         </div>
-      </div>
-    </div>
+    </>
   )
 }

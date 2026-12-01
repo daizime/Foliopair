@@ -21,6 +21,7 @@ import {
   buildDocumentSummaryFromLayout,
   buildPageTranslationContext
 } from '../../src/renderer/src/features/translation/translation-context'
+import { formatTranslationErrorMessage } from '../../src/renderer/src/features/translation/translation-error'
 import type { PageLayoutResult } from '../../src/renderer/src/features/reader/layout-analysis'
 
 const tempDirs: string[] = []
@@ -353,5 +354,17 @@ describe('轨道一：批量翻译范围解析、参考文献识别、单段手�
         translatedText: '第一段构造了块级掩码。'
       }
     ])
+  })
+
+  it('formatTranslationErrorMessage 剥离 Electron IPC 前缀并保留回退提示', () => {
+    expect(
+      formatTranslationErrorMessage(
+        new Error("Error invoking remote method 'translation:translate-page': Error: CLI 翻译超时（超过 120 秒）。")
+      )
+    ).toBe('CLI 翻译超时（超过 120 秒）。')
+    expect(
+      formatTranslationErrorMessage("Error invoking remote method 'translation:test': 无法连接远端服务")
+    ).toBe('无法连接远端服务')
+    expect(formatTranslationErrorMessage('   ')).toBe('翻译请求失败，请检查翻译引擎配置。')
   })
 })

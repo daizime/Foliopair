@@ -87,6 +87,12 @@ const api: PaperFlowAPI = {
   copyImageDataUrl: dataUrl => ipcRenderer.invoke(CHANNELS.copyImageDataUrl, dataUrl),
   getResearchProfile: () => ipcRenderer.invoke(CHANNELS.getResearchProfile),
   saveResearchProfile: input => ipcRenderer.invoke(CHANNELS.saveResearchProfile, input),
-  setWindowTheme: theme => ipcRenderer.invoke(CHANNELS.setWindowTheme, theme)
+  setWindowTheme: theme => ipcRenderer.invoke(CHANNELS.setWindowTheme, theme),
+  getApplicationStorage: () => ipcRenderer.invoke(CHANNELS.getApplicationStorage),
+  openApplicationStorage: () => ipcRenderer.invoke(CHANNELS.openApplicationStorage),
+  moveApplicationStorage: () => ipcRenderer.invoke(CHANNELS.moveApplicationStorage),
+  confirmLibraryLoaded: () => ipcRenderer.invoke(CHANNELS.confirmLibraryLoaded),
+  checkApplicationUpdate: () => ipcRenderer.invoke(CHANNELS.checkApplicationUpdate),
+  applyApplicationUpdate: () => ipcRenderer.invoke(CHANNELS.applyApplicationUpdate)
 }
 contextBridge.exposeInMainWorld('paperflow', Object.freeze(api))

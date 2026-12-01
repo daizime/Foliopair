@@ -1214,7 +1214,7 @@ export class TranslationService {
     const resolved = await this.cliAuthorization.requireApproved(config.cli, located)
     if (signal.aborted) throw new Error('翻译任务已取消。')
 
-    const workDir = mkdtempSync(join(tmpdir(), 'paperflow-cli-'))
+    const workDir = mkdtempSync(join(tmpdir(), 'foliopair-cli-'))
     const codexOutFile = join(workDir, 'codex-last.txt')
     const timeoutMs = config.cli.timeoutSec * 1000
     const { preset } = config.cli
@@ -1446,7 +1446,7 @@ export class TranslationService {
     const started = Date.now()
 
     const systemParts: string[] = [
-      `You are PaperFlow's academic research assistant. Reply in ${languageLabel(config.targetLanguage)} unless the user requests another language.`,
+      `You are Foliopair's academic research assistant. Reply in ${languageLabel(config.targetLanguage)} unless the user requests another language.`,
       'Be accurate, concise, and explicitly distinguish cited paper observations from general inference. When referencing specific findings or sections from the provided pages, include page markers like P.3 when known.'
     ]
     if (scope.researchContext.trim()) {
