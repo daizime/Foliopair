@@ -4,12 +4,25 @@
 
 ## [Unreleased]
 
-- 顶栏齿轮统一打开「应用设置」，包含数据存储、快捷键和软件更新。
-- Windows 首次安装可单独指定文献数据目录。应用内可迁移数据库、PDF 和设置（并在关闭数据库与迁移旧库时执行 WAL checkpoint 收拢保护），验证新库成功加载后清理原目录中的相应文件。
-- Windows 安装版支持启动检查、手动检查与按需校验下载更新，点击关闭可持久忽略当前版本提示（有更新版本时重新提醒）。Linux 与 Windows 解包版可检查并获取对应发行包。
-- 应用、可执行文件、导出及备份使用 Foliopair 名称，并兼容旧版数据库和备份。
-- 翻译错误提示改为可手动关闭的悬浮卡片，原文和译文的对齐位置保持稳定。
-- 合并并保留 `main` 安全与稳定性加固：学术检索、引用补全和 PDF 下载在主进程逐跳校验 DNS 解析并使用已验证公网地址连接；本机 AI CLI 未读完 `stdin` 即退出时写入失败不再引发未捕获异常；备份恢复写入前预检全部 PDF 存在性与文件头/大小；译文 PDF 导出改为串行复用固定隔离会话（`foliopair-pdf-export`）。
+## [0.2.2] - 2026-12-01
+
+### 新增与变更
+
+- 顶栏齿轮统一打开「应用设置」，整合**数据存储**、**快捷键**和**软件更新**三个设置页。
+- Windows 首次安装向导支持单独指定文献数据目录；应用内支持安全迁移数据库、PDF 与本地设置，关闭数据库及迁移旧版 `paperflow.sqlite` 前执行 WAL checkpoint 收拢保护，并仅在新库于前端成功读取后清理原目录相应文件。
+- Windows 安装版支持启动检查最新 GitHub Release、手动检查与按需核对 `SHA256SUMS` 下载并覆盖更新；点击悬浮提示 `×` 可持久忽略当前版本号（发布更新版时会重新提醒）；Linux 与 Windows 解包版提供对应发行包获取入口。
+- 应用名称、Windows/Linux 可执行文件（`Foliopair.exe` / `foliopair`）、导出及备份默认命名为 **Foliopair**，同时保持对 `org.paperflow.desktop`、`window.paperflow`、旧版 `PaperFlow/paperflow.sqlite` 与 `paperflow-backup.json` 的向后兼容。
+- 翻译错误提示改为可手动关闭的悬浮卡片，避免挤占固定版面空间导致原文与译文对齐偏移。
+- 合并并保留 `main`（`d75831c`）安全与稳定性加固：学术检索、引用补全和 PDF 下载在主进程逐跳校验 DNS 解析并使用已验证公网地址连接；本机 AI CLI 未读完 `stdin` 即退出时写入失败不再引发未捕获异常；备份恢复写入前预检全部 PDF 存在性与文件头/大小；译文 PDF 导出改为串行复用固定隔离会话（`foliopair-pdf-export`）。
+
+### 打包与验证摘要
+
+- **本地发布产物（`--publish never`，Windows/Linux 两端 `app.asar` SHA-256 逐字节一致：`b7f2e101ac2b9c08b5852aa0370b567ca10987cf470d429dfa71c6e7aea18d11`）**：
+  - `Foliopair-0.2.2-win-x64-setup.exe`（`110,888,206` B，SHA-256 `ef60ad240d25b549679641a4a3feb18407719ee3e1929b2a12fbdc543a8407db`，Windows x64 NSIS，未签名 `NotSigned`）
+  - `Foliopair-0.2.2-linux-x64.tar.gz`（`142,079,389` B，SHA-256 `2586e86a5a6731f68d0d629b3cf7225a8e9c1177563843c17feabe498de7e46f`，通过 POSIX 权限与结构校验）
+- **实测与未验证边界**：
+  - 真实执行通过：`tsc --noEmit`（node / web / test 0 错误）、`eslint . --max-warnings=0`（0 警告）、Vitest **36 文件 / 285 项单元测试全部通过**（`7.08s`）、`scripts/verify-native.ts`（`electron 44.7.2 / napi 10 / sqlite 3.53.4`）、Playwright 开发态全量 **15 文件 / 25 项全部通过**（`2.6m`）、打包成品 `Foliopair.exe` 核心冒烟 **7 文件 / 13 项全部通过**（`1.5m`，`application-settings.spec.ts` 在设置 `PAPERFLOW_EXECUTABLE` 时按设计跳过）。
+  - 模拟 / 合成与未验证：更新检查单测使用模拟 `fetch` 与合成载荷，数据迁移测试使用合成 PDF 与 SQLite；Windows NSIS 首次安装自定义目录向导、旧版覆盖升级、静默自动更新以及 `v0.2.2` Linux `.deb` 打包尚待在对应目标系统实机验证；未推送到远程仓库或发布 GitHub Release。
 
 ## [0.2.1] - 2026-11-28
 
