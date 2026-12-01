@@ -1486,6 +1486,13 @@ function markSpanningTablesAndFigures(
 
   // 1. 跨栏 tableRuleRegions 与无框多格跨栏行（>= 3 格且跨越 split）预标记为 spanning table
   const spanningTableRegions = (logicalHints?.tableRuleRegions ?? []).filter(reg => crossesAnySplit(reg))
+  const isSingleColumnProseSegment = (seg: LineSegment): boolean => {
+    if (isSpanningLine(seg, splits, bodyFontSize)) return false
+    const words = countProseWords(seg.text)
+    if (words.total >= 6 || words.long >= 4) return true
+    if (seg.logicalRect.width >= bodyFontSize * 12 && words.total >= 4) return true
+    return SENTENCE_TERMINAL_RE.test(seg.text.trim()) && words.total >= 4 && words.long >= 2
+  }
   const rowTabularSpanning = rows.map(row => {
     if (row.segments.some(s => CAPTION_RE.test(s.text.trim()))) return false
     const inRuleBox = spanningTableRegions.some(reg => isRectInsideRegion(row.rect, reg, 4))
@@ -1493,10 +1500,12 @@ function markSpanningTablesAndFigures(
       if (row.segments.length <= 2 && row.segments.every(s => countProseWords(s.text).total >= 9)) {
         return false
       }
-      return !(row.segments.length === 1 && countProseWords(row.segments[0].text).total >= 12)
+      return !(row.segments.length === 1 && countProseWords(row.segments[0].text).total >= 10)
     }
     const spansCols = row.rect.x < firstSplit - 8 && row.rect.x + row.rect.width > lastSplit + 8
     if (!spansCols || row.segments.length < 3 || row.hasTrailingEquationTag) return false
+    // 单栏正文与另一栏图表刻度等短标签同高时，不能把整行连同正文误标为跨栏表
+    if (row.segments.some(isSingleColumnProseSegment)) return false
     const wordCounts = row.segments.map(s => countProseWords(s.text).total).sort((a, b) => a - b)
     return wordCounts[Math.floor(wordCounts.length / 2)] <= 4
   })
@@ -1514,7 +1523,11 @@ function markSpanningTablesAndFigures(
     const inRuleRegion = spanningTableRegions.some(reg => isRectInsideRegion(rows[i].rect, reg, 4))
     if (j - i + 1 >= 2 || inRuleRegion) {
       for (let k = i; k <= j; k += 1) {
+        const rowInRule = spanningTableRegions.some(reg => isRectInsideRegion(rows[k].rect, reg, 4))
         for (const seg of rows[k].segments) {
+          if (rowInRule && !spanningTableRegions.some(reg => isRectInsideRegion(seg.logicalRect, reg, 4))) {
+            continue
+          }
           seg.preClassifiedKind = 'table'
         }
       }
@@ -1533,11 +1546,16 @@ function markSpanningTablesAndFigures(
       const inImage = spanningImages.some(img => isRectInsideRegion(row.rect, img, 3))
       const inDiagram = spanningDiagrams.some(diag => isRectInsideRegion(row.rect, diag, 3))
       if (inImage || inDiagram) {
-        if (row.segments.length === 1 && countProseWords(row.segments[0].text).total >= 12 && SENTENCE_TERMINAL_RE.test(row.text)) {
+        if (row.segments.length === 1 && countProseWords(row.segments[0].text).total >= 10 && SENTENCE_TERMINAL_RE.test(row.text)) {
           continue
         }
         for (const seg of row.segments) {
-          seg.preClassifiedKind = 'figure'
+          const segInSpanningGraphic =
+            spanningImages.some(img => isRectInsideRegion(seg.logicalRect, img, 3)) ||
+            spanningDiagrams.some(diag => isRectInsideRegion(seg.logicalRect, diag, 3))
+          if (segInSpanningGraphic) {
+            seg.preClassifiedKind = 'figure'
+          }
         }
       }
     }
@@ -1574,10 +1592,9 @@ function buildReadingBands(lines: LineSegment[], splits: readonly number[], body
       const prevSpanLines = prevBand?.kind === 'spanning' ? prevBand.linesByColumn.get(0) : undefined
       const prevKind = prevSpanLines?.[0]?.preClassifiedKind
       if (
-        line.preClassifiedKind &&
         prevBand?.kind === 'spanning' &&
-        prevKind === line.preClassifiedKind &&
-        prevSpanLines
+        prevSpanLines &&
+        prevKind === line.preClassifiedKind
       ) {
         prevSpanLines.push(line)
       } else {
@@ -1876,7 +1893,7 @@ function classifyVisualRows(
     }
     const inTableRule = tableRegions.some(reg => isRectInsideRegion(row.rect, reg, 4))
     if (inTableRule) {
-      const longProseSingle = row.segments.length === 1 && countProseWords(row.segments[0].text).total >= 12
+      const longProseSingle = row.segments.length === 1 && countProseWords(row.segments[0].text).total >= 10
       if (!longProseSingle) {
         row.preKind = 'table'
         continue

@@ -431,6 +431,25 @@ test('1:1 双栏对照、文献库收起、原页底图覆写译文、OpenAI 兼
     await expect(rightFirstSentenceSpan).toHaveClass(/is-active/)
     await expect(page.locator('.translation-page[data-page-number="1"] .translation-sentence-polygon')).toHaveCount(1)
     await expect(page.locator('.pdf-page[data-page-number="1"] .pdf-highlight-layer .pdf-sentence-highlight')).toHaveCount(1)
+    const stackingCheck = await page.evaluate(() => {
+      const svg = document.querySelector<SVGSVGElement>('.translation-page[data-page-number="1"] .translation-highlight-svg')
+      const activeSentence = document.querySelector<HTMLElement>(
+        '.translation-page[data-page-number="1"] .translation-overlay-sentence.is-active'
+      )
+      const activeBlock = activeSentence?.closest<HTMLElement>('.translation-overlay-block')
+      const polygon = document.querySelector<SVGPolygonElement>(
+        '.translation-page[data-page-number="1"] .translation-sentence-polygon'
+      )
+      if (!svg || !activeBlock || !polygon) return null
+      const svgZ = Number(getComputedStyle(svg).zIndex)
+      const blockZ = Number(getComputedStyle(activeBlock).zIndex)
+      const polyRect = polygon.getBoundingClientRect()
+      return { svgZ, blockZ, width: polyRect.width, height: polyRect.height }
+    })
+    expect(stackingCheck).not.toBeNull()
+    expect(stackingCheck!.svgZ).toBeGreaterThan(stackingCheck!.blockZ)
+    expect(stackingCheck!.width).toBeGreaterThan(10)
+    expect(stackingCheck!.height).toBeGreaterThan(8)
 
     // (4) 右侧拖选译文标题片段 -> 左侧高亮对应标题原句单多边形
     const rightTitleSpan = page

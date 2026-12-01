@@ -454,7 +454,7 @@ html[data-theme='dark'] .translation-overlay-block.is-translated ::selection {
 .translation-overlay-block.is-translated:hover,
 .translation-overlay-block.is-translated:focus-within,
 .translation-overlay-block.is-translated.is-retranslating {
-  z-index: 9;
+  z-index: 4;
 }
 
 .translation-overlay-block.is-translated:hover {
@@ -1009,6 +1009,12 @@ html[data-theme='dark'] .translation-overlay-block.is-translated ::selection {
   padding: 4px 8px;
   font-size: 11px;
   border-radius: 5px;
+}
+
+.translation-modal__presets button.is-active {
+  background: var(--pf-accent);
+  border-color: var(--pf-accent);
+  color: #ffffff;
 }
 
 .translation-modal__link {

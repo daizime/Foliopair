@@ -1189,4 +1189,89 @@ describe('sentence-alignment: CJK/Latin sentence splitting, alignment, hit testi
     expect(gAbs.left + gAbs.baseWidth).toBeCloseTo(gC2.left + gC2.baseWidth, 1)
     expect(gC1.left + gC1.maxSafeWidth).toBeLessThan(305)
   })
+
+  test('resolveOverlayBlockGeometries scales top/bottom mask padding for large spanning headings without overlapping below（合成素材）', () => {
+    const titleRect = { x: 80, y: 60, width: 452, height: 34 }
+    const authorRect = { x: 140, y: 112, width: 332, height: 14 }
+    const titleBlock = {
+      id: 'h-title',
+      pageNumber: 1,
+      order: 1,
+      kind: 'heading' as const,
+      columnIndex: 0,
+      fontSize: 17,
+      isBold: true,
+      bounds: titleRect,
+      displayBounds: titleRect,
+      sentences: [
+        {
+          id: 'h-title-s1',
+          pageNumber: 1,
+          order: 1,
+          blockId: 'h-title',
+          blockKind: 'heading' as const,
+          columnIndex: 0,
+          text: 'Efficient Locking on Disaggregated Memory with Decentralized Coordination',
+          rects: [titleRect],
+          displayRects: [titleRect],
+          bounds: titleRect,
+          displayBounds: titleRect,
+          fragments: [],
+          crossColumn: false
+        }
+      ]
+    }
+    const authorBlock = {
+      id: 'b-author',
+      pageNumber: 1,
+      order: 2,
+      kind: 'paragraph' as const,
+      columnIndex: 0,
+      fontSize: 11,
+      isBold: false,
+      bounds: authorRect,
+      displayBounds: authorRect,
+      sentences: [
+        {
+          id: 'b-author-s1',
+          pageNumber: 1,
+          order: 2,
+          blockId: 'b-author',
+          blockKind: 'paragraph' as const,
+          columnIndex: 0,
+          text: 'Hanze Zhang, Ke Cheng, Rong Chen, Xingda Wei',
+          rects: [authorRect],
+          displayRects: [authorRect],
+          bounds: authorRect,
+          displayBounds: authorRect,
+          fragments: [],
+          crossColumn: false
+        }
+      ]
+    }
+
+    const layout: PageLayoutResult = {
+      pageNumber: 1,
+      naturalWidth: 612,
+      naturalHeight: 792,
+      columnCount: 2,
+      bodyFontSize: 10,
+      hasText: true,
+      blocks: [titleBlock, authorBlock],
+      sentences: [...titleBlock.sentences, ...authorBlock.sentences],
+      filteredItems: []
+    }
+
+    const colLefts = computeColumnLeftEdges(layout.blocks)
+    const colRights = computeColumnRightEdges(layout.blocks)
+    const solved = resolveOverlayBlockGeometries(layout, 1, colLefts, colRights)
+    const gTitle = solved.get('h-title')!
+    const gAuthor = solved.get('b-author')!
+
+    // 17pt 大标题上下应各自获得 >= 2.3px（实际 2.38px 上 / 3.74px 下）遮盖扩展，避免残留笔画毛刺
+    expect(titleRect.y - gTitle.top).toBeGreaterThanOrEqual(2.2)
+    expect(gTitle.top + gTitle.height - (titleRect.y + titleRect.height)).toBeGreaterThanOrEqual(3.5)
+    // 且不向下侵入作者行
+    expect(gTitle.top + gTitle.height).toBeLessThanOrEqual(gAuthor.top + 0.01)
+  })
 })

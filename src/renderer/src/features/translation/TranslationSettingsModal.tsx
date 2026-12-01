@@ -22,6 +22,7 @@ import {
   inferBillingKindFromDraft,
   isLowBalance
 } from './usage-format'
+import { getCliPresetHints } from './cli-preset-hints'
 
 function formatHostLabel(baseUrl: string): string {
   try {
@@ -451,6 +452,7 @@ export function TranslationSettingsModal({
   const findReadyCommand = (preset: Exclude<CliPreset, 'custom'>): string =>
     detectedClients.find(item => item.preset === preset && item.status === 'ready' && item.command)?.command ?? preset
 
+  const cliHints = getCliPresetHints(cliPreset)
   const isPreviewingOtherProvider = Boolean(savedSettings && provider !== savedSettings.provider)
   const testButtonText = testing
     ? testingElapsedSec > 0
@@ -769,6 +771,8 @@ export function TranslationSettingsModal({
                     <span>CLI 预设：</span>
                     <button
                       type="button"
+                      className={cliPreset === 'codex' ? 'is-active' : undefined}
+                      aria-pressed={cliPreset === 'codex'}
                       onClick={() => {
                         setCliPreset('codex')
                         setCliCommand(findReadyCommand('codex'))
@@ -779,6 +783,8 @@ export function TranslationSettingsModal({
                     </button>
                     <button
                       type="button"
+                      className={cliPreset === 'gemini' ? 'is-active' : undefined}
+                      aria-pressed={cliPreset === 'gemini'}
                       onClick={() => {
                         setCliPreset('gemini')
                         setCliCommand(findReadyCommand('gemini'))
@@ -789,6 +795,8 @@ export function TranslationSettingsModal({
                     </button>
                     <button
                       type="button"
+                      className={cliPreset === 'custom' ? 'is-active' : undefined}
+                      aria-pressed={cliPreset === 'custom'}
                       onClick={() => {
                         setCliPreset('custom')
                         setTestResult(null)
@@ -806,7 +814,7 @@ export function TranslationSettingsModal({
                         aria-label="CLI 命令"
                         value={cliCommand}
                         onChange={e => setCliCommand(e.target.value)}
-                        placeholder="codex"
+                        placeholder={cliHints.commandPlaceholder}
                       />
                       <button type="button" onClick={() => void handleBrowseExecutable()}>
                         浏览程序…
@@ -822,7 +830,7 @@ export function TranslationSettingsModal({
                         aria-label="CLI 模型参数"
                         value={cliModel}
                         onChange={e => setCliModel(e.target.value)}
-                        placeholder="留空使用 CLI 默认模型"
+                        placeholder={cliHints.modelPlaceholder}
                       />
                     </label>
                     <label className="translation-modal__field translation-modal__field--small">
@@ -845,7 +853,7 @@ export function TranslationSettingsModal({
                       aria-label="CLI 附加参数"
                       value={cliExtraArgsText}
                       onChange={e => setCliExtraArgsText(e.target.value)}
-                      placeholder="例如：--profile fast"
+                      placeholder={cliHints.extraArgsPlaceholder}
                     />
                   </label>
                 </>
