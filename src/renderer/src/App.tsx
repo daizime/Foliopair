@@ -147,7 +147,13 @@ import {
 import { useDualScrollSync } from './features/translation/useDualScrollSync'
 import { matchesFormulaPlaceholders } from '../../shared/formula-placeholders'
 import { LibraryPanel } from './features/library/LibraryPanel'
-import { LiteratureSearchModal } from './features/library/LiteratureSearchModal'
+import { TemporaryDocumentBanner } from './features/library/TemporaryDocumentBanner'
+import { WebPdfModal, type WebPdfOpenOutcome } from './features/library/WebPdfModal'
+import {
+  extractAcademicUrlFromText,
+  extractDroppedWebUrl,
+  hasDraggedWebUrl
+} from './features/library/web-url-detect'
 import { useLibrary } from './features/library/useLibrary'
 import { ReaderToolbar } from './features/reader/ReaderToolbar'
 import {
@@ -257,7 +263,8 @@ export default function App(): React.JSX.Element {
       if (notice) reportLibraryNotice(notice)
     }).catch(() => {})
   }, [libraryLoading, libraryLoadError, reportLibraryNotice])
-  const [dropActive, setDropActive] = useState(false)
+  const [dropKind, setDropKind] = useState<'files' | 'url' | null>(null)
+  const dropActive = dropKind !== null
   const [libraryCollapsed, setLibraryCollapsed] = useState(false)
   const [libraryWidthPx, setLibraryWidthPx] = useState<number>(() => {
     try {
@@ -309,10 +316,9 @@ export default function App(): React.JSX.Element {
   const [exportIncludeNotes, setExportIncludeNotes] = useState(true)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [settingsFocusSection, setSettingsFocusSection] = useState<'default' | 'usage'>('default')
-  const [literatureSearchModal, setLiteratureSearchModal] = useState<{
+  const [webPdfModal, setWebPdfModal] = useState<{
     open: boolean
-    initialQuery?: string
-    initialTags?: string[]
+    initialUrl?: string
   }>({ open: false })
   const [appSettingsSection, setAppSettingsSection] = useState<ApplicationSettingsSection | null>(null)
   const appUpdate = useApplicationUpdate()
@@ -598,7 +604,7 @@ export default function App(): React.JSX.Element {
     })
   }, [])
 
-  const docById = useMemo(() => new Map(library.documents.map(doc => [doc.id, doc])), [library.documents])
+  const docById = useMemo(() => new Map(library.allDocuments.map(doc => [doc.id, doc])), [library.allDocuments])
   const docByIdRef = useRef(docById)
   docByIdRef.current = docById
   const translationSettingsRef = useRef(translationSettings)
@@ -667,7 +673,7 @@ export default function App(): React.JSX.Element {
 
   useEffect(() => {
     if (library.loading || library.loadError) return
-    const validIds = new Set(library.documents.map(doc => doc.id))
+    const validIds = new Set(library.allDocuments.map(doc => doc.id))
     setTranslatingPagesByDocId(prev => {
       const staleIds = Object.keys(prev).filter(id => !validIds.has(id))
       if (staleIds.length === 0) return prev
@@ -701,7 +707,7 @@ export default function App(): React.JSX.Element {
       }
       return filtered.length === prev.length ? prev : filtered
     })
-  }, [library.documents, library.loading, library.loadError, selectedDocumentId])
+  }, [library.allDocuments, library.loading, library.loadError, selectedDocumentId])
 
   useEffect(() => {
     try {
@@ -954,7 +960,7 @@ export default function App(): React.JSX.Element {
     const primaryId = library.selected.id
     const candidate =
       openTabs.find(t => t.id !== primaryId)?.id ??
-      library.documents.find(d => d.id !== primaryId)?.id ??
+      library.allDocuments.find(d => d.id !== primaryId)?.id ??
       primaryId
     setOpenTabIds(prev => {
       const next = prev.includes(primaryId) ? [...prev] : [...prev, primaryId]
@@ -989,9 +995,18 @@ export default function App(): React.JSX.Element {
         library.select(nextDocId)
       } else {
         setSplitPanes([])
+        const closedDoc = docById.get(docId)
+        if (closedDoc?.isTemporary && library.documents[0]) {
+          const fallbackId = library.documents[0].id
+          setOpenTabIds([fallbackId])
+          setSplitPanes([{ id: PRIMARY_PANE_ID, documentId: fallbackId, weight: 1 }])
+          library.select(fallbackId)
+        } else {
+          library.clearSelection()
+        }
       }
     },
-    [openTabIds, resolvedPanes, activePaneId, library]
+    [openTabIds, resolvedPanes, activePaneId, library, docById]
   )
 
   const handlePaneResizerPointerDown = useCallback(
@@ -3338,6 +3353,185 @@ export default function App(): React.JSX.Element {
   }, [library, targetImportFolderId])
   const retryLibrary = (): void => { void library.refresh() }
 
+  const openWebPdfWithAutoFallback = useCallback(
+    async (input: {
+      url: string
+      title?: string
+      temporary: boolean
+      folderId?: string | null
+      tags?: string[]
+      onStatus?: (message: string) => void
+    }): Promise<WebPdfOpenOutcome> => {
+      const targetUrl = input.url.trim()
+      if (!targetUrl) {
+        return { ok: false, status: 'error', error: '请提供有效的网页链接、DOI 或 arXiv 编号。' }
+      }
+      const temporary = input.temporary
+      const targetFolder = temporary ? null : (input.folderId ?? targetImportFolderId)
+      try {
+        input.onStatus?.('正在执行开放获取直连流式获取…')
+        const result = await window.paperflow.openWebPdf({
+          url: targetUrl,
+          ...(input.title ? { title: input.title } : {}),
+          temporary,
+          ...(targetFolder ? { folderId: targetFolder } : {}),
+          ...(input.tags && input.tags.length > 0 ? { tags: input.tags } : {})
+        })
+
+        if (result.status !== 'requires-web-login') {
+          library.upsertDocumentRecord(result.document)
+          handleOpenDocument(result.document.id)
+          void library.refresh()
+          const label = result.document.displayTitle || result.document.originalFilename
+          library.reportNotice(
+            result.document.isTemporary
+              ? `已在临时阅览打开：${label}`
+              : result.status === 'existing'
+                ? `该 PDF 已在文献库中：${label}`
+                : `已从网页导入文献库：${label}`
+          )
+          return {
+            ok: true,
+            status: result.status,
+            document: result.document,
+            viaAuthWindow: false
+          }
+        }
+
+        const transitionMsg = `直连受限（${result.reason}），已自动切换至隔离认证窗口…`
+        input.onStatus?.(transitionMsg)
+        library.reportNotice(transitionMsg)
+
+        const fetchRes = await window.paperflow.openWebFetchWindow({
+          url: result.landingUrl || targetUrl,
+          ...(result.suggestedTitle || input.title
+            ? { title: result.suggestedTitle || input.title }
+            : {}),
+          temporary,
+          ...(targetFolder ? { folderId: targetFolder } : {}),
+          ...(input.tags && input.tags.length > 0 ? { tags: input.tags } : {})
+        })
+
+        if (fetchRes.status === 'canceled') {
+          library.reportNotice('已关闭隔离认证窗口，本次未获取 PDF。')
+          return { ok: false, status: 'canceled', viaAuthWindow: true }
+        }
+
+        library.upsertDocumentRecord(fetchRes.document)
+        handleOpenDocument(fetchRes.document.id)
+        void library.refresh()
+        const label = fetchRes.document.displayTitle || fetchRes.document.originalFilename
+        library.reportNotice(
+          fetchRes.document.isTemporary
+            ? `已通过隔离认证窗口打开临时阅览：${label}`
+            : `已通过隔离认证窗口导入文献库：${label}`
+        )
+        return {
+          ok: true,
+          status: fetchRes.status,
+          document: fetchRes.document,
+          viaAuthWindow: true
+        }
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : String(err)
+        const cleaned = message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '').trim()
+        library.reportError(cleaned || '网页 PDF 加载失败，请检查链接。')
+        return { ok: false, status: 'error', error: cleaned || '网页 PDF 加载失败，请检查链接。' }
+      }
+    },
+    [handleOpenDocument, library, targetImportFolderId]
+  )
+
+  const openWebPdfRef = useRef(openWebPdfWithAutoFallback)
+  openWebPdfRef.current = openWebPdfWithAutoFallback
+
+  useEffect(() => {
+    if (libraryLoading || libraryLoadError) return
+    void window.paperflow
+      .consumePendingProtocolOpen()
+      .then(ev => {
+        if (ev) {
+          void openWebPdfRef.current({
+            url: ev.url,
+            title: ev.title,
+            temporary: ev.temporary
+          })
+        }
+      })
+      .catch(() => {})
+    return window.paperflow.onProtocolOpenUrl(ev => {
+      void openWebPdfRef.current({
+        url: ev.url,
+        title: ev.title,
+        temporary: ev.temporary
+      })
+    })
+  }, [libraryLoading, libraryLoadError])
+
+  useEffect(() => {
+    const onGlobalPaste = (event: ClipboardEvent): void => {
+      if (onboardingOpen || settingsOpen || appSettingsSection || webPdfModal.open || citationOpen) return
+      if (isEditableTarget(event.target) || isEditableTarget(document.activeElement)) return
+      const pasted = event.clipboardData?.getData('text/plain') ?? ''
+      const detectedUrl = extractAcademicUrlFromText(pasted)
+      if (!detectedUrl) return
+      event.preventDefault()
+      setWebPdfModal({ open: true, initialUrl: detectedUrl })
+    }
+    window.addEventListener('paste', onGlobalPaste)
+    return () => window.removeEventListener('paste', onGlobalPaste)
+  }, [onboardingOpen, settingsOpen, appSettingsSection, webPdfModal.open, citationOpen])
+
+  const handlePromoteTemporaryDocument = useCallback(
+    async (documentId: string, folderId?: string | null): Promise<void> => {
+      const targetFolder = folderId !== undefined ? folderId : targetImportFolderId
+      const promoted = await library.promoteTemporaryDocument({
+        documentId,
+        ...(targetFolder !== undefined ? { folderId: targetFolder } : {})
+      })
+      if (promoted) {
+        await refreshDocumentScope(promoted.id)
+      }
+    },
+    [library, targetImportFolderId, refreshDocumentScope]
+  )
+
+  const handleDiscardTemporaryDocument = useCallback(
+    async (documentId: string): Promise<void> => {
+      void window.paperflow.cancelTranslation(documentId).catch(() => {})
+      if (openTabIds.includes(documentId) || resolvedPanes.some(p => p.document.id === documentId)) {
+        handleCloseTab(documentId)
+      }
+      await library.deleteDocument(documentId)
+    },
+    [handleCloseTab, library, openTabIds, resolvedPanes]
+  )
+
+  const handleClearTemporaryDocuments = useCallback(async (): Promise<number> => {
+    const tempIds = library.temporaryDocuments.map(doc => doc.id)
+    for (const tempId of tempIds) {
+      void window.paperflow.cancelTranslation(tempId).catch(() => {})
+    }
+    const tempIdSet = new Set(tempIds)
+    const remainingTabs = openTabIds.filter(id => !tempIdSet.has(id))
+    const remainingPanes = resolvedPanes.map(r => r.pane).filter(p => !tempIdSet.has(p.documentId))
+    if (remainingTabs.length !== openTabIds.length) {
+      setOpenTabIds(remainingTabs)
+    }
+    if (remainingPanes.length !== resolvedPanes.length) {
+      if (remainingPanes.length > 0) {
+        setSplitPanes(remainingPanes)
+      } else if (library.documents[0]) {
+        const fbId = library.documents[0].id
+        setOpenTabIds(prev => (prev.includes(fbId) ? prev : [...prev, fbId]))
+        setSplitPanes([{ id: PRIMARY_PANE_ID, documentId: fbId, weight: 1 }])
+      } else {
+        setSplitPanes([])
+      }
+    }
+    return library.clearTemporaryDocuments()
+  }, [library, openTabIds, resolvedPanes])
+
   const handleAutoDetectTitle = useCallback(
     async (doc: DocumentRecord): Promise<void> => {
       try {
@@ -3713,7 +3907,7 @@ export default function App(): React.JSX.Element {
   useEffect(() => {
     const resetDrop = (): void => {
       dragDepthRef.current = 0
-      setDropActive(false)
+      setDropKind(null)
       setDragHover(null)
       setActiveWorkspaceDrag(null)
     }
@@ -3726,43 +3920,65 @@ export default function App(): React.JSX.Element {
   }, [])
 
   const onShellDragOver = (event: DragEvent<HTMLDivElement>): void => {
-    if (hasDraggedFiles(event.dataTransfer)) event.preventDefault()
+    if (hasDraggedFiles(event.dataTransfer) || hasDraggedWebUrl(event.dataTransfer)) event.preventDefault()
   }
 
   const onShellDrop = (event: DragEvent<HTMLDivElement>): void => {
-    if (hasDraggedFiles(event.dataTransfer)) event.preventDefault()
+    if (hasDraggedFiles(event.dataTransfer) || hasDraggedWebUrl(event.dataTransfer)) event.preventDefault()
   }
 
   const onWorkspaceDragEnter = (event: DragEvent<HTMLElement>): void => {
-    if (!hasDraggedFiles(event.dataTransfer)) return
+    const isFiles = hasDraggedFiles(event.dataTransfer)
+    const isUrl = !isFiles && hasDraggedWebUrl(event.dataTransfer)
+    if (!isFiles && !isUrl) return
     event.preventDefault()
     dragDepthRef.current += 1
-    setDropActive(true)
+    setDropKind(isFiles ? 'files' : 'url')
   }
 
   const onWorkspaceDragOver = (event: DragEvent<HTMLElement>): void => {
-    if (!hasDraggedFiles(event.dataTransfer)) return
+    const isFiles = hasDraggedFiles(event.dataTransfer)
+    const isUrl = !isFiles && hasDraggedWebUrl(event.dataTransfer)
+    if (!isFiles && !isUrl) return
     event.preventDefault()
     event.dataTransfer.dropEffect = 'copy'
-    setDropActive(true)
+    setDropKind(isFiles ? 'files' : 'url')
   }
 
   const onWorkspaceDragLeave = (event: DragEvent<HTMLElement>): void => {
-    if (!hasDraggedFiles(event.dataTransfer)) return
+    if (!hasDraggedFiles(event.dataTransfer) && !hasDraggedWebUrl(event.dataTransfer)) return
     event.preventDefault()
     dragDepthRef.current = Math.max(0, dragDepthRef.current - 1)
-    if (dragDepthRef.current === 0) setDropActive(false)
+    if (dragDepthRef.current === 0) setDropKind(null)
   }
 
   const onWorkspaceDrop = (event: DragEvent<HTMLElement>): void => {
-    if (!hasDraggedFiles(event.dataTransfer)) return
+    const isFiles = hasDraggedFiles(event.dataTransfer)
+    const droppedUrl = !isFiles ? extractDroppedWebUrl(event.dataTransfer) : null
+    if (!isFiles && !droppedUrl) {
+      if (hasDraggedWebUrl(event.dataTransfer)) {
+        event.preventDefault()
+        dragDepthRef.current = 0
+        setDropKind(null)
+      }
+      return
+    }
     event.preventDefault()
     event.stopPropagation()
     dragDepthRef.current = 0
-    setDropActive(false)
-    const files = event.dataTransfer.files
-    if (files.length > 0 && !library.importing) {
-      void library.importDroppedFiles(files, targetImportFolderId)
+    setDropKind(null)
+    if (isFiles) {
+      const files = event.dataTransfer.files
+      if (files.length > 0 && !library.importing) {
+        void library.importDroppedFiles(files, targetImportFolderId)
+      }
+      return
+    }
+    if (droppedUrl) {
+      void openWebPdfWithAutoFallback({
+        url: droppedUrl,
+        temporary: true
+      })
     }
   }
 
@@ -3953,21 +4169,6 @@ export default function App(): React.JSX.Element {
     },
     [resolvedPanes, effectiveActivePaneId, mirrorState.currentPage, mirrorState.pageCount, annotationsByDocId]
   )
-
-  const allLibraryTags = useMemo(() => {
-    const seen = new Set<string>()
-    const list: string[] = []
-    for (const doc of library.documents) {
-      for (const tag of doc.tags ?? []) {
-        const key = tag.toLowerCase()
-        if (!seen.has(key)) {
-          seen.add(key)
-          list.push(tag)
-        }
-      }
-    }
-    return list
-  }, [library.documents])
 
   const openPaneSummaries = useMemo(
     () =>
@@ -4191,6 +4392,15 @@ export default function App(): React.JSX.Element {
           onToggleCompareMode={handleToggleCompareMode}
         />
       ) : null}
+      {activeDocument?.isTemporary ? (
+        <TemporaryDocumentBanner
+          document={activeDocument}
+          folders={library.folders}
+          defaultFolderId={targetImportFolderId}
+          onPromote={handlePromoteTemporaryDocument}
+          onDiscard={handleDiscardTemporaryDocument}
+        />
+      ) : null}
       <main
         ref={workspaceRef}
         className={workspaceClasses.join(' ')}
@@ -4202,6 +4412,7 @@ export default function App(): React.JSX.Element {
       >
         <LibraryPanel
           documents={library.documents}
+          temporaryDocuments={library.temporaryDocuments}
           folders={library.folders}
           activeFolderId={activeFolderId}
           readerProgress={library.readerProgress}
@@ -4218,6 +4429,7 @@ export default function App(): React.JSX.Element {
           errorDetails={library.errorDetails}
           notice={library.notice}
           onImport={importPdf}
+          onOpenWebPdf={() => setWebPdfModal({ open: true })}
           onImportFolder={parentId => void library.importFolder(parentId)}
           onRetry={retryLibrary}
           onSelect={handleOpenDocument}
@@ -4230,6 +4442,11 @@ export default function App(): React.JSX.Element {
           onRename={library.renameDocument}
           onAutoDetectTitle={handleAutoDetectTitle}
           onUpdateMeta={library.updateDocumentMeta}
+          onPromoteTemporary={handlePromoteTemporaryDocument}
+          onDeleteTemporary={handleDiscardTemporaryDocument}
+          onClearTemporary={async () => {
+            await handleClearTemporaryDocuments()
+          }}
           onBatchMoveToFolder={handleBatchMoveToFolder}
           onBatchAddTag={handleBatchAddTag}
           onJumpToSearchHit={handleJumpToSearchHit}
@@ -4251,13 +4468,6 @@ export default function App(): React.JSX.Element {
             }
             return ok
           }}
-          onOpenLiteratureSearch={preset =>
-            setLiteratureSearchModal({
-              open: true,
-              initialQuery: preset?.query,
-              initialTags: preset?.tags
-            })
-          }
           backingUp={backingUp}
           onExportBackup={() => void handleExportBackup()}
           onImportBackup={() => void handleImportBackup()}
@@ -4818,6 +5028,8 @@ export default function App(): React.JSX.Element {
           openPaneCount={resolvedPanes.length}
           openPaneSummaries={openPaneSummaries}
           pendingQuote={aiChatPendingQuote}
+          libraryDocuments={library.documents}
+          temporaryDocuments={library.temporaryDocuments}
           onClearPendingQuote={() => setAiChatPendingQuote(null)}
           onChangeDockMode={setAiChatDockMode}
           onToggleDrawerExpanded={() => setAiChatDrawerExpanded(expanded => !expanded)}
@@ -4827,15 +5039,17 @@ export default function App(): React.JSX.Element {
           onOpenSettings={() => setSettingsOpen(true)}
           collectContexts={collectChatContexts}
           collectSkillContexts={collectSkillContexts}
-          onJumpToPage={handleJumpToPage}
-          onSaveReplyAsNote={handleSaveAiReplyAsNote}
-          onOpenLiteratureSearch={preset =>
-            setLiteratureSearchModal({
-              open: true,
-              initialQuery: preset?.query,
-              initialTags: preset?.tags
+          onOpenRecommendedPaper={input =>
+            openWebPdfWithAutoFallback({
+              url: input.url,
+              title: input.title,
+              temporary: input.temporary
             })
           }
+          onOpenLocalDocument={handleOpenDocument}
+          onPromoteTemporaryDocument={docId => handlePromoteTemporaryDocument(docId, targetImportFolderId)}
+          onJumpToPage={handleJumpToPage}
+          onSaveReplyAsNote={handleSaveAiReplyAsNote}
           onUsageMutated={() => {
             void refreshUsageAndBalance({ refreshBalance: false })
           }}
@@ -4857,8 +5071,12 @@ export default function App(): React.JSX.Element {
         {dropActive && (
           <div className="workspace-dropzone" role="status" aria-live="polite">
             <div className="workspace-dropzone__card">
-              <strong>释放以导入 PDF 文献</strong>
-              <span>仅在本地校验并存入您的文献库，不上传任何文件</span>
+              <strong>{dropKind === 'url' ? '释放以从网页临时阅览 PDF' : '释放以导入 PDF 文献'}</strong>
+              <span>
+                {dropKind === 'url'
+                  ? '默认尝试开放获取直连；若遇 403 / 登录墙将自动切换隔离认证窗口'
+                  : '仅在本地校验并存入您的文献库，不上传任何文件'}
+              </span>
             </div>
           </div>
         )}
@@ -4937,22 +5155,13 @@ export default function App(): React.JSX.Element {
           }
         }}
       />
-      <LiteratureSearchModal
-        open={literatureSearchModal.open}
-        initialQuery={literatureSearchModal.initialQuery}
-        initialTags={literatureSearchModal.initialTags}
-        libraryTags={allLibraryTags}
-        recommendedTags={researchProfile?.recommendedTags ?? []}
-        localDocuments={library.documents}
-        activeFolderId={activeFolderId}
-        onClose={() => setLiteratureSearchModal({ open: false })}
-        onImported={async () => {
-          await library.refresh()
-        }}
-        onOpenDocument={docId => {
-          setLiteratureSearchModal({ open: false })
-          handleOpenDocument(docId)
-        }}
+      <WebPdfModal
+        open={webPdfModal.open}
+        initialUrl={webPdfModal.initialUrl}
+        folders={library.folders}
+        defaultFolderId={targetImportFolderId}
+        onClose={() => setWebPdfModal({ open: false })}
+        onSubmitUrl={input => openWebPdfWithAutoFallback(input)}
       />
       <FolderSettingsModal
         open={Boolean(editingFolder)}
@@ -4988,6 +5197,8 @@ export default function App(): React.JSX.Element {
           section={appSettingsSection}
           onSelect={setAppSettingsSection}
           onClose={() => setAppSettingsSection(null)}
+          temporaryCount={library.temporaryDocuments.length}
+          onClearTemporaryDocuments={handleClearTemporaryDocuments}
           updates={<ApplicationUpdateSettings update={appUpdate} />}
           shortcuts={(
             <ShortcutSettings

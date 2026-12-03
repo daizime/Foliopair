@@ -5,25 +5,50 @@ import { WINDOW_THEME_SETTING_KEY, createWindow, installSessionSecurity, normali
 import { existsSync, mkdirSync, readdirSync, realpathSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { dirname, isAbsolute, join } from 'node:path'
+import { CHANNELS, type ProtocolOpenUrlEvent } from '../shared/contracts'
 import { BackupService } from './services/backup-service'
 import { LibraryDatabase } from './services/database'
 import { DocumentService } from './services/document-service'
 import { LiteratureSearchService } from './services/literature-search-service'
 import { validatePdfInSandbox } from './services/pdf-validation'
+import { extractProtocolUrlFromArgv, parseFoliopairProtocolUrl } from './services/protocol-handler'
 import { TranslationService } from './services/translation-service'
 import { DataDirectory, libraryDatabasePath } from './services/data-directory'
 import { ApplicationUpdates, type UpdatePackage } from './services/application-updates'
+import { WebFetchWindowService } from './services/web-fetch-window'
+import { WebPdfService } from './services/web-pdf-service'
 import { registerIpc } from './ipc'
 
 registerAppScheme()
 app.setName('Foliopair')
 app.setAppUserModelId('org.paperflow.desktop')
 let database: LibraryDatabase | undefined
+let documentsService: DocumentService | undefined
 let translationService: TranslationService | undefined
 let mainWindow: BrowserWindow | null = null
 let quitting = false
 let installerToLaunch: string | undefined
 let movingDirectory = false
+const testLitBase = process.env.PAPERFLOW_TEST_LITERATURE_BASE?.trim()
+let pendingProtocolOpen: ProtocolOpenUrlEvent | null = extractProtocolUrlFromArgv(process.argv, testLitBase)
+
+function deliverProtocolOpen(event: ProtocolOpenUrlEvent): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore()
+    mainWindow.focus()
+    mainWindow.webContents.send(CHANNELS.protocolOpenUrl, event)
+    pendingProtocolOpen = null
+    return
+  }
+  pendingProtocolOpen = event
+}
+
+app.on('open-url', (event, rawUrl) => {
+  event.preventDefault()
+  const parsed = parseFoliopairProtocolUrl(rawUrl, testLitBase)
+  if (parsed) deliverProtocolOpen(parsed)
+})
+
 app.on('before-quit', () => {
   quitting = true
   translationService?.cancelAll()
@@ -31,6 +56,11 @@ app.on('before-quit', () => {
 app.on('will-quit', event => {
   translationService?.cancelAll()
   if (movingDirectory) session.defaultSession.flushStorageData()
+  try {
+    documentsService?.cleanupTemporaryDocumentsSync()
+  } catch {
+    // 忽略退出前临时阅览清理异常
+  }
   database?.close()
   if (!installerToLaunch) return
   event.preventDefault()
@@ -48,9 +78,11 @@ app.on('will-quit', event => {
     })
   })
 })
-app.on('second-instance', () => {
+app.on('second-instance', (_event, argv) => {
   if (mainWindow?.isMinimized()) mainWindow.restore()
   mainWindow?.focus()
+  const parsed = extractProtocolUrlFromArgv(argv, testLitBase)
+  if (parsed) deliverProtocolOpen(parsed)
 })
 
 async function start(): Promise<void> {
@@ -69,6 +101,9 @@ async function start(): Promise<void> {
   if (!app.requestSingleInstanceLock()) {
     app.quit()
     return
+  }
+  if (app.isPackaged && !override) {
+    app.setAsDefaultProtocolClient('foliopair')
   }
   const data = new DataDirectory(
     realpathSync(lockDirectory), join(appData, 'Foliopair'), join(appData, 'PaperFlow'), realpathSync(dirname(app.getPath('exe')))
@@ -104,11 +139,13 @@ async function start(): Promise<void> {
   installSessionSecurity()
   const filename = libraryDatabasePath(userData)
   const libraryDirectory = join(userData, 'library')
+  const tempLibraryDirectory = join(userData, 'temp-library')
   if (!existsSync(filename) && existsSync(libraryDirectory) && readdirSync(libraryDirectory).length > 0) {
     throw new Error('数据目录内已有文献，但没有文献数据库。请检查数据目录。')
   }
   database = new LibraryDatabase(filename)
-  const documents = new DocumentService(database, libraryDirectory, validatePdfInSandbox)
+  const documents = new DocumentService(database, libraryDirectory, validatePdfInSandbox, tempLibraryDirectory)
+  documentsService = documents
   translationService = new TranslationService({
     database,
     safeStorage,
@@ -135,7 +172,6 @@ async function start(): Promise<void> {
     }
   })
   const backupService = new BackupService(database, documents)
-  const testLitBase = process.env.PAPERFLOW_TEST_LITERATURE_BASE?.trim()
   const literatureSearch = new LiteratureSearchService({
     database,
     documents,
@@ -148,6 +184,23 @@ async function start(): Promise<void> {
         }
       : {})
   })
+  const webPdfService = new WebPdfService({
+    documents,
+    ...(testLitBase
+      ? {
+          openAlexBaseUrl: `${testLitBase.replace(/\/+$/, '')}/openalex`,
+          allowInsecureTestBase: testLitBase
+        }
+      : {})
+  })
+  const webFetchWindowService = new WebFetchWindowService({
+    database,
+    documents,
+    tempLibraryDir: tempLibraryDirectory,
+    getParentWindow: () => mainWindow,
+    ...(testLitBase ? { allowInsecureTestBase: testLitBase } : {})
+  })
+  await documents.cleanupTemporaryDocuments()
   await documents.cleanupOrphanFiles()
   let pickingDirectory = false
   let restarting = false
@@ -165,6 +218,7 @@ async function start(): Promise<void> {
           properties: ['openDirectory', 'createDirectory']
         })
         if (result.canceled || !result.filePaths[0] || window.isDestroyed() || quitting) return false
+        await documents.cleanupTemporaryDocuments()
         data.requestMove(userData, result.filePaths[0])
         restarting = true
         movingDirectory = true
@@ -202,8 +256,19 @@ async function start(): Promise<void> {
       } finally {
         updating = false
       }
+    },
+    consumePendingProtocolOpen() {
+      const pending = pendingProtocolOpen
+      pendingProtocolOpen = null
+      return pending
     }
-  })
+  }, webPdfService ? {
+    openFromUrl: input => webPdfService.openFromUrl(input),
+    openFetchWindow: input => webFetchWindowService.openFetchWindow(input),
+    getSettings: () => webFetchWindowService.getSettings(),
+    saveSettings: input => webFetchWindowService.saveSettings(input),
+    clearPersistedSession: () => webFetchWindowService.clearPersistedSession()
+  } : undefined)
   const remember = (window: BrowserWindow): void => { mainWindow = window; window.on('closed', () => { mainWindow = null }) }
   const readInitialTheme = (): ReturnType<typeof normalizeReadingTheme> =>
     normalizeReadingTheme(database?.getSetting(WINDOW_THEME_SETTING_KEY))

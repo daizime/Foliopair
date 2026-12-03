@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { extname, isAbsolute, join, resolve } from 'node:path'
 import type {
   AcademicSlideDeck,
+  AiRecommendedPaperCandidate,
   CliPreset,
   DetectedLocalAiClient,
   DocumentPageTranslations,
@@ -13,6 +14,8 @@ import type {
   ExplainSelectionResult,
   GlossaryEntry,
   ProviderBalanceSnapshot,
+  RecommendedRelatedPaper,
+  RelatedPaperRecommendationPayload,
   RunAiSkillInput,
   RunAiSkillResult,
   SaveTranslationSettingsInput,
@@ -31,6 +34,11 @@ import type {
   UsagePreferences,
   UsageStatsSummary
 } from '../../shared/contracts'
+import {
+  formatRelatedPapersMessage,
+  parseAiRelatedPaperCandidates,
+  sanitizeHttpUrl
+} from '../../shared/related-papers'
 import {
   documentIdSchema,
   explainSelectionInputSchema,
@@ -1605,7 +1613,10 @@ export class TranslationService {
 
   async runAcademicSkill(
     input: RunAiSkillInput,
-    onStream?: (delta: string, fullText: string) => void
+    onStream?: (delta: string, fullText: string) => void,
+    options?: {
+      verifyRelatedPapers?: (candidates: readonly AiRecommendedPaperCandidate[]) => Promise<RecommendedRelatedPaper[]>
+    }
   ): Promise<RunAiSkillResult> {
     const validated = runAiSkillInputSchema.parse(input)
     const config = this.readStoredConfig()
@@ -1653,7 +1664,8 @@ export class TranslationService {
 
     try {
       const timeoutMs = config.provider === 'openai-compatible' ? 90_000 : config.cli.timeoutSec * 1000
-      const streamCb = validated.skill === 'ppt-deck' ? undefined : onStream
+      const streamCb =
+        validated.skill === 'ppt-deck' || validated.skill === 'related-papers' ? undefined : onStream
       const { output, usage } = await this.runModelPrompt(
         config,
         apiKey,
@@ -1671,12 +1683,46 @@ export class TranslationService {
       }
 
       let slideDeck: AcademicSlideDeck | undefined
+      let relatedPapers: RelatedPaperRecommendationPayload | undefined
       let assistantText = output.trim()
       if (validated.skill === 'ppt-deck') {
         const fallbackTitle = primaryContext?.title || '论文汇报幻灯片'
         slideDeck = parseSlideDeckJson(assistantText, fallbackTitle)
         assistantText = formatSlideDeckMarkdown(slideDeck)
+      } else if (validated.skill === 'related-papers') {
+        const { topicSummary, candidates } = parseAiRelatedPaperCandidates(assistantText)
+        const fallbackPapers: RecommendedRelatedPaper[] = candidates.map((cand, idx) => ({
+          id: `ai-rec-${idx + 1}`,
+          title: cand.title,
+          authors: cand.authors,
+          year: cand.year,
+          venue: cand.venue,
+          doi: cand.doi,
+          arxivId: cand.arxivId,
+          reason: cand.reason,
+          verificationStatus: 'unverified',
+          verificationNote: '未接入后台学术核验服务，请手动确认标题与链接',
+          pdfUrl: null,
+          landingUrl: sanitizeHttpUrl(cand.url) ?? (cand.doi ? sanitizeHttpUrl(`https://doi.org/${cand.doi}`) : null),
+          citationCount: null,
+          source: 'ai-only'
+        }))
+        const verifiedPapers =
+          candidates.length === 0
+            ? []
+            : options?.verifyRelatedPapers
+              ? await options.verifyRelatedPapers(candidates).catch(() => fallbackPapers)
+              : fallbackPapers
+        relatedPapers = {
+          topicSummary,
+          papers: verifiedPapers
+        }
+        assistantText = formatRelatedPapersMessage(relatedPapers)
       }
+
+      const verifiedRelatedCount = relatedPapers
+        ? relatedPapers.papers.filter(item => item.verificationStatus !== 'unverified').length
+        : 0
 
       const now = Date.now()
       const userMessage = this.database.appendChatMessage({
@@ -1694,7 +1740,9 @@ export class TranslationService {
         quoteText: '',
         contextSummary: slideDeck
           ? `${promptSpec.displayTitle} · 共 ${slideDeck.slides.length} 页`
-          : promptSpec.displayTitle,
+          : relatedPapers
+            ? `${promptSpec.displayTitle} · 推荐 ${relatedPapers.papers.length} 篇（已核验 ${verifiedRelatedCount} 篇）`
+            : promptSpec.displayTitle,
         createdAt: new Date(now + 1).toISOString()
       })
 
@@ -1703,6 +1751,7 @@ export class TranslationService {
         userMessage,
         assistantMessage,
         ...(slideDeck ? { slideDeck } : {}),
+        ...(relatedPapers ? { relatedPapers } : {}),
         latencyMs: Math.max(1, Date.now() - started),
         ...(usage ? { usage } : {})
       }

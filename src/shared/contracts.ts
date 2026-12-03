@@ -1,3 +1,11 @@
+import type { RelatedPaperRecommendationPayload } from './related-papers'
+export type {
+  AiRecommendedPaperCandidate,
+  RecommendedRelatedPaper,
+  RelatedPaperRecommendationPayload,
+  RelatedPaperVerificationStatus
+} from './related-papers'
+
 export type ReadingStatus = 'unread' | 'reading' | 'done'
 export type ReadingTheme = 'light' | 'sepia' | 'dark'
 
@@ -12,6 +20,8 @@ export interface DocumentRecord {
   tags: string[]
   folderId: string | null
   readingStatus: ReadingStatus
+  isTemporary?: boolean
+  sourceUrl?: string | null
 }
 export interface UpdateDocumentMetaInput {
   documentId: string
@@ -541,6 +551,58 @@ export interface ImportLiteraturePdfInput {
   title: string
   tags?: string[]
   folderId?: string | null
+  temporary?: boolean
+}
+
+export interface OpenWebPdfInput {
+  url: string
+  title?: string
+  temporary?: boolean
+  folderId?: string | null
+  tags?: string[]
+}
+
+export type OpenWebPdfResult =
+  | {
+      status: 'imported' | 'existing'
+      document: DocumentRecord
+      resolvedPdfUrl: string
+    }
+  | {
+      status: 'requires-web-login'
+      landingUrl: string
+      attemptedPdfUrl: string | null
+      suggestedTitle: string | null
+      reason: string
+    }
+
+export type OpenWebFetchWindowInput = OpenWebPdfInput
+
+export type OpenWebFetchWindowResult =
+  | { status: 'imported' | 'existing'; document: DocumentRecord }
+  | { status: 'canceled' }
+
+export interface PromoteTemporaryDocumentInput {
+  documentId: string
+  displayTitle?: string
+  folderId?: string | null
+  tags?: string[]
+}
+
+export interface WebPdfSettings {
+  persistWebSession: boolean
+  protocolRegistered: boolean
+  bookmarkletCode: string
+}
+
+export interface SaveWebPdfSettingsInput {
+  persistWebSession: boolean
+}
+
+export interface ProtocolOpenUrlEvent {
+  url: string
+  title?: string
+  temporary: boolean
 }
 
 export interface SummarizeLiteratureAbstractInput {
@@ -552,7 +614,13 @@ export interface SummarizeLiteratureAbstractResult {
   summary: string
 }
 
-export type AiResearchSkillId = 'summary-focus' | 'ppt-deck' | 'peer-review' | 'compare-matrix' | 'custom'
+export type AiResearchSkillId =
+  | 'summary-focus'
+  | 'ppt-deck'
+  | 'peer-review'
+  | 'compare-matrix'
+  | 'related-papers'
+  | 'custom'
 
 export interface CustomAiSkillRecord {
   id: string
@@ -618,6 +686,7 @@ export interface RunAiSkillResult {
   userMessage: AiChatMessageRecord
   assistantMessage: AiChatMessageRecord
   slideDeck?: AcademicSlideDeck
+  relatedPapers?: RelatedPaperRecommendationPayload
   latencyMs: number
   usage?: TokenUsageDelta
 }
@@ -735,6 +804,16 @@ export interface PaperFlowAPI {
   exportMarkdownContent(suggestedName: string, markdown: string): Promise<ExportMarkdownContentResult>
   searchLiterature(input: SearchLiteratureInput): Promise<SearchLiteratureResult>
   importLiteraturePdf(input: ImportLiteraturePdfInput): Promise<ImportResult>
+  openWebPdf(input: OpenWebPdfInput): Promise<OpenWebPdfResult>
+  openWebFetchWindow(input: OpenWebFetchWindowInput): Promise<OpenWebFetchWindowResult>
+  listTemporaryDocuments(): Promise<DocumentRecord[]>
+  promoteTemporaryDocument(input: PromoteTemporaryDocumentInput): Promise<DocumentRecord>
+  clearTemporaryDocuments(): Promise<number>
+  getWebPdfSettings(): Promise<WebPdfSettings>
+  saveWebPdfSettings(input: SaveWebPdfSettingsInput): Promise<WebPdfSettings>
+  clearWebFetchSession(): Promise<void>
+  consumePendingProtocolOpen(): Promise<ProtocolOpenUrlEvent | null>
+  onProtocolOpenUrl(listener: (event: ProtocolOpenUrlEvent) => void): () => void
   summarizeLiteratureAbstract(input: SummarizeLiteratureAbstractInput): Promise<SummarizeLiteratureAbstractResult>
   enrichCitationMetadata(input: EnrichCitationInput): Promise<EnrichCitationResult>
   exportFolderBibtex(input: ExportFolderBibtexInput): Promise<ExportFolderBibtexResult>
@@ -822,6 +901,16 @@ export const CHANNELS = {
   exportMarkdownContent: 'ai-chat:export-md',
   searchLiterature: 'literature:search',
   importLiteraturePdf: 'literature:import-pdf',
+  openWebPdf: 'web-pdf:open',
+  openWebFetchWindow: 'web-pdf:open-window',
+  listTemporaryDocuments: 'document:list-temporary',
+  promoteTemporaryDocument: 'document:promote-temporary',
+  clearTemporaryDocuments: 'document:clear-temporary',
+  getWebPdfSettings: 'web-pdf:get-settings',
+  saveWebPdfSettings: 'web-pdf:save-settings',
+  clearWebFetchSession: 'web-pdf:clear-session',
+  consumePendingProtocolOpen: 'web-pdf:consume-pending-protocol',
+  protocolOpenUrl: 'web-pdf:protocol-open',
   summarizeLiteratureAbstract: 'literature:summarize-abstract',
   enrichCitationMetadata: 'citation:enrich',
   exportFolderBibtex: 'citation:export-bib',

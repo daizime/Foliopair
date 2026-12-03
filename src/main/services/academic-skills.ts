@@ -154,6 +154,31 @@ ${contextBlock}`
     }
   }
 
+  if (skill === 'related-papers') {
+    return {
+      id: skill,
+      displayTitle: 'AI 推荐相关文献',
+      userLabel: customInstruction?.trim()
+        ? `【一键技能 · 搜相关文献】${customInstruction.trim()}`
+        : '【一键技能 · 搜相关文献】请结合当前文献内容推荐最值得延伸阅读的相关论文，并说明推荐理由。',
+      systemPrompt: [
+        'You are a scholarly related-paper recommender. Based strictly on the user request and provided paper context, recommend 3 to 5 genuinely existing academic papers (classic baselines, closely related approaches, or follow-up works).',
+        `Write topicSummary and every paper's reason in ${targetLanguage}.`,
+        'Output STRICT JSON only (no prose outside JSON), matching this exact TypeScript shape:',
+        '{"topicSummary":"string","papers":[{"title":"Exact English or original paper title","authors":["Author 1","Author 2"],"year":2024,"venue":"Conference or Journal","doi":"10.xxxx/xxxx or empty string","arxivId":"2401.12345 or empty string","url":"https://... or empty string","reason":"1-2 sentences explaining why it is relevant to the current reading"}]}',
+        'Never invent or guess a DOI, arXiv ID, or URL when uncertain — use empty string "" instead so backend verification can search by exact title.',
+        domainHint,
+        glossaryHint
+      ]
+        .filter(Boolean)
+        .join('\n'),
+      userPrompt: `请围绕以下阅读上下文推荐 3–5 篇最值得对照或延伸阅读的相关论文：${extra}
+
+文献上下文：
+${contextBlock}`
+    }
+  }
+
   return {
     id: 'compare-matrix',
     displayTitle: '多文献横向对比矩阵',

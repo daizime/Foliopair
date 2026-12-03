@@ -111,7 +111,7 @@ describe('SQLite v1 -> v2 无损迁移与缓存级联', () => {
       db.deleteDocument(docId)
       const inspect = new Database(dbPath, { readonly: true })
       try {
-        expect(inspect.pragma('user_version', { simple: true })).toBe(7)
+        expect(inspect.pragma('user_version', { simple: true })).toBe(8)
         expect(inspect.prepare('SELECT COUNT(*) AS cnt FROM translation_cache').get()).toEqual({ cnt: 0 })
         expect(inspect.prepare('SELECT COUNT(*) AS cnt FROM annotations').get()).toEqual({ cnt: 0 })
       } finally {

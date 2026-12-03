@@ -26,9 +26,24 @@
 
 .app-settings__layout {
   display: grid;
-  grid-template-columns: 128px minmax(0, 1fr);
-  min-height: 310px;
+  grid-template-columns: 148px minmax(0, 1fr);
+  min-height: 330px;
   overflow: hidden;
+}
+
+.app-settings__toggle-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--pf-text-secondary);
+  cursor: pointer;
+}
+
+.app-settings__toggle-row input {
+  margin-top: 3px;
+  flex-shrink: 0;
 }
 
 .app-settings__nav {

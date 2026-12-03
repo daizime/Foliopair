@@ -176,7 +176,7 @@ describe('科研画像本地持久化、术语合并、提示词注入与备份�
 
     const rawInspect = new Database(dbPath, { readonly: true })
     try {
-      expect(rawInspect.pragma('user_version', { simple: true })).toBe(7)
+      expect(rawInspect.pragma('user_version', { simple: true })).toBe(8)
     } finally {
       rawInspect.close()
     }

@@ -95,6 +95,23 @@
   border: 1px solid #afdcb8;
 }
 
+.workspace-tab__temp-badge {
+  flex-shrink: 0;
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #fdf3dc;
+  color: #8a5607;
+  border: 1px solid #ead099;
+}
+
+html[data-theme='dark'] .workspace-tab__temp-badge {
+  background: #332714;
+  color: #f3c674;
+  border-color: #705525;
+}
+
 .workspace-tab__title {
   max-width: 155px;
   white-space: nowrap;

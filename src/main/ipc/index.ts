@@ -2,7 +2,20 @@ import { BrowserWindow, ClipboardItem, clipboard, dialog, ipcMain, nativeImage, 
 import { readFile, stat, writeFile } from 'node:fs/promises'
 import { basename } from 'node:path'
 import { ZodError } from 'zod'
-import { CHANNELS, type ApplicationStorage, type ApplicationUpdateStatus, type ImportPdfBatchFailure, type ImportResult } from '../../shared/contracts'
+import {
+  CHANNELS,
+  type ApplicationStorage,
+  type ApplicationUpdateStatus,
+  type ImportPdfBatchFailure,
+  type ImportResult,
+  type OpenWebFetchWindowInput,
+  type OpenWebFetchWindowResult,
+  type OpenWebPdfInput,
+  type OpenWebPdfResult,
+  type ProtocolOpenUrlEvent,
+  type SaveWebPdfSettingsInput,
+  type WebPdfSettings
+} from '../../shared/contracts'
 import {
   cancelAiChatArgsSchema,
   cancelTranslationArgsSchema,
@@ -36,7 +49,10 @@ import {
   listReaderProgressArgsSchema,
   noArgsSchema,
   openExternalUrlArgsSchema,
+  openWebFetchWindowArgsSchema,
+  openWebPdfArgsSchema,
   pageCountArgsSchema,
+  promoteTemporaryDocumentArgsSchema,
   readerStateArgsSchema,
   renameDocumentArgsSchema,
   resetUsageStatsArgsSchema,
@@ -45,6 +61,7 @@ import {
   saveResearchProfileArgsSchema,
   saveTranslationSettingsArgsSchema,
   saveUsagePreferencesArgsSchema,
+  saveWebPdfSettingsArgsSchema,
   searchLibraryArgsSchema,
   searchLiteratureArgsSchema,
   sendAiChatArgsSchema,
@@ -82,6 +99,15 @@ export interface ApplicationActions {
   confirmLibraryLoaded(): string | null
   checkUpdate(): Promise<ApplicationUpdateStatus>
   applyUpdate(): Promise<'installing' | 'opened'>
+  consumePendingProtocolOpen?(): ProtocolOpenUrlEvent | null
+}
+
+export interface WebPdfActions {
+  openFromUrl(input: OpenWebPdfInput): Promise<OpenWebPdfResult>
+  openFetchWindow(input: OpenWebFetchWindowInput): Promise<OpenWebFetchWindowResult>
+  getSettings(): WebPdfSettings
+  saveSettings(input: SaveWebPdfSettingsInput): Promise<WebPdfSettings>
+  clearPersistedSession(): Promise<void>
 }
 
 export function registerIpc(
@@ -91,7 +117,8 @@ export function registerIpc(
   translations?: TranslationService,
   backups?: BackupService,
   literatureSearch?: LiteratureSearchService,
-  application?: ApplicationActions
+  application?: ApplicationActions,
+  webPdf?: WebPdfActions
 ): void {
   const guard = (event: IpcMainInvokeEvent): BrowserWindow => {
     const window = getWindow()
@@ -383,18 +410,24 @@ export function registerIpc(
     })
     handle(CHANNELS.runAiSkill, async (_window, args) => {
       const [input] = runAiSkillArgsSchema.parse(args)
-      return translations.runAcademicSkill(input, (delta, fullText) => {
-        if (!input.requestId) return
-        const currentWindow = getWindow()
-        if (currentWindow && !currentWindow.isDestroyed()) {
-          currentWindow.webContents.send(CHANNELS.aiChatStream, {
-            requestId: input.requestId,
-            sessionKey: input.sessionKey,
-            delta,
-            fullText
-          })
-        }
-      })
+      return translations.runAcademicSkill(
+        input,
+        (delta, fullText) => {
+          if (!input.requestId) return
+          const currentWindow = getWindow()
+          if (currentWindow && !currentWindow.isDestroyed()) {
+            currentWindow.webContents.send(CHANNELS.aiChatStream, {
+              requestId: input.requestId,
+              sessionKey: input.sessionKey,
+              delta,
+              fullText
+            })
+          }
+        },
+        literatureSearch
+          ? { verifyRelatedPapers: candidates => literatureSearch.verifyRecommendedPapers(candidates) }
+          : undefined
+      )
     })
     handle(CHANNELS.cancelAiChat, (_window, args) => {
       const parsed = cancelAiChatArgsSchema.parse(args)
@@ -432,6 +465,50 @@ export function registerIpc(
     await writeFile(result.filePath, markdown, 'utf8')
     return { canceled: false, fileName: basename(result.filePath) }
   })
+
+  handle(CHANNELS.listTemporaryDocuments, (_window, args) => {
+    noArgsSchema.parse(args)
+    return database.listTemporaryDocuments()
+  })
+  handle(CHANNELS.promoteTemporaryDocument, (_window, args) => {
+    const [input] = promoteTemporaryDocumentArgsSchema.parse(args)
+    return documents.promoteTemporaryDocument(input.documentId, {
+      displayTitle: input.displayTitle,
+      folderId: input.folderId,
+      tags: input.tags
+    })
+  })
+  handle(CHANNELS.clearTemporaryDocuments, (_window, args) => {
+    noArgsSchema.parse(args)
+    return documents.cleanupTemporaryDocuments()
+  })
+  handle(CHANNELS.consumePendingProtocolOpen, (_window, args) => {
+    noArgsSchema.parse(args)
+    return application?.consumePendingProtocolOpen?.() ?? null
+  })
+
+  if (webPdf) {
+    handle(CHANNELS.openWebPdf, (_window, args) => {
+      const [input] = openWebPdfArgsSchema.parse(args)
+      return webPdf.openFromUrl(input)
+    })
+    handle(CHANNELS.openWebFetchWindow, (_window, args) => {
+      const [input] = openWebFetchWindowArgsSchema.parse(args)
+      return webPdf.openFetchWindow(input)
+    })
+    handle(CHANNELS.getWebPdfSettings, (_window, args) => {
+      noArgsSchema.parse(args)
+      return webPdf.getSettings()
+    })
+    handle(CHANNELS.saveWebPdfSettings, (_window, args) => {
+      const [input] = saveWebPdfSettingsArgsSchema.parse(args)
+      return webPdf.saveSettings(input)
+    })
+    handle(CHANNELS.clearWebFetchSession, (_window, args) => {
+      noArgsSchema.parse(args)
+      return webPdf.clearPersistedSession()
+    })
+  }
 
   if (literatureSearch) {
     handle(CHANNELS.searchLiterature, async (_window, args) => {

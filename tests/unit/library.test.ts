@@ -137,7 +137,7 @@ describe('数据库、进度和参数边界', () => {
     const { default: Database } = await import('better-sqlite3')
     const inspection = new Database(filename, { readonly: true })
     try {
-      expect(inspection.pragma('user_version', { simple: true })).toBe(7)
+      expect(inspection.pragma('user_version', { simple: true })).toBe(8)
       expect(inspection.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all())
         .toEqual([
           { name: 'annotations' },

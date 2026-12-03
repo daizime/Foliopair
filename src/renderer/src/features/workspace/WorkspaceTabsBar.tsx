@@ -137,10 +137,15 @@ export function WorkspaceTabsBar({
                 role="tab"
                 className="workspace-tab__select"
                 aria-selected={isAnyPaneTab}
-                title={`${tab.originalFilename}（可拖拽到阅读区左/中/右分栏）`}
+                title={`${tab.originalFilename}${tab.isTemporary ? '（临时阅览，退出自动清空）' : ''}（可拖拽到阅读区左/中/右分栏）`}
                 onClick={() => onOpenDocument(tab.id)}
               >
                 {badgeText ? <span className="workspace-tab__badge">{badgeText}</span> : null}
+                {tab.isTemporary ? (
+                  <span className="workspace-tab__temp-badge" data-testid={`pdf-tab-temp-badge-${tab.id}`}>
+                    临时
+                  </span>
+                ) : null}
                 <span className="workspace-tab__title">{tabTitle}</span>
                 {translatingPagesByDocId[tab.id] ? (
                   <span
@@ -164,7 +169,7 @@ export function WorkspaceTabsBar({
                   ◫
                 </button>
               ) : null}
-              {openTabs.length > 1 || isCompareMode ? (
+              {openTabs.length > 1 || isCompareMode || Boolean(tab.isTemporary) ? (
                 <button
                   type="button"
                   className="workspace-tab__icon"

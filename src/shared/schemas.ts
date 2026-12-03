@@ -472,11 +472,55 @@ export const importLiteraturePdfInputSchema = z
       .max(240, '文献标题长度不能超过 240 个字符。')
       .refine(isSafeText, '文献标题包含非法控制字符。'),
     tags: z.array(documentTagSchema).max(16).optional(),
-    folderId: folderIdSchema.nullable().optional()
+    folderId: folderIdSchema.nullable().optional(),
+    temporary: z.boolean().optional()
   })
   .strict()
 
 export const importLiteraturePdfArgsSchema = z.tuple([importLiteraturePdfInputSchema])
+
+export const openWebPdfInputSchema = z
+  .object({
+    url: z
+      .string()
+      .trim()
+      .min(1, '网页链接不能为空。')
+      .max(1500, '网页链接过长。')
+      .refine(isSafeText, '网页链接包含非法控制字符。'),
+    title: z
+      .string()
+      .trim()
+      .max(240, '文献标题长度不能超过 240 个字符。')
+      .refine(isSafeText, '文献标题包含非法控制字符。')
+      .optional(),
+    temporary: z.boolean().optional(),
+    folderId: folderIdSchema.nullable().optional(),
+    tags: z.array(documentTagSchema).max(16).optional()
+  })
+  .strict()
+
+export const openWebPdfArgsSchema = z.tuple([openWebPdfInputSchema])
+export const openWebFetchWindowInputSchema = openWebPdfInputSchema
+export const openWebFetchWindowArgsSchema = z.tuple([openWebFetchWindowInputSchema])
+
+export const promoteTemporaryDocumentInputSchema = z
+  .object({
+    documentId: documentIdSchema,
+    displayTitle: displayTitleSchema.optional(),
+    folderId: folderIdSchema.nullable().optional(),
+    tags: z.array(documentTagSchema).max(20).optional()
+  })
+  .strict()
+
+export const promoteTemporaryDocumentArgsSchema = z.tuple([promoteTemporaryDocumentInputSchema])
+
+export const saveWebPdfSettingsInputSchema = z
+  .object({
+    persistWebSession: z.boolean()
+  })
+  .strict()
+
+export const saveWebPdfSettingsArgsSchema = z.tuple([saveWebPdfSettingsInputSchema])
 
 export const summarizeLiteratureAbstractInputSchema = z
   .object({
@@ -506,7 +550,14 @@ export const openExternalUrlArgsSchema = z.tuple([
     .refine(isSafeText, '链接包含非法控制字符。')
 ])
 
-export const aiResearchSkillIdSchema = z.enum(['summary-focus', 'ppt-deck', 'peer-review', 'compare-matrix', 'custom'])
+export const aiResearchSkillIdSchema = z.enum([
+  'summary-focus',
+  'ppt-deck',
+  'peer-review',
+  'compare-matrix',
+  'related-papers',
+  'custom'
+])
 
 export const customAiSkillIdSchema = z.uuid()
 

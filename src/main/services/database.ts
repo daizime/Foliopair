@@ -47,13 +47,20 @@ export const DOC_SUMMARY_SETTING_PREFIX = 'doc.summary.v1:'
 export interface StoredDocumentRecord extends DocumentRecord {
   sha256: string
   storedFilename: string
+  isTemporary?: boolean
+  sourceUrl?: string | null
 }
 
-export type InsertDocumentInput = Omit<StoredDocumentRecord, 'starred' | 'tags' | 'folderId' | 'readingStatus'> & {
+export type InsertDocumentInput = Omit<
+  StoredDocumentRecord,
+  'starred' | 'tags' | 'folderId' | 'readingStatus' | 'isTemporary' | 'sourceUrl'
+> & {
   starred?: boolean
   tags?: string[]
   folderId?: string | null
   readingStatus?: ReadingStatus
+  isTemporary?: boolean
+  sourceUrl?: string | null
 }
 
 export interface StoredTranslationCacheRow {
@@ -79,7 +86,9 @@ const storedDocumentSchema = z.object({
   starred: z.boolean().default(false),
   tags: z.array(z.string()).default([]),
   folderId: folderIdSchema.nullable().default(null),
-  readingStatus: readingStatusSchema.default('unread')
+  readingStatus: readingStatusSchema.default('unread'),
+  isTemporary: z.boolean().default(false),
+  sourceUrl: z.string().max(1500).nullable().default(null)
 }).strict()
 
 interface DocumentRow {
@@ -95,6 +104,8 @@ interface DocumentRow {
   tags_json?: string
   folder_id?: string | null
   reading_status?: string | null
+  is_temporary?: number
+  source_url?: string | null
 }
 
 interface FolderRow {
@@ -255,7 +266,9 @@ function toStoredDocument(row: DocumentRow): StoredDocumentRecord {
     starred: Boolean(row.starred),
     tags: parseTagsJson(row.tags_json),
     folderId: row.folder_id ?? null,
-    readingStatus
+    readingStatus,
+    isTemporary: Boolean(row.is_temporary),
+    sourceUrl: row.source_url ?? null
   }
 }
 
@@ -270,7 +283,9 @@ function toPublicDocument(record: StoredDocumentRecord): DocumentRecord {
     starred: record.starred,
     tags: record.tags,
     folderId: record.folderId,
-    readingStatus: record.readingStatus
+    readingStatus: record.readingStatus,
+    ...(record.isTemporary ? { isTemporary: true } : {}),
+    ...(record.sourceUrl ? { sourceUrl: record.sourceUrl } : {})
   }
 }
 
@@ -294,8 +309,8 @@ export class LibraryDatabase {
 
   private migrate(): void {
     const version = this.database.pragma('user_version', { simple: true }) as number
-    if (version > 7) throw new Error('文献数据库版本较新，请使用更新版本的 Foliopair。')
-    if (version === 7) return
+    if (version > 8) throw new Error('文献数据库版本较新，请使用更新版本的 Foliopair。')
+    if (version === 8) return
     this.database.transaction(() => {
       if (version < 1) {
         this.database.exec(`
@@ -418,6 +433,21 @@ export class LibraryDatabase {
         }
         this.database.exec('PRAGMA user_version = 7;')
       }
+      if (version < 8) {
+        const columns = this.database.prepare('PRAGMA table_info(documents)').all() as Array<{ name: string }>
+        const columnNames = new Set(columns.map(col => col.name))
+        if (!columnNames.has('is_temporary')) {
+          this.database.exec('ALTER TABLE documents ADD COLUMN is_temporary INTEGER NOT NULL DEFAULT 0;')
+        }
+        if (!columnNames.has('source_url')) {
+          this.database.exec('ALTER TABLE documents ADD COLUMN source_url TEXT DEFAULT NULL;')
+        }
+        this.database.exec(`
+          CREATE INDEX IF NOT EXISTS idx_documents_temporary
+            ON documents (is_temporary, imported_at DESC);
+          PRAGMA user_version = 8;
+        `)
+      }
     })()
   }
 
@@ -429,17 +459,44 @@ export class LibraryDatabase {
   }
 
   listDocuments(): DocumentRecord[] {
-    const rows = this.database.prepare('SELECT * FROM documents ORDER BY imported_at DESC, id').all() as DocumentRow[]
+    const rows = this.database
+      .prepare('SELECT * FROM documents WHERE is_temporary = 0 ORDER BY imported_at DESC, id')
+      .all() as DocumentRow[]
     return rows.map(row => toPublicDocument(toStoredDocument(row)))
   }
 
   listStoredDocuments(): StoredDocumentRecord[] {
-    const rows = this.database.prepare('SELECT * FROM documents ORDER BY imported_at DESC, id').all() as DocumentRow[]
+    const rows = this.database
+      .prepare('SELECT * FROM documents WHERE is_temporary = 0 ORDER BY imported_at DESC, id')
+      .all() as DocumentRow[]
     return rows.map(toStoredDocument)
   }
 
   listStoredFilenames(): Set<string> {
-    const rows = this.database.prepare('SELECT stored_filename FROM documents').all() as Array<{ stored_filename: string }>
+    const rows = this.database
+      .prepare('SELECT stored_filename FROM documents WHERE is_temporary = 0')
+      .all() as Array<{ stored_filename: string }>
+    return new Set(rows.map(row => row.stored_filename))
+  }
+
+  listTemporaryDocuments(): DocumentRecord[] {
+    const rows = this.database
+      .prepare('SELECT * FROM documents WHERE is_temporary = 1 ORDER BY imported_at DESC, id')
+      .all() as DocumentRow[]
+    return rows.map(row => toPublicDocument(toStoredDocument(row)))
+  }
+
+  listStoredTemporaryDocuments(): StoredDocumentRecord[] {
+    const rows = this.database
+      .prepare('SELECT * FROM documents WHERE is_temporary = 1 ORDER BY imported_at DESC, id')
+      .all() as DocumentRow[]
+    return rows.map(toStoredDocument)
+  }
+
+  listTemporaryFilenames(): Set<string> {
+    const rows = this.database
+      .prepare('SELECT stored_filename FROM documents WHERE is_temporary = 1')
+      .all() as Array<{ stored_filename: string }>
     return new Set(rows.map(row => row.stored_filename))
   }
 
@@ -462,8 +519,8 @@ export class LibraryDatabase {
       throw new Error('目标分类文件夹不存在。')
     }
     this.database.prepare(`
-      INSERT INTO documents (id, sha256, original_filename, display_title, stored_filename, byte_size, page_count, imported_at, starred, tags_json, folder_id, reading_status)
-      VALUES (@id, @sha256, @originalFilename, @displayTitle, @storedFilename, @byteSize, @pageCount, @importedAt, @starred, @tagsJson, @folderId, @readingStatus)
+      INSERT INTO documents (id, sha256, original_filename, display_title, stored_filename, byte_size, page_count, imported_at, starred, tags_json, folder_id, reading_status, is_temporary, source_url)
+      VALUES (@id, @sha256, @originalFilename, @displayTitle, @storedFilename, @byteSize, @pageCount, @importedAt, @starred, @tagsJson, @folderId, @readingStatus, @isTemporary, @sourceUrl)
     `).run({
       id: record.id,
       sha256: record.sha256,
@@ -476,9 +533,74 @@ export class LibraryDatabase {
       starred: record.starred ? 1 : 0,
       tagsJson: JSON.stringify(record.tags),
       folderId: record.folderId,
-      readingStatus: record.readingStatus
+      readingStatus: record.readingStatus,
+      isTemporary: record.isTemporary ? 1 : 0,
+      sourceUrl: record.sourceUrl
     })
     return toPublicDocument(record)
+  }
+
+  touchTemporaryDocument(id: string): DocumentRecord {
+    const document = this.requireDocument(id)
+    if (!document.isTemporary) return toPublicDocument(document)
+    this.database.prepare('UPDATE documents SET imported_at = ? WHERE id = ?').run(new Date().toISOString(), document.id)
+    return toPublicDocument(this.requireDocument(document.id))
+  }
+
+  promoteTemporaryDocument(
+    id: string,
+    options?: { displayTitle?: string; tags?: string[]; folderId?: string | null }
+  ): DocumentRecord {
+    return this.database.transaction(() => {
+      const existing = this.requireDocument(id)
+      let nextFolderId = existing.folderId
+      if (options?.folderId !== undefined) {
+        if (options.folderId !== null && !this.getFolder(options.folderId)) {
+          throw new Error('目标分类文件夹不存在。')
+        }
+        nextFolderId = options.folderId
+      }
+      const nextTitle =
+        options?.displayTitle !== undefined ? displayTitleSchema.parse(options.displayTitle) : existing.displayTitle
+      let nextTags = existing.tags
+      if (options?.tags !== undefined) {
+        const deduped: string[] = []
+        const seen = new Set<string>()
+        for (const rawTag of options.tags) {
+          const clean = rawTag.trim()
+          const key = clean.toLowerCase()
+          if (!clean || seen.has(key)) continue
+          seen.add(key)
+          deduped.push(clean)
+        }
+        nextTags = deduped
+      }
+      const nextImportedAt = existing.isTemporary ? new Date().toISOString() : existing.importedAt
+      this.database
+        .prepare(`
+          UPDATE documents
+          SET is_temporary = 0, display_title = ?, tags_json = ?, folder_id = ?, imported_at = ?
+          WHERE id = ?
+        `)
+        .run(nextTitle, JSON.stringify(nextTags), nextFolderId, nextImportedAt, existing.id)
+      return toPublicDocument(this.requireDocument(existing.id))
+    })()
+  }
+
+  deleteTemporaryDocuments(): StoredDocumentRecord[] {
+    return this.database.transaction(() => {
+      const rows = this.database.prepare('SELECT * FROM documents WHERE is_temporary = 1').all() as DocumentRow[]
+      const records = rows.map(toStoredDocument)
+      if (records.length === 0) return []
+      const deleteSummary = this.database.prepare('DELETE FROM app_settings WHERE key = ?')
+      const deleteChat = this.database.prepare('DELETE FROM chat_messages WHERE session_key = ?')
+      for (const doc of records) {
+        deleteSummary.run(`${DOC_SUMMARY_SETTING_PREFIX}${doc.id}`)
+        deleteChat.run(`doc:${doc.id}`)
+      }
+      this.database.prepare('DELETE FROM documents WHERE is_temporary = 1').run()
+      return records
+    })()
   }
 
   private requireDocument(id: string): StoredDocumentRecord {
@@ -929,7 +1051,14 @@ export class LibraryDatabase {
   }
 
   listReaderProgress(): Record<string, number> {
-    const rows = this.database.prepare('SELECT document_id, page_number FROM reader_state').all() as Array<{
+    const rows = this.database
+      .prepare(`
+        SELECT rs.document_id, rs.page_number
+        FROM reader_state rs
+        JOIN documents d ON d.id = rs.document_id
+        WHERE d.is_temporary = 0
+      `)
+      .all() as Array<{
       document_id: string
       page_number: number
     }>
@@ -941,7 +1070,15 @@ export class LibraryDatabase {
   }
 
   listAllReaderStates(): ReaderState[] {
-    const rows = this.database.prepare('SELECT * FROM reader_state ORDER BY document_id').all() as ReaderStateRow[]
+    const rows = this.database
+      .prepare(`
+        SELECT rs.*
+        FROM reader_state rs
+        JOIN documents d ON d.id = rs.document_id
+        WHERE d.is_temporary = 0
+        ORDER BY rs.document_id
+      `)
+      .all() as ReaderStateRow[]
     return rows.map(row => ({
       documentId: row.document_id,
       pageNumber: row.page_number,
@@ -952,14 +1089,26 @@ export class LibraryDatabase {
 
   listAllAnnotations(): AnnotationRecord[] {
     const rows = this.database
-      .prepare('SELECT * FROM annotations ORDER BY document_id, page_number ASC, created_at ASC')
+      .prepare(`
+        SELECT a.*
+        FROM annotations a
+        JOIN documents d ON d.id = a.document_id
+        WHERE d.is_temporary = 0
+        ORDER BY a.document_id, a.page_number ASC, a.created_at ASC
+      `)
       .all() as AnnotationRow[]
     return rows.map(toAnnotationRecord)
   }
 
   listAllTranslationCache(): StoredTranslationCacheRow[] {
     const rows = this.database
-      .prepare('SELECT * FROM translation_cache ORDER BY document_id, page_number ASC, block_id')
+      .prepare(`
+        SELECT t.*
+        FROM translation_cache t
+        JOIN documents d ON d.id = t.document_id
+        WHERE d.is_temporary = 0
+        ORDER BY t.document_id, t.page_number ASC, t.block_id
+      `)
       .all() as Array<TranslationCacheRow & { document_id: string; page_number: number; target_language: string }>
     return rows.map(row => ({
       documentId: row.document_id,
@@ -1045,9 +1194,12 @@ export class LibraryDatabase {
       .prepare(`
         SELECT id, display_title, original_filename, tags_json
         FROM documents
-        WHERE display_title LIKE ? ESCAPE '\\'
-           OR original_filename LIKE ? ESCAPE '\\'
-           OR tags_json LIKE ? ESCAPE '\\'
+        WHERE is_temporary = 0
+          AND (
+            display_title LIKE ? ESCAPE '\\'
+            OR original_filename LIKE ? ESCAPE '\\'
+            OR tags_json LIKE ? ESCAPE '\\'
+          )
         ORDER BY imported_at DESC
         LIMIT 15
       `)
@@ -1077,7 +1229,7 @@ export class LibraryDatabase {
         SELECT a.document_id, d.display_title, d.original_filename, a.page_number, a.quote_text, a.note
         FROM annotations a
         JOIN documents d ON d.id = a.document_id
-        WHERE a.quote_text LIKE ? ESCAPE '\\' OR a.note LIKE ? ESCAPE '\\'
+        WHERE d.is_temporary = 0 AND (a.quote_text LIKE ? ESCAPE '\\' OR a.note LIKE ? ESCAPE '\\')
         ORDER BY a.updated_at DESC
         LIMIT 15
       `)
@@ -1108,7 +1260,7 @@ export class LibraryDatabase {
         SELECT t.document_id, d.display_title, d.original_filename, t.page_number, t.translated_text
         FROM translation_cache t
         JOIN documents d ON d.id = t.document_id
-        WHERE t.translated_text LIKE ? ESCAPE '\\'
+        WHERE d.is_temporary = 0 AND t.translated_text LIKE ? ESCAPE '\\'
         ORDER BY t.updated_at DESC
         LIMIT 15
       `)
@@ -1198,7 +1350,9 @@ export class LibraryDatabase {
   /** 清空文献、分类文件夹、批注、译文缓存、AI 对话与阅读状态，保留 app_settings 中的翻译服务与科研配置。 */
   resetLibrary(): ResetLibraryResult {
     const tx = this.database.transaction((): ResetLibraryResult => {
-      const docCountRow = this.database.prepare('SELECT COUNT(*) AS count FROM documents').get() as { count: number }
+      const docCountRow = this.database
+        .prepare('SELECT COUNT(*) AS count FROM documents WHERE is_temporary = 0')
+        .get() as { count: number }
       const folderCountRow = this.database.prepare('SELECT COUNT(*) AS count FROM folders').get() as { count: number }
       this.database.prepare('DELETE FROM annotations').run()
       this.database.prepare('DELETE FROM translation_cache').run()

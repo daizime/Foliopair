@@ -1,5 +1,11 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import { CHANNELS, type AiChatStreamEvent, type PaperFlowAPI, type TranslationProgressEvent } from '../shared/contracts'
+import {
+  CHANNELS,
+  type AiChatStreamEvent,
+  type PaperFlowAPI,
+  type ProtocolOpenUrlEvent,
+  type TranslationProgressEvent
+} from '../shared/contracts'
 const api: PaperFlowAPI = {
   importPdf: () => ipcRenderer.invoke(CHANNELS.importPdf),
   importPdfBytes: input => ipcRenderer.invoke(CHANNELS.importPdfBytes, input),
@@ -71,6 +77,24 @@ const api: PaperFlowAPI = {
     ipcRenderer.invoke(CHANNELS.exportMarkdownContent, suggestedName, markdown),
   searchLiterature: input => ipcRenderer.invoke(CHANNELS.searchLiterature, input),
   importLiteraturePdf: input => ipcRenderer.invoke(CHANNELS.importLiteraturePdf, input),
+  openWebPdf: input => ipcRenderer.invoke(CHANNELS.openWebPdf, input),
+  openWebFetchWindow: input => ipcRenderer.invoke(CHANNELS.openWebFetchWindow, input),
+  listTemporaryDocuments: () => ipcRenderer.invoke(CHANNELS.listTemporaryDocuments),
+  promoteTemporaryDocument: input => ipcRenderer.invoke(CHANNELS.promoteTemporaryDocument, input),
+  clearTemporaryDocuments: () => ipcRenderer.invoke(CHANNELS.clearTemporaryDocuments),
+  getWebPdfSettings: () => ipcRenderer.invoke(CHANNELS.getWebPdfSettings),
+  saveWebPdfSettings: input => ipcRenderer.invoke(CHANNELS.saveWebPdfSettings, input),
+  clearWebFetchSession: () => ipcRenderer.invoke(CHANNELS.clearWebFetchSession),
+  consumePendingProtocolOpen: () => ipcRenderer.invoke(CHANNELS.consumePendingProtocolOpen),
+  onProtocolOpenUrl: listener => {
+    const handler = (_event: unknown, payload: ProtocolOpenUrlEvent): void => {
+      listener(payload)
+    }
+    ipcRenderer.on(CHANNELS.protocolOpenUrl, handler)
+    return () => {
+      ipcRenderer.removeListener(CHANNELS.protocolOpenUrl, handler)
+    }
+  },
   summarizeLiteratureAbstract: input => ipcRenderer.invoke(CHANNELS.summarizeLiteratureAbstract, input),
   enrichCitationMetadata: input => ipcRenderer.invoke(CHANNELS.enrichCitationMetadata, input),
   exportFolderBibtex: input => ipcRenderer.invoke(CHANNELS.exportFolderBibtex, input),

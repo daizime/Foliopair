@@ -30,8 +30,10 @@ import {
   DEFAULT_FLOAT_SIZE,
   type ResizeDirection
 } from './ai-chat-geometry'
+import { parseRelatedPapersFromContent } from '../../../../shared/related-papers'
 import { MarkdownMessage } from './MarkdownMessage'
 import { PptPreviewModal } from './PptPreviewModal'
+import { RelatedPapersCards } from './RelatedPapersCards'
 import type { SkillSamplingMode, SkillSamplingOptions } from './skill-context'
 
 export type AiChatDockMode = 'floating' | 'dock-right' | 'dock-left'
@@ -47,6 +49,8 @@ export interface AiChatWidgetProps {
   openPaneCount: number
   openPaneSummaries?: Array<{ paneId: string; label: string; title: string }>
   pendingQuote: string | null
+  libraryDocuments?: readonly DocumentRecord[]
+  temporaryDocuments?: readonly DocumentRecord[]
   onClearPendingQuote(): void
   onChangeDockMode(mode: AiChatDockMode): void
   onToggleDrawerExpanded(): void
@@ -56,7 +60,13 @@ export interface AiChatWidgetProps {
   onOpenSettings(): void
   collectContexts(scope: AiChatScope): Promise<AiChatContextDocument[]>
   collectSkillContexts?(scope: AiChatScope, sampling?: SkillSamplingOptions): Promise<AiChatContextDocument[]>
-  onOpenLiteratureSearch?(preset?: { query?: string; tags?: string[] }): void
+  onOpenRecommendedPaper?(input: {
+    url: string
+    title: string
+    temporary: boolean
+  }): Promise<{ ok: boolean; status?: string; viaAuthWindow?: boolean; error?: string }>
+  onOpenLocalDocument?(docId: string): void
+  onPromoteTemporaryDocument?(docId: string): Promise<void>
   onJumpToPage?(pageNumber: number): void
   onSaveReplyAsNote?(input: { quoteText: string; note: string; pageNumber?: number }): Promise<boolean>
   onUsageMutated?(): void
@@ -120,6 +130,8 @@ export function AiChatWidget({
   openPaneCount,
   openPaneSummaries = [],
   pendingQuote,
+  libraryDocuments,
+  temporaryDocuments,
   onClearPendingQuote,
   onChangeDockMode,
   onToggleDrawerExpanded,
@@ -129,7 +141,9 @@ export function AiChatWidget({
   onOpenSettings,
   collectContexts,
   collectSkillContexts,
-  onOpenLiteratureSearch,
+  onOpenRecommendedPaper,
+  onOpenLocalDocument,
+  onPromoteTemporaryDocument,
   onJumpToPage,
   onSaveReplyAsNote,
   onUsageMutated
@@ -679,6 +693,12 @@ export function AiChatWidget({
       await handleRunSkill('compare-matrix', { customInstructionOverride: isDefaultPrompt ? undefined : extra })
       return
     }
+    if (raw.startsWith('【一键技能 · 搜相关文献】')) {
+      const extra = raw.replace(/^【一键技能 · 搜相关文献】/, '').trim()
+      const isDefaultPrompt = extra.startsWith('请结合当前文献内容推荐最值得延伸阅读的')
+      await handleRunSkill('related-papers', { customInstructionOverride: isDefaultPrompt ? undefined : extra })
+      return
+    }
     const customMatch = /^【自定义技能 · ([^】]+)】(.*)$/.exec(raw)
     if (customMatch) {
       const skillName = customMatch[1].trim()
@@ -715,19 +735,6 @@ export function AiChatWidget({
       setSavedNoteId(msg.id)
       window.setTimeout(() => setSavedNoteId(curr => (curr === msg.id ? null : curr)), 1800)
     }
-  }
-
-  const handleTriggerLiteratureSearch = (): void => {
-    if (!onOpenLiteratureSearch) return
-    setOpenPopover(null)
-    onOpenLiteratureSearch({
-      ...(activeDocument
-        ? {
-            query: activeDocument.displayTitle || activeDocument.originalFilename.replace(/\.pdf$/i, ''),
-            tags: activeDocument.tags ?? []
-          }
-        : {})
-    })
   }
 
   const handleExportPptx = async (deck: AcademicSlideDeck): Promise<void> => {
@@ -1117,18 +1124,17 @@ export function AiChatWidget({
                           </span>
                           <span className="ai-chat-starter-card__desc">优势、漏洞与复现风险</span>
                         </button>
-                        {onOpenLiteratureSearch ? (
-                          <button
-                            type="button"
-                            data-testid="ai-skill-starter-search-lit-btn"
-                            onClick={handleTriggerLiteratureSearch}
-                          >
-                            <span className="ai-chat-starter-card__title">
-                              <GlobeSearchIcon size={14} className="pf-inline-icon" /> 搜相关文献
-                            </span>
-                            <span className="ai-chat-starter-card__desc">按主题标签检索并入库</span>
-                          </button>
-                        ) : null}
+                        <button
+                          type="button"
+                          data-testid="ai-skill-starter-search-lit-btn"
+                          disabled={sending || Boolean(runningSkill)}
+                          onClick={() => void handleRunSkill('related-papers')}
+                        >
+                          <span className="ai-chat-starter-card__title">
+                            <GlobeSearchIcon size={14} className="pf-inline-icon" /> 搜相关文献
+                          </span>
+                          <span className="ai-chat-starter-card__desc">AI 推荐并核验，支持临时阅览与入库</span>
+                        </button>
                         {openPaneCount >= 2 ? (
                           <button
                             type="button"
@@ -1161,6 +1167,8 @@ export function AiChatWidget({
                   ) : (
                     messages.map((msg, msgIdx) => {
                       const slideDeck = slideDecksByMessageId[msg.id]
+                      const parsedRelated =
+                        msg.role === 'assistant' ? parseRelatedPapersFromContent(msg.content) : null
                       return (
                         <div
                           key={msg.id}
@@ -1169,7 +1177,26 @@ export function AiChatWidget({
                         >
                           {msg.quoteText ? <div className="ai-chat-bubble__quote">“{msg.quoteText}”</div> : null}
                           {msg.role === 'assistant' ? (
-                            <MarkdownMessage content={msg.content} onJumpToPage={onJumpToPage} />
+                            parsedRelated?.payload ? (
+                              <>
+                                {parsedRelated.textBefore ? (
+                                  <MarkdownMessage content={parsedRelated.textBefore} onJumpToPage={onJumpToPage} />
+                                ) : null}
+                                <RelatedPapersCards
+                                  payload={parsedRelated.payload}
+                                  libraryDocuments={libraryDocuments}
+                                  temporaryDocuments={temporaryDocuments}
+                                  onOpenRecommendedPaper={onOpenRecommendedPaper}
+                                  onOpenLocalDocument={onOpenLocalDocument}
+                                  onPromoteTemporaryDocument={onPromoteTemporaryDocument}
+                                />
+                                {parsedRelated.textAfter ? (
+                                  <MarkdownMessage content={parsedRelated.textAfter} onJumpToPage={onJumpToPage} />
+                                ) : null}
+                              </>
+                            ) : (
+                              <MarkdownMessage content={msg.content} onJumpToPage={onJumpToPage} />
+                            )
                           ) : (
                             <div>{msg.content}</div>
                           )}
@@ -1261,7 +1288,9 @@ export function AiChatWidget({
                             ? '正在按学术汇报版式规划幻灯片大纲与演讲备注…'
                             : runningSkill === 'summary-focus'
                               ? '正在按 FOCUS 精读法提取全篇结论与定量细节…'
-                              : '正在思考并整理回答…'}
+                              : runningSkill === 'related-papers'
+                                ? '正在结合当前文献推荐相关论文并静默核验链接…'
+                                : '正在思考并整理回答…'}
                         </div>
                       )}
                       <div className="ai-chat-bubble__meta">
@@ -1355,18 +1384,17 @@ export function AiChatWidget({
                           <span className="ai-chat-popover__item-sub">横向对比同屏多篇文献的算法与实验结果</span>
                         </button>
                       ) : null}
-                      {onOpenLiteratureSearch ? (
-                        <button
-                          type="button"
-                          data-testid="ai-skill-search-lit-btn"
-                          onClick={handleTriggerLiteratureSearch}
-                        >
-                          <span className="ai-chat-popover__item-main">
-                            <GlobeSearchIcon size={14} className="pf-inline-icon" /> 搜相关文献
-                          </span>
-                          <span className="ai-chat-popover__item-sub">基于当前主题与标签在线检索并一键入库 PDF</span>
-                        </button>
-                      ) : null}
+                      <button
+                        type="button"
+                        data-testid="ai-skill-search-lit-btn"
+                        disabled={sending || Boolean(runningSkill)}
+                        onClick={() => void handleRunSkill('related-papers')}
+                      >
+                        <span className="ai-chat-popover__item-main">
+                          <GlobeSearchIcon size={14} className="pf-inline-icon" /> 搜相关文献
+                        </span>
+                        <span className="ai-chat-popover__item-sub">AI 推荐相关论文并静默核验，支持临时阅览与入库</span>
+                      </button>
                     </div>
                     <div className="ai-chat-custom-skills-head">
                       <span>自定义技能模板 ({customSkills.length})</span>

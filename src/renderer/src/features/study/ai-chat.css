@@ -1968,3 +1968,175 @@ html[data-theme='dark'] .ai-chat-custom-skill-form textarea {
   border-color: #364257;
   color: #e5ebf6;
 }
+
+/* ========== AI 对话内相关论文推荐卡片（独立区块，不改动窗口收放与停靠几何） ========== */
+.ai-related-papers {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.ai-related-paper-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 9px 10px;
+  border: 1px solid var(--pf-border);
+  border-radius: 8px;
+  background: var(--pf-bg-surface);
+  color: var(--pf-text);
+}
+
+.ai-related-paper-card__top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ai-related-paper__badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.ai-related-paper__badge.is-oa {
+  background: #e6f5ec;
+  color: #1f6b3d;
+  border: 1px solid #b5dfc4;
+}
+
+.ai-related-paper__badge.is-paywall {
+  background: #fdf3dc;
+  color: #8a5607;
+  border: 1px solid #ead099;
+}
+
+.ai-related-paper__badge.is-unverified {
+  background: #f2f4f8;
+  color: #5c6a7e;
+  border: 1px solid #d7dfe9;
+}
+
+.ai-related-paper__doi {
+  font-size: 10px;
+  color: var(--pf-text-muted);
+  font-family: var(--pf-font-mono);
+  word-break: break-all;
+}
+
+.ai-related-paper-card__title {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.4;
+  color: var(--pf-text);
+}
+
+.ai-related-paper-card__meta {
+  font-size: 10.5px;
+  color: var(--pf-text-muted);
+  line-height: 1.4;
+}
+
+.ai-related-paper-card__reason {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--pf-text-secondary);
+}
+
+.ai-related-paper-card__note {
+  font-size: 10px;
+  line-height: 1.4;
+  color: var(--pf-text-muted);
+}
+
+.ai-related-paper-card__feedback {
+  font-size: 10.5px;
+  padding: 4px 7px;
+  border-radius: 5px;
+  background: var(--pf-accent-soft);
+  color: var(--pf-accent-text);
+}
+
+.ai-related-paper-card__feedback.is-error {
+  background: var(--pf-danger-soft);
+  color: var(--pf-danger);
+}
+
+.ai-related-paper-card__actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.ai-related-paper-card__actions button {
+  padding: 4px 9px;
+  font-size: 11px;
+  font-weight: 600;
+  border-radius: 6px;
+  border: 1px solid var(--pf-border-strong);
+  background: var(--pf-bg-raised);
+  color: var(--pf-text);
+}
+
+.ai-related-paper-card__actions button.is-primary {
+  background: var(--pf-accent);
+  border-color: var(--pf-accent);
+  color: #ffffff;
+}
+
+.ai-related-paper-card__actions button.is-primary:hover:enabled {
+  background: var(--pf-accent-hover);
+  border-color: var(--pf-accent-hover);
+}
+
+.ai-related-paper-card__actions button.is-ghost {
+  border-color: transparent;
+  background: transparent;
+  color: var(--pf-accent-text);
+}
+
+.ai-related-paper__local-pill {
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 650;
+}
+
+.ai-related-paper__local-pill.is-library {
+  background: #e6f5ec;
+  color: #1f6b3d;
+}
+
+.ai-related-paper__local-pill.is-temp {
+  background: #fdf3dc;
+  color: #8a5607;
+}
+
+html[data-theme='dark'] .ai-related-paper__badge.is-oa,
+html[data-theme='dark'] .ai-related-paper__local-pill.is-library {
+  background: #173424;
+  border-color: #2f6e4a;
+  color: #8ce3ae;
+}
+
+html[data-theme='dark'] .ai-related-paper__badge.is-paywall,
+html[data-theme='dark'] .ai-related-paper__local-pill.is-temp {
+  background: #332714;
+  border-color: #705525;
+  color: #f3c674;
+}
+
+html[data-theme='dark'] .ai-related-paper__badge.is-unverified {
+  background: #232b38;
+  border-color: #394558;
+  color: #9eb0c8;
+}

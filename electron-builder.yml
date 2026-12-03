@@ -38,3 +38,7 @@ linux:
     - target: tar.gz
       arch: [x64]
 npmRebuild: false
+protocols:
+  - name: Foliopair Academic Link
+    schemes:
+      - foliopair
