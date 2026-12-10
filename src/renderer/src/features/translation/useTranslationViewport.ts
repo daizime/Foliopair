@@ -41,6 +41,7 @@ export function useTranslationViewport({ root, documentId, pageCount, initialPag
     let lastCurrent: number | null = null
     const measure = (): void => {
       frame = null
+      if (root.dataset.focusZoomAnimating === 'true') return
       const rootBox = root.getBoundingClientRect()
       const top = rootBox.top + root.clientTop
       const pages = pageElements.map(element => {

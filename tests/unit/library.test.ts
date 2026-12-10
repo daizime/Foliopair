@@ -128,7 +128,7 @@ describe('文献库持久化与原子导入', () => {
 })
 
 describe('数据库、进度和参数边界', () => {
-  it('首次初始化与重复启动只创建核心业务表，版本为 6', async () => {
+  it('首次初始化与重复启动创建核心业务与本地 RAG 表，版本为 9', async () => {
     database.close()
     database = new LibraryDatabase(filename)
     database.close()
@@ -137,17 +137,25 @@ describe('数据库、进度和参数边界', () => {
     const { default: Database } = await import('better-sqlite3')
     const inspection = new Database(filename, { readonly: true })
     try {
-      expect(inspection.pragma('user_version', { simple: true })).toBe(8)
-      expect(inspection.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all())
-        .toEqual([
-          { name: 'annotations' },
-          { name: 'app_settings' },
-          { name: 'chat_messages' },
-          { name: 'documents' },
-          { name: 'folders' },
-          { name: 'reader_state' },
-          { name: 'translation_cache' }
-        ])
+      expect(inspection.pragma('user_version', { simple: true })).toBe(9)
+      expect(
+        inspection
+          .prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'document_rag_fts_%' ORDER BY name"
+          )
+          .all()
+      ).toEqual([
+        { name: 'annotations' },
+        { name: 'app_settings' },
+        { name: 'chat_messages' },
+        { name: 'document_rag_chunks' },
+        { name: 'document_rag_embeddings' },
+        { name: 'document_rag_fts' },
+        { name: 'documents' },
+        { name: 'folders' },
+        { name: 'reader_state' },
+        { name: 'translation_cache' }
+      ])
     } finally { inspection.close() }
   })
   it('阅读页码、倍率可存取并在数据库关闭后恢复', async () => {

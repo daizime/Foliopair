@@ -4,18 +4,22 @@ import type {
   RecommendedRelatedPaper,
   RelatedPaperRecommendationPayload
 } from '../../../../shared/contracts'
+import { findMatchingPendingWebImport, type PendingWebImportItem } from '../library/pending-web-imports'
 
 export interface RelatedPapersCardsProps {
   payload: RelatedPaperRecommendationPayload
   libraryDocuments?: readonly DocumentRecord[]
   temporaryDocuments?: readonly DocumentRecord[]
+  pendingWebImports?: readonly PendingWebImportItem[]
   onOpenRecommendedPaper?(input: {
     url: string
     title: string
     temporary: boolean
-  }): Promise<{ ok: boolean; status?: string; viaAuthWindow?: boolean; error?: string }>
+    meta?: string
+  }): Promise<{ ok: boolean; status?: string; viaAuthWindow?: boolean; pendingId?: string; error?: string }>
   onOpenLocalDocument?(docId: string): void
   onPromoteTemporaryDocument?(docId: string): Promise<void>
+  onVerifyPendingImport?(pendingId: string): void
 }
 
 function normalizeTitleKey(title: string): string {
@@ -57,9 +61,11 @@ export function RelatedPapersCards({
   payload,
   libraryDocuments,
   temporaryDocuments,
+  pendingWebImports = [],
   onOpenRecommendedPaper,
   onOpenLocalDocument,
-  onPromoteTemporaryDocument
+  onPromoteTemporaryDocument,
+  onVerifyPendingImport
 }: RelatedPapersCardsProps): React.JSX.Element {
   const [busyKey, setBusyKey] = useState<string | null>(null)
   const [cardFeedback, setCardFeedback] = useState<Record<string, { text: string; isError?: boolean }>>({})
@@ -68,6 +74,7 @@ export function RelatedPapersCards({
     const targetUrl = paper.pdfUrl || paper.landingUrl
     if (!targetUrl || !onOpenRecommendedPaper || busyKey) return
     const key = `${paper.id}:${temporary ? 'temp' : 'lib'}`
+    const metaLabel = [paper.year ? String(paper.year) : '', paper.venue].filter(Boolean).join(' · ')
     setBusyKey(key)
     setCardFeedback(prev => ({
       ...prev,
@@ -76,33 +83,37 @@ export function RelatedPapersCards({
           paper.verificationStatus === 'verified-oa'
             ? temporary
               ? '正在直连加载开放获取 PDF…'
-              : '正在直连下载并导入文献库…'
-            : '正在尝试直连，若遇 403/登录墙将自动切换隔离认证窗口…'
+              : '正在后台下载并写入左侧文献库…'
+            : temporary
+              ? '正在尝试直连，遇 403 将在主窗口内嵌标签页打开验证…'
+              : '正在后台尝试直连（含已保存登录态），遇 403 将加入左侧待验证队列…'
       }
     }))
     try {
       const outcome = await onOpenRecommendedPaper({
         url: targetUrl,
         title: paper.title,
-        temporary
+        temporary,
+        ...(metaLabel ? { meta: metaLabel } : {})
       })
       if (outcome.ok) {
         setCardFeedback(prev => ({
           ...prev,
           [paper.id]: {
-            text: outcome.viaAuthWindow
-              ? temporary
-                ? '已通过隔离认证窗口打开临时阅览'
-                : '已通过隔离认证窗口导入文献库'
-              : temporary
-                ? '已在右侧阅读器打开临时阅览'
-                : '已成功导入文献库'
+            text:
+              outcome.status === 'queued-auth'
+                ? '遇 403 / 登录墙，已加入左侧「待验证获取」队列（不打断当前阅读）'
+                : outcome.status === 'web-tab-opened'
+                  ? '已在主窗口标签页打开内嵌验证，捕获 PDF 后将自动转为双栏阅读'
+                  : temporary
+                    ? '已在新标签页打开临时阅览'
+                    : '已静默下载并存入左侧文献库'
           }
         }))
       } else if (outcome.status === 'canceled') {
         setCardFeedback(prev => ({
           ...prev,
-          [paper.id]: { text: '已关闭认证窗口，未完成导入' }
+          [paper.id]: { text: '已关闭内嵌验证页，未完成导入' }
         }))
       } else {
         setCardFeedback(prev => ({
@@ -143,6 +154,14 @@ export function RelatedPapersCards({
         const badge = formatStatusLabel(paper.verificationStatus)
         const matchedLibrary = findMatchingLocalDoc(paper, libraryDocuments)
         const matchedTemp = !matchedLibrary ? findMatchingLocalDoc(paper, temporaryDocuments) : null
+        const matchedPending =
+          !matchedLibrary && !matchedTemp
+            ? findMatchingPendingWebImport(pendingWebImports, {
+                url: paper.pdfUrl,
+                landingUrl: paper.landingUrl,
+                title: paper.title
+              })
+            : null
         const targetUrl = paper.pdfUrl || paper.landingUrl
         const isCardBusy = busyKey !== null && busyKey.startsWith(`${paper.id}:`)
         const feedback = cardFeedback[paper.id]
@@ -216,6 +235,35 @@ export function RelatedPapersCards({
                       onClick={() => void handlePromote(paper.id, matchedTemp.id)}
                     >
                       收入文献库
+                    </button>
+                  ) : null}
+                </>
+              ) : matchedPending ? (
+                <>
+                  <span className="ai-related-paper__local-pill is-temp">
+                    {matchedPending.status === 'downloading'
+                      ? '后台下载中…'
+                      : matchedPending.status === 'verifying'
+                        ? '主窗口验证中'
+                        : '左侧待验证'}
+                  </span>
+                  {matchedPending.status !== 'downloading' && onVerifyPendingImport ? (
+                    <button
+                      type="button"
+                      className="is-primary"
+                      data-testid="ai-paper-verify-btn"
+                      onClick={() => onVerifyPendingImport(matchedPending.id)}
+                    >
+                      去主窗口验证
+                    </button>
+                  ) : null}
+                  {paper.landingUrl ? (
+                    <button
+                      type="button"
+                      className="is-ghost"
+                      onClick={() => void window.paperflow.openExternalUrl(paper.landingUrl!)}
+                    >
+                      网页查看
                     </button>
                   ) : null}
                 </>

@@ -23,7 +23,11 @@ import type { LibraryDatabase } from './database'
 import { PdfStreamHeaderError, type DocumentService } from './document-service'
 import { requestLiteratureResponse, validateExternalHttpsUrl } from './literature-http'
 import type { TranslationService } from './translation-service'
-import { rewriteKnownAcademicPdfUrl } from './web-pdf-service'
+import {
+  rewriteKnownAcademicPdfUrl,
+  selectPreferredOpenAlexPdfUrls,
+  type OpenAlexLocationLike
+} from './openalex-locations'
 
 const DEFAULT_OPENALEX_BASE = 'https://api.openalex.org'
 const DEFAULT_ARXIV_BASE = 'https://export.arxiv.org'
@@ -166,16 +170,9 @@ interface OpenAlexWork {
   cited_by_count?: number | null
   abstract_inverted_index?: Record<string, number[]> | null
   open_access?: { is_oa?: boolean; oa_url?: string | null } | null
-  best_oa_location?: {
-    pdf_url?: string | null
-    landing_page_url?: string | null
-    source?: { display_name?: string | null } | null
-  } | null
-  primary_location?: {
-    landing_page_url?: string | null
-    pdf_url?: string | null
-    source?: { display_name?: string | null } | null
-  } | null
+  best_oa_location?: OpenAlexLocationLike | null
+  primary_location?: OpenAlexLocationLike | null
+  locations?: OpenAlexLocationLike[] | null
   authorships?: Array<{ author?: { display_name?: string | null } | null }> | null
   topics?: Array<{ display_name?: string | null }> | null
   concepts?: Array<{ display_name?: string | null }> | null
@@ -191,7 +188,7 @@ function parseOpenAlexWorks(works: readonly OpenAlexWork[]): LiteratureSearchIte
       .filter(Boolean)
       .slice(0, 6)
     const doi = w.doi ? w.doi.replace(/^https?:\/\/(?:dx\.)?doi\.org\//i, '') : null
-    const pdfUrl = w.best_oa_location?.pdf_url || w.primary_location?.pdf_url || null
+    const pdfUrl = selectPreferredOpenAlexPdfUrls(w)[0] ?? null
     const landingUrl =
       w.primary_location?.landing_page_url ||
       w.best_oa_location?.landing_page_url ||

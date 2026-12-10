@@ -21,6 +21,40 @@ async function waitForPageReady(page: Page, pageNumber: number): Promise<void> {
   })
 }
 
+async function waitForScrollSettled(page: Page, selector: string): Promise<void> {
+  await page.evaluate(
+    sel =>
+      new Promise<void>(resolve => {
+        const el = document.querySelector<HTMLElement>(sel)
+        if (!el) {
+          resolve()
+          return
+        }
+        let lastTop = el.scrollTop
+        let lastLeft = el.scrollLeft
+        let stableFrames = 0
+        let frames = 0
+        const tick = (): void => {
+          frames += 1
+          if (Math.abs(el.scrollTop - lastTop) <= 0.5 && Math.abs(el.scrollLeft - lastLeft) <= 0.5) {
+            stableFrames += 1
+          } else {
+            stableFrames = 0
+            lastTop = el.scrollTop
+            lastLeft = el.scrollLeft
+          }
+          if (stableFrames >= 6 || frames >= 45) {
+            resolve()
+            return
+          }
+          window.requestAnimationFrame(tick)
+        }
+        window.requestAnimationFrame(tick)
+      }),
+    selector
+  )
+}
+
 test('1:1 双栏对照、文献库收起、原页底图覆写译文、OpenAI 兼容 API 与 CLI 切换、SQLite 缓存持久恢复', async () => {
   const info = test.info()
   let httpRequests = 0
@@ -354,11 +388,14 @@ test('1:1 双栏对照、文献库收起、原页底图覆写译文、OpenAI 兼
     await expect(activeTargetAfterMidLineDrag.first()).not.toContainText('现代阅读器')
 
     // (2c) 左侧仅框选/划选整句中的单个词 ("scale") -> 左侧保留单词原生选区且整句蓝框，右栏精确高亮对应的整句译文
-    const wordSpanBox = (await page
+    await waitForScrollSettled(page, '.pdf-scroll')
+    const wordSpan = page
       .locator('.pdf-page[data-page-number="1"] .textLayer span')
       .filter({ hasText: 'scale factor' })
       .first()
-      .boundingBox())!
+    await wordSpan.scrollIntoViewIfNeeded()
+    await waitForScrollSettled(page, '.pdf-scroll')
+    const wordSpanBox = (await wordSpan.boundingBox())!
     const wordDragCoords = await page.evaluate(() => {
       const spans = Array.from(document.querySelectorAll<HTMLElement>('.pdf-page[data-page-number="1"] .textLayer span'))
       const targetSpan = spans.find(el => el.textContent?.includes('scale factor'))
@@ -452,6 +489,7 @@ test('1:1 双栏对照、文献库收起、原页底图覆写译文、OpenAI 兼
     expect(stackingCheck!.height).toBeGreaterThan(8)
 
     // (4) 右侧拖选译文标题片段 -> 左侧高亮对应标题原句单多边形
+    await waitForScrollSettled(page, '.translation-scroll')
     const rightTitleSpan = page
       .locator('.translation-page[data-page-number="1"] .translation-overlay-sentence')
       .filter({ hasText: '面向本地科研阅读器的确定性版面流水线' })
@@ -471,6 +509,7 @@ test('1:1 双栏对照、文献库收起、原页底图覆写译文、OpenAI 兼
       .filter({ hasText: '如图 1 所示' })
       .first()
     await rightSecondSpan.scrollIntoViewIfNeeded()
+    await waitForScrollSettled(page, '.translation-scroll')
     const rightDragPts = await page.evaluate(() => {
       const spans = Array.from(
         document.querySelectorAll<HTMLElement>('.translation-page[data-page-number="1"] .translation-overlay-sentence')
@@ -574,10 +613,29 @@ test('1:1 双栏对照、文献库收起、原页底图覆写译文、OpenAI 兼
     await expect(p2.locator('.translation-overlay-block.is-translated').first()).toContainText('面向本地科研阅读器的确定性版面流水线')
     expect(httpRequests).toBe(callsAfterFirstTranslate)
 
-    // 5. 切换为本机 AI CLI / 客户端模式：验证生效状态横幅、无副作用试连（不改生效引擎）、与具名切换按钮
+    // 5. 切换为本机 AI CLI / 客户端模式：验证叠层卡片入口、全遮罩滚动选择卡片、Escape 只退回配置、无副作用试连与具名切换按钮
     await p2.getByRole('button', { name: '翻译设置', exact: true }).click()
     await expect(p2.getByTestId('active-engine-banner')).toContainText('OpenAI 兼容 API')
-    await p2.getByRole('button', { name: /本机 AI CLI/ }).click()
+    const deckTrigger = p2.getByTestId('engine-deck-trigger')
+    await expect(deckTrigger).toBeVisible()
+    await expect(p2.locator('.engine-deck__layer')).toHaveCount(3)
+
+    // 打开滚动卡片选择器并验证 Escape 仅关闭浮层、保持设置弹窗开启
+    await deckTrigger.click()
+    const pickerOverlay = p2.getByTestId('engine-picker-overlay')
+    await expect(pickerOverlay).toBeVisible()
+    await expect(pickerOverlay.locator('.engine-picker-card')).toHaveCount(7)
+    await p2.keyboard.press('Escape')
+    await expect(pickerOverlay).toHaveCount(0)
+    await expect(p2.getByRole('dialog', { name: '翻译与 AI 引擎设置', exact: true })).toBeVisible()
+
+    // 展开卡片选择器 -> 选中 Codex CLI，验证切入 CLI 配置与本机自动发现列表
+    await deckTrigger.click()
+    const codexOption = p2.getByTestId('engine-picker-card-cli-codex')
+    await codexOption.scrollIntoViewIfNeeded()
+    await codexOption.click()
+    await expect(pickerOverlay).toHaveCount(0)
+    await expect(deckTrigger).toHaveAttribute('data-engine-id', 'cli-codex')
     await expect(p2.getByTestId('engine-draft-preview-badge')).toBeVisible()
     const clientsPanel = p2.getByTestId('local-ai-clients-panel')
     await expect(clientsPanel).toBeVisible()
@@ -587,12 +645,18 @@ test('1:1 双栏对照、文献库收起、原页底图覆写译文、OpenAI 兼
     await clientsPanel.getByRole('button', { name: '重新扫描', exact: true }).click()
     await expect(clientsPanel.getByRole('button', { name: '重新扫描', exact: true })).toBeEnabled({ timeout: 15000 })
 
-    // 切回 API 再切回 CLI，确认无残留提示串台
-    await p2.getByRole('button', { name: /OpenAI 兼容 API/ }).click()
+    // 切回自定义 API 再切至自定义 CLI，确认无残留提示串台
+    await deckTrigger.click()
+    const customApiOption = p2.getByTestId('engine-picker-card-api-custom')
+    await customApiOption.scrollIntoViewIfNeeded()
+    await customApiOption.click()
     await expect(p2.getByTestId('engine-draft-preview-badge')).toHaveCount(0)
-    await p2.getByRole('button', { name: /本机 AI CLI/ }).click()
 
-    await p2.getByRole('button', { name: '自定义 CLI', exact: true }).click()
+    await deckTrigger.click()
+    const customCliOption = p2.getByTestId('engine-picker-card-cli-custom')
+    await customCliOption.scrollIntoViewIfNeeded()
+    await customCliOption.click()
+    await expect(deckTrigger).toHaveAttribute('data-engine-id', 'cli-custom')
     await running.app.evaluate(({ dialog }, exePath) => {
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [exePath] })
     }, process.execPath)
@@ -827,24 +891,40 @@ test('支持余额接口时翻译后自动刷新顶栏与 5 秒完成浮窗、�
     currentBalance = '25.00'
     await page.getByTestId('refresh-balance-btn').click()
     await expect(page.getByTestId('usage-balance-value')).toContainText('¥ 25.00')
+    const deckTrigger = page.getByTestId('engine-deck-trigger')
+    await expect(deckTrigger).toHaveAttribute('data-engine-id', 'api-deepseek')
+    await expect(deckTrigger).toContainText('¥ 25.00')
 
-    // 切到「本机 AI CLI」页签时实时跟随切换且隐藏 API 计价输入框；切回「OpenAI 兼容 API」不再串台残留 CLI 文案
-    await page.getByRole('button', { name: /本机 AI CLI/ }).click()
+    // 展开堆叠卡片并切换至「Codex CLI」：余额卡片实时跟随切换且隐藏 API 计价输入框；切回「DeepSeek」恢复真实余额并清零 CLI 文案
+    await deckTrigger.click()
+    await page.getByTestId('engine-picker-card-cli-codex').click()
     await expect(page.getByTestId('usage-balance-value')).toHaveText('CLI 订阅配额')
     await expect(page.getByTestId('refresh-balance-btn')).toHaveCount(0)
     await expect(page.getByLabel('低余额预警线', { exact: true })).toHaveCount(0)
 
-    await page.getByRole('button', { name: /OpenAI 兼容 API/ }).click()
+    await deckTrigger.click()
+    const deepseekOption = page.getByTestId('engine-picker-card-api-deepseek')
+    await deepseekOption.scrollIntoViewIfNeeded()
+    await deepseekOption.click()
     await expect(page.getByTestId('usage-balance-value')).toContainText('¥ 25.00')
     await expect(page.getByTestId('refresh-balance-btn')).toBeVisible()
     await expect(page.getByLabel('低余额预警线', { exact: true })).toBeVisible()
     await expect(usageCard).not.toContainText('CLI 订阅配额')
     await expect(usageCard).not.toContainText('本机 AI CLI')
 
-    // 点击 OpenAI / Ollama 预设时，余额卡片状态同步切换而不沿用旧服务商余额
-    await page.getByRole('button', { name: 'OpenAI', exact: true }).click()
+    // 通过滚动卡片切换 OpenAI / Ollama 预设时，回到配置表单并同步更新余额卡片状态而不沿用旧服务商余额
+    await deckTrigger.click()
+    const openaiOption = page.getByTestId('engine-picker-card-api-openai')
+    await openaiOption.scrollIntoViewIfNeeded()
+    await openaiOption.click()
+    await expect(deckTrigger).toHaveAttribute('data-engine-id', 'api-openai')
     await expect(page.getByTestId('usage-balance-value')).toHaveText('服务商未开放')
-    await page.getByRole('button', { name: 'Ollama（本机离线）', exact: true }).click()
+
+    await deckTrigger.click()
+    const ollamaOption = page.getByTestId('engine-picker-card-api-ollama')
+    await ollamaOption.scrollIntoViewIfNeeded()
+    await ollamaOption.click()
+    await expect(deckTrigger).toHaveAttribute('data-engine-id', 'api-ollama')
     await expect(page.getByTestId('usage-balance-value')).toHaveText('本机离线免费')
 
     await page.getByRole('button', { name: '关闭设置', exact: true }).click()

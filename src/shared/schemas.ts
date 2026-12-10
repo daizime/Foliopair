@@ -58,6 +58,7 @@ export const saveTranslationSettingsSchema = z.object({
   openai: z.object({
     baseUrl: z.string().trim().min(8).max(512).refine(isValidHttpUrl, 'API Base URL 须为 http(s) 地址。'),
     model: z.string().trim().min(1).max(160).refine(isSafeText, '模型名称不能包含控制字符。'),
+    embeddingModel: z.string().trim().max(160).refine(isSafeText, 'Embedding 模型名称不能包含控制字符。').optional(),
     apiKey: z.string().max(512).refine(isSafeText, 'API Key 不能包含控制字符。').optional()
   }).strict(),
   cli: z.object({
@@ -433,6 +434,50 @@ export const cancelAiChatArgsSchema = z.union([
 ])
 export const clearChatMessagesArgsSchema = z.tuple([chatSessionKeySchema])
 
+export const ragChunkRectSchema = z
+  .object({
+    x: z.number().finite(),
+    y: z.number().finite(),
+    width: z.number().finite().nonnegative(),
+    height: z.number().finite().nonnegative()
+  })
+  .strict()
+
+export const ragChunkInputSchema = z
+  .object({
+    chunkId: z.string().trim().min(1).max(160).refine(isSafeText, '切片 ID 无效。'),
+    pageNumber: pageNumberSchema,
+    chunkOrder: z.number().int().min(0).max(5000),
+    blockKey: z.string().trim().max(96).refine(isSafeText, '块 ID 无效。'),
+    sectionKind: z.string().trim().min(1).max(32).refine(isSafeText, '章节类型无效。'),
+    sectionHeading: z.string().trim().max(300).refine(isSafeText, '章节标题无效。').optional(),
+    text: z.string().trim().min(1).max(8000).refine(isSafeMultilineText, '切片文本包含非法控制字符。'),
+    sentenceIds: z.array(z.string().trim().min(1).max(120)).max(120),
+    rects: z.array(ragChunkRectSchema).max(120),
+    sourceHash: z.string().regex(/^[a-f0-9]{16,64}$/)
+  })
+  .strict()
+
+export const upsertDocumentRagChunksInputSchema = z
+  .object({
+    documentId: documentIdSchema,
+    pages: z
+      .array(
+        z
+          .object({
+            pageNumber: pageNumberSchema,
+            chunks: z.array(ragChunkInputSchema).max(160)
+          })
+          .strict()
+      )
+      .min(1)
+      .max(60)
+  })
+  .strict()
+
+export const upsertDocumentRagChunksArgsSchema = z.tuple([upsertDocumentRagChunksInputSchema])
+export const getDocumentRagStatusArgsSchema = z.tuple([documentIdSchema])
+
 export const literatureSearchSortSchema = z.enum(['relevance', 'citations', 'recent'])
 
 export const searchLiteratureInputSchema = z
@@ -502,6 +547,56 @@ export const openWebPdfInputSchema = z
 export const openWebPdfArgsSchema = z.tuple([openWebPdfInputSchema])
 export const openWebFetchWindowInputSchema = openWebPdfInputSchema
 export const openWebFetchWindowArgsSchema = z.tuple([openWebFetchWindowInputSchema])
+
+export const webTabIdSchema = z
+  .string()
+  .trim()
+  .min(1, '网页标签 ID 不能为空。')
+  .max(80, '网页标签 ID 过长。')
+  .refine(isSafeText, '网页标签 ID 包含非法控制字符。')
+
+export const openWebTabInputSchema = openWebPdfInputSchema
+  .extend({
+    pendingItemId: z
+      .string()
+      .trim()
+      .min(1, '待验证条目 ID 不能为空。')
+      .max(80, '待验证条目 ID 过长。')
+      .refine(isSafeText, '待验证条目 ID 包含非法控制字符。')
+      .optional()
+  })
+  .strict()
+
+export const openWebTabArgsSchema = z.tuple([openWebTabInputSchema])
+
+export const webTabBoundsSchema = z
+  .object({
+    x: z.number().finite().min(-4096).max(32768),
+    y: z.number().finite().min(-4096).max(32768),
+    width: z.number().finite().min(0).max(32768),
+    height: z.number().finite().min(0).max(32768)
+  })
+  .strict()
+
+export const setWebTabBoundsInputSchema = z
+  .object({
+    tabId: webTabIdSchema.nullable(),
+    visible: z.boolean(),
+    bounds: webTabBoundsSchema.optional()
+  })
+  .strict()
+
+export const setWebTabBoundsArgsSchema = z.tuple([setWebTabBoundsInputSchema])
+
+export const navigateWebTabInputSchema = z
+  .object({
+    tabId: webTabIdSchema,
+    action: z.enum(['back', 'forward', 'reload', 'stop'])
+  })
+  .strict()
+
+export const navigateWebTabArgsSchema = z.tuple([navigateWebTabInputSchema])
+export const closeWebTabArgsSchema = z.tuple([webTabIdSchema])
 
 export const promoteTemporaryDocumentInputSchema = z
   .object({

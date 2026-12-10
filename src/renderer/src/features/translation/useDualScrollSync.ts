@@ -17,7 +17,37 @@ export interface UseDualScrollSyncOptions {
 
 export interface DualScrollSyncControls {
   /** 在重新锁定、缩放或白边裁剪切换后，强制以左侧位置对齐右侧镜像面板。 */
-  syncRightToLeft: (forceBothAxes?: boolean) => void
+  syncRightToLeft: (forceBothAxes?: boolean, options?: { bypassSuppression?: boolean }) => void
+  /** 在双侧协同平滑居中滚动期间暂时屏蔽反向比例同步，避免一侧把另一侧拉偏。 */
+  suppressSync: (durationMs?: number) => void
+}
+
+const MANUAL_SCROLL_KEYS = new Set([
+  'ArrowUp',
+  'ArrowDown',
+  'ArrowLeft',
+  'ArrowRight',
+  'PageUp',
+  'PageDown',
+  'Home',
+  'End',
+  ' '
+])
+
+function attachManualScrollReset(el: HTMLElement, onManualScroll: () => void): () => void {
+  const handleKeyDown = (event: KeyboardEvent): void => {
+    if (MANUAL_SCROLL_KEYS.has(event.key)) {
+      onManualScroll()
+    }
+  }
+  el.addEventListener('wheel', onManualScroll, { passive: true })
+  el.addEventListener('touchstart', onManualScroll, { passive: true })
+  el.addEventListener('keydown', handleKeyDown, { passive: true })
+  return () => {
+    el.removeEventListener('wheel', onManualScroll)
+    el.removeEventListener('touchstart', onManualScroll)
+    el.removeEventListener('keydown', handleKeyDown)
+  }
 }
 
 function readMetrics(el: HTMLElement): ScrollMetrics {
@@ -51,6 +81,7 @@ export function useDualScrollSync({
   const lastRightPosRef = useRef<ScrollOffset>({ top: 0, left: 0 })
   const expectedLeftEchoRef = useRef<ExpectedEcho | null>(null)
   const expectedRightEchoRef = useRef<ExpectedEcho | null>(null)
+  const suppressUntilRef = useRef(0)
 
   useLayoutEffect(() => {
     lockedRef.current = locked
@@ -107,11 +138,18 @@ export function useDualScrollSync({
     []
   )
 
+  const suppressSync = useCallback((durationMs = 600): void => {
+    suppressUntilRef.current = Math.max(suppressUntilRef.current, performance.now() + durationMs)
+    expectedLeftEchoRef.current = null
+    expectedRightEchoRef.current = null
+  }, [])
+
   const syncRightToLeft = useCallback(
-    (forceBothAxes = true): void => {
+    (forceBothAxes = true, options?: { bypassSuppression?: boolean }): void => {
       const left = leftElRef.current
       const right = rightElRef.current
       if (!left || !right || !lockedRef.current) return
+      if (!options?.bypassSuppression && performance.now() < suppressUntilRef.current) return
       applySync(
         left,
         right,
@@ -132,7 +170,17 @@ export function useDualScrollSync({
     }
     lastLeftPosRef.current = { top: leftEl.scrollTop, left: leftEl.scrollLeft }
 
+    const clearSuppression = (): void => {
+      suppressUntilRef.current = 0
+    }
+    const releaseReset = attachManualScrollReset(leftEl, clearSuppression)
+
     const handleLeftScroll = (): void => {
+      if (performance.now() < suppressUntilRef.current) {
+        expectedLeftEchoRef.current = null
+        lastLeftPosRef.current = { top: leftEl.scrollTop, left: leftEl.scrollLeft }
+        return
+      }
       if (isEchoScroll(leftEl.scrollTop, leftEl.scrollLeft, expectedLeftEchoRef.current, performance.now())) {
         expectedLeftEchoRef.current = null
         lastLeftPosRef.current = { top: leftEl.scrollTop, left: leftEl.scrollLeft }
@@ -150,7 +198,10 @@ export function useDualScrollSync({
     }
 
     leftEl.addEventListener('scroll', handleLeftScroll, { passive: true })
-    return () => leftEl.removeEventListener('scroll', handleLeftScroll)
+    return () => {
+      leftEl.removeEventListener('scroll', handleLeftScroll)
+      releaseReset()
+    }
   }, [leftEl, applySync])
 
   useEffect(() => {
@@ -161,7 +212,17 @@ export function useDualScrollSync({
     }
     lastRightPosRef.current = { top: rightEl.scrollTop, left: rightEl.scrollLeft }
 
+    const clearSuppression = (): void => {
+      suppressUntilRef.current = 0
+    }
+    const releaseReset = attachManualScrollReset(rightEl, clearSuppression)
+
     const handleRightScroll = (): void => {
+      if (performance.now() < suppressUntilRef.current) {
+        expectedRightEchoRef.current = null
+        lastRightPosRef.current = { top: rightEl.scrollTop, left: rightEl.scrollLeft }
+        return
+      }
       if (isEchoScroll(rightEl.scrollTop, rightEl.scrollLeft, expectedRightEchoRef.current, performance.now())) {
         expectedRightEchoRef.current = null
         lastRightPosRef.current = { top: rightEl.scrollTop, left: rightEl.scrollLeft }
@@ -187,16 +248,19 @@ export function useDualScrollSync({
     }
 
     rightEl.addEventListener('scroll', handleRightScroll, { passive: true })
-    return () => rightEl.removeEventListener('scroll', handleRightScroll)
+    return () => {
+      rightEl.removeEventListener('scroll', handleRightScroll)
+      releaseReset()
+    }
   }, [rightEl, applySync])
 
   useEffect(() => {
     const unlockedToLocked = !wasLockedRef.current && locked
     wasLockedRef.current = locked
     if (unlockedToLocked) {
-      syncRightToLeft(true)
+      syncRightToLeft(true, { bypassSuppression: true })
     }
   }, [locked, syncRightToLeft])
 
-  return { syncRightToLeft }
+  return { syncRightToLeft, suppressSync }
 }

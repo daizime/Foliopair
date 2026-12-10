@@ -3,9 +3,10 @@ import type { DocumentRecord, LibraryFolder, WebPdfSettings } from '../../../../
 
 export interface WebPdfOpenOutcome {
   ok: boolean
-  status?: 'imported' | 'existing' | 'canceled' | 'error'
+  status?: 'imported' | 'existing' | 'queued-auth' | 'web-tab-opened' | 'canceled' | 'error'
   document?: DocumentRecord
   viaAuthWindow?: boolean
+  pendingId?: string
   error?: string
 }
 
@@ -109,7 +110,7 @@ export function WebPdfModal({
         return
       }
       if (outcome.status === 'canceled') {
-        setStatusMessage('已关闭隔离认证窗口，本次未完成 PDF 获取。')
+        setStatusMessage('已关闭内嵌验证标签页，本次未完成 PDF 获取。')
       } else {
         setStatusMessage(null)
         setError(outcome.error || '未能从该网页加载 PDF，请检查链接或重试。')
@@ -153,7 +154,7 @@ export function WebPdfModal({
           <div>
             <h2 id="web-pdf-modal-title">从网页链接直接加载 PDF</h2>
             <p className="web-pdf-modal__subtitle">
-              默认先按开放获取流式直连解析；若网站返回 403 或登录墙，将自动切换隔离认证窗口完成获取。
+              优先开放获取直连与已保存登录态；「临时阅览」撞 403 将在主窗口内嵌标签页验证，「直接入库」后台写入左侧栏不打断阅读。
             </p>
           </div>
           <button

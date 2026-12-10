@@ -3,6 +3,14 @@ import { openWebPdfInputSchema } from '../../shared/schemas'
 import { PdfStreamHeaderError, validatePdfHeader, type DocumentService } from './document-service'
 import { requestLiteratureResponse, validateExternalHttpsUrl } from './literature-http'
 import { detectDirectPaperIdentifier } from './literature-search-service'
+import {
+  rewriteKnownAcademicPdfUrl,
+  selectPreferredOpenAlexPdfUrls,
+  type OpenAlexLocationLike,
+  type RewrittenAcademicPdfTarget
+} from './openalex-locations'
+
+export { rewriteKnownAcademicPdfUrl, type RewrittenAcademicPdfTarget }
 
 const DEFAULT_OPENALEX_BASE = 'https://api.openalex.org'
 const WEB_PDF_USER_AGENT = 'Foliopair (Academic Reader)'
@@ -13,72 +21,9 @@ const MAX_REDIRECT_HOPS = 5
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
 const LOGIN_WALL_STATUSES = new Set([401, 403, 407, 429, 451, 503])
 
-export interface RewrittenAcademicPdfTarget {
-  pdfUrl: string
-  landingUrl: string
-  titleHint?: string
-}
-
 export interface ExtractedHtmlPaperMetadata {
   pdfUrl: string | null
   title: string | null
-}
-
-/** 对已知开放学术站点 URL 做直链归一化（arXiv / OpenReview / ACL Anthology）。 */
-export function rewriteKnownAcademicPdfUrl(rawUrl: string): RewrittenAcademicPdfTarget | null {
-  let url: URL
-  try {
-    url = new URL(rawUrl.trim())
-  } catch {
-    return null
-  }
-  if (!['http:', 'https:'].includes(url.protocol)) return null
-
-  const host = url.hostname.toLowerCase().replace(/^www\./, '')
-  if (host === 'arxiv.org') {
-    const absMatch = /^\/abs\/([0-9]{4}\.[0-9]{4,5}(?:v\d+)?)\/?$/i.exec(url.pathname)
-    if (absMatch) {
-      const id = absMatch[1]
-      return { pdfUrl: `https://arxiv.org/pdf/${id}.pdf`, landingUrl: `https://arxiv.org/abs/${id}` }
-    }
-    const pdfMatch = /^\/pdf\/([0-9]{4}\.[0-9]{4,5}(?:v\d+)?)(?:\.pdf)?\/?$/i.exec(url.pathname)
-    if (pdfMatch) {
-      const id = pdfMatch[1]
-      return { pdfUrl: `https://arxiv.org/pdf/${id}.pdf`, landingUrl: `https://arxiv.org/abs/${id}` }
-    }
-  }
-
-  if (host === 'openreview.net') {
-    const id = url.searchParams.get('id')?.trim()
-    if (id && /^(\/forum|\/pdf)\/?$/i.test(url.pathname)) {
-      const encoded = encodeURIComponent(id)
-      return {
-        pdfUrl: `https://openreview.net/pdf?id=${encoded}`,
-        landingUrl: `https://openreview.net/forum?id=${encoded}`
-      }
-    }
-  }
-
-  if (host === 'aclanthology.org') {
-    const cleanPath = url.pathname.replace(/^\/+|\/+$/g, '')
-    if (cleanPath && !cleanPath.includes('/')) {
-      if (/\.pdf$/i.test(cleanPath)) {
-        const stem = cleanPath.replace(/\.pdf$/i, '')
-        return {
-          pdfUrl: `https://aclanthology.org/${cleanPath}`,
-          landingUrl: `https://aclanthology.org/${stem}/`
-        }
-      }
-      if (/^\d{4}\.[a-z0-9.-]+$/i.test(cleanPath) || /^[a-z]\d{2}-\d{4}$/i.test(cleanPath)) {
-        return {
-          pdfUrl: `https://aclanthology.org/${cleanPath}.pdf`,
-          landingUrl: `https://aclanthology.org/${cleanPath}/`
-        }
-      }
-    }
-  }
-
-  return null
 }
 
 function decodeHtmlEntities(raw: string): string {
@@ -298,23 +243,32 @@ async function readBoundedTextFromChunks(
   return new TextDecoder('utf-8', { fatal: false }).decode(concatUint8Chunks(chunks, total))
 }
 
+export interface WebPdfCookieFetchProvider {
+  hasPersistedCookies(url: URL): Promise<boolean>
+  fetchWithCookies(url: URL, headers: Record<string, string>, signal: AbortSignal): Promise<Response>
+  getUserAgent?(): string
+}
+
 export interface WebPdfServiceOptions {
   documents: DocumentService
   fetchImpl?: typeof fetch
+  cookieFetch?: WebPdfCookieFetchProvider
   openAlexBaseUrl?: string
   allowInsecureTestBase?: string
 }
 
-/** 负责将网页 URL / DOI / arXiv 直连、HTML 元信息或撞墙状态转化为本地流式入库或隔离弹窗触发信息。 */
+/** 负责将网页 URL / DOI / arXiv 直连、HTML 元信息或撞墙状态转化为本地流式入库或内嵌认证触发信息。 */
 export class WebPdfService {
   private readonly documents: DocumentService
   private readonly fetchImpl?: typeof fetch
+  private readonly cookieFetch?: WebPdfCookieFetchProvider
   private readonly openAlexBaseUrl: string
   private readonly allowInsecureTestBase?: string
 
   constructor(options: WebPdfServiceOptions) {
     this.documents = options.documents
     this.fetchImpl = options.fetchImpl
+    this.cookieFetch = options.cookieFetch
     this.openAlexBaseUrl = (options.openAlexBaseUrl ?? DEFAULT_OPENALEX_BASE).replace(/\/+$/, '')
     this.allowInsecureTestBase = options.allowInsecureTestBase
   }
@@ -322,15 +276,21 @@ export class WebPdfService {
   private async fetchExternalWithRedirects(
     rawUrl: string,
     headers: Record<string, string>,
-    timeoutMs: number
+    timeoutMs: number,
+    operationSignal: AbortSignal,
+    credentialOrigin?: string
   ): Promise<{ response: Response; finalUrl: string }> {
-    const signal = AbortSignal.timeout(timeoutMs)
+    const signal = AbortSignal.any([operationSignal, AbortSignal.timeout(timeoutMs)])
     let currentUrl = validateExternalHttpsUrl(rawUrl, this.allowInsecureTestBase)
 
     for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop += 1) {
-      const response = this.fetchImpl
-        ? await this.fetchImpl(currentUrl.toString(), { headers, redirect: 'manual', signal })
-        : await requestLiteratureResponse(currentUrl, headers, signal, this.allowInsecureTestBase)
+      signal.throwIfAborted()
+      const response =
+        this.cookieFetch && currentUrl.origin === credentialOrigin
+          ? await this.cookieFetch.fetchWithCookies(currentUrl, headers, signal)
+          : this.fetchImpl
+            ? await this.fetchImpl(currentUrl.toString(), { headers, redirect: 'manual', signal })
+            : await requestLiteratureResponse(currentUrl, headers, signal, this.allowInsecureTestBase)
       if (!REDIRECT_STATUSES.has(response.status)) {
         return { response, finalUrl: currentUrl.toString() }
       }
@@ -343,14 +303,18 @@ export class WebPdfService {
     throw new Error('学术链接重定向次数过多。')
   }
 
-  private async lookupOpenAlexDoiTarget(doi: string): Promise<{ pdfUrl: string | null; title: string | null } | null> {
+  private async lookupOpenAlexDoiTarget(
+    doi: string,
+    signal: AbortSignal
+  ): Promise<{ pdfUrls: string[]; title: string | null } | null> {
     try {
       const encodedPath = doi.split('/').map(encodeURIComponent).join('/')
       const endpoint = `${this.openAlexBaseUrl}/works/https://doi.org/${encodedPath}`
       const { response } = await this.fetchExternalWithRedirects(
         endpoint,
         { 'User-Agent': WEB_PDF_USER_AGENT, Accept: 'application/json' },
-        METADATA_TIMEOUT_MS
+        METADATA_TIMEOUT_MS,
+        signal
       )
       if (!response.ok) {
         await response.body?.cancel().catch(() => {})
@@ -358,19 +322,26 @@ export class WebPdfService {
       }
       const data = (await response.json()) as {
         title?: string | null
-        best_oa_location?: { pdf_url?: string | null } | null
-        primary_location?: { pdf_url?: string | null } | null
+        open_access?: { oa_url?: string | null } | null
+        best_oa_location?: OpenAlexLocationLike | null
+        primary_location?: OpenAlexLocationLike | null
+        locations?: OpenAlexLocationLike[] | null
       }
       return {
-        pdfUrl: data.best_oa_location?.pdf_url || data.primary_location?.pdf_url || null,
+        pdfUrls: selectPreferredOpenAlexPdfUrls(data),
         title: normalizeExtractedTitle(data.title ?? undefined)
       }
     } catch {
+      signal.throwIfAborted()
       return null
     }
   }
 
-  async openFromUrl(input: OpenWebPdfInput): Promise<OpenWebPdfResult> {
+  async openFromUrl(
+    input: OpenWebPdfInput,
+    signal: AbortSignal = new AbortController().signal
+  ): Promise<OpenWebPdfResult> {
+    signal.throwIfAborted()
     const validated = openWebPdfInputSchema.parse(input)
     const temporary = validated.temporary ?? true
     const explicitTitle = normalizeExtractedTitle(validated.title)
@@ -378,6 +349,7 @@ export class WebPdfService {
 
     let primaryTarget: string
     let fallbackLanding: string
+    let fallbackPdfUrls: string[] = []
     let fallbackHtmlUrl: string | null = null
     let initialTitle: string | null = explicitTitle
 
@@ -387,10 +359,11 @@ export class WebPdfService {
     } else if (identifier?.kind === 'doi') {
       const doiUrl = `https://doi.org/${identifier.value}`
       fallbackLanding = doiUrl
-      const oa = await this.lookupOpenAlexDoiTarget(identifier.value)
+      const oa = await this.lookupOpenAlexDoiTarget(identifier.value, signal)
       if (!initialTitle && oa?.title) initialTitle = oa.title
-      if (oa?.pdfUrl) {
-        primaryTarget = oa.pdfUrl
+      if (oa?.pdfUrls.length) {
+        primaryTarget = oa.pdfUrls[0]
+        fallbackPdfUrls = oa.pdfUrls.slice(1, 3)
         fallbackHtmlUrl = doiUrl
       } else {
         primaryTarget = doiUrl
@@ -406,21 +379,39 @@ export class WebPdfService {
       targetUrl: string,
       landingUrl: string,
       titleHint: string | null,
-      depth: number
+      depth: number,
+      remainingFallbacks: readonly string[],
+      credentialOrigin?: string
     ): Promise<OpenWebPdfResult> => {
+      const userAgent =
+        credentialOrigin && this.cookieFetch?.getUserAgent
+          ? this.cookieFetch.getUserAgent() || WEB_PDF_USER_AGENT
+          : WEB_PDF_USER_AGENT
       const { response, finalUrl } = await this.fetchExternalWithRedirects(
         targetUrl,
         {
-          'User-Agent': WEB_PDF_USER_AGENT,
+          'User-Agent': userAgent,
           Accept: 'application/pdf,text/html,application/xhtml+xml;q=0.9,*/*;q=0.8'
         },
-        FETCH_TIMEOUT_MS
+        FETCH_TIMEOUT_MS,
+        signal,
+        credentialOrigin
       )
 
       if (LOGIN_WALL_STATUSES.has(response.status)) {
         await response.body?.cancel().catch(() => {})
+        if (remainingFallbacks.length > 0) {
+          return attemptOpen(
+            remainingFallbacks[0],
+            landingUrl,
+            titleHint,
+            depth,
+            remainingFallbacks.slice(1),
+            credentialOrigin
+          )
+        }
         if (fallbackHtmlUrl && depth === 0 && targetUrl !== fallbackHtmlUrl) {
-          return attemptOpen(fallbackHtmlUrl, landingUrl, titleHint, 1)
+          return attemptOpen(fallbackHtmlUrl, landingUrl, titleHint, 1, [], credentialOrigin)
         }
         return {
           status: 'requires-web-login',
@@ -433,8 +424,18 @@ export class WebPdfService {
 
       if (!response.ok) {
         await response.body?.cancel().catch(() => {})
+        if (remainingFallbacks.length > 0) {
+          return attemptOpen(
+            remainingFallbacks[0],
+            landingUrl,
+            titleHint,
+            depth,
+            remainingFallbacks.slice(1),
+            credentialOrigin
+          )
+        }
         if (fallbackHtmlUrl && depth === 0 && targetUrl !== fallbackHtmlUrl) {
-          return attemptOpen(fallbackHtmlUrl, landingUrl, titleHint, 1)
+          return attemptOpen(fallbackHtmlUrl, landingUrl, titleHint, 1, [], credentialOrigin)
         }
         throw new Error(`加载网页 PDF 失败（HTTP ${response.status}）。`)
       }
@@ -451,7 +452,17 @@ export class WebPdfService {
         const meta = extractHtmlPaperMetadata(html, finalUrl)
         const nextTitle = titleHint || meta.title
         if (meta.pdfUrl && meta.pdfUrl !== finalUrl && depth === 0) {
-          return attemptOpen(meta.pdfUrl, finalUrl, nextTitle, 1)
+          return attemptOpen(meta.pdfUrl, finalUrl, nextTitle, 1, [], credentialOrigin)
+        }
+        if (remainingFallbacks.length > 0) {
+          return attemptOpen(
+            remainingFallbacks[0],
+            landingUrl,
+            nextTitle,
+            depth,
+            remainingFallbacks.slice(1),
+            credentialOrigin
+          )
         }
         return {
           status: 'requires-web-login',
@@ -489,6 +500,10 @@ export class WebPdfService {
           await reader?.cancel().catch(() => {})
           throw new Error('远端 PDF 超过 100 MiB 大小限制。')
         }
+        if (signal.aborted) {
+          await reader?.cancel().catch(() => {})
+          signal.throwIfAborted()
+        }
         const stream = prependChunkToReader(headBuf, reader)
         try {
           const imported = await this.documents.importStream({
@@ -513,7 +528,7 @@ export class WebPdfService {
               landingUrl,
               attemptedPdfUrl: finalUrl,
               suggestedTitle: titleHint,
-              reason: '远端返回内容不是有效的 PDF 文件，建议在隔离网页窗口中查看并点击下载。'
+              reason: '远端返回内容不是有效的 PDF 文件，建议在内嵌网页标签页中查看并点击下载。'
             }
           }
           throw error
@@ -524,17 +539,64 @@ export class WebPdfService {
       const meta = extractHtmlPaperMetadata(html, finalUrl)
       const nextTitle = titleHint || meta.title
       if (meta.pdfUrl && meta.pdfUrl !== finalUrl && depth === 0) {
-        return attemptOpen(meta.pdfUrl, finalUrl, nextTitle, 1)
+        return attemptOpen(meta.pdfUrl, finalUrl, nextTitle, 1, [], credentialOrigin)
+      }
+      if (remainingFallbacks.length > 0) {
+        return attemptOpen(
+          remainingFallbacks[0],
+          landingUrl,
+          nextTitle,
+          depth,
+          remainingFallbacks.slice(1),
+          credentialOrigin
+        )
       }
       return {
         status: 'requires-web-login',
         landingUrl: finalUrl,
         attemptedPdfUrl: meta.pdfUrl || finalUrl,
         suggestedTitle: nextTitle,
-        reason: '该链接返回的不是直接 PDF 文件（可能触发登录页或人机拦截），可在隔离网页窗口中打开获取。'
+        reason: '该链接返回的不是直接 PDF 文件（可能触发登录页或人机拦截），可在内嵌网页标签页中打开获取。'
       }
     }
 
-    return attemptOpen(primaryTarget, fallbackLanding, initialTitle, 0)
+    const anonymousResult = await attemptOpen(primaryTarget, fallbackLanding, initialTitle, 0, fallbackPdfUrls)
+    signal.throwIfAborted()
+    if (anonymousResult.status !== 'requires-web-login' || !this.cookieFetch) {
+      return anonymousResult
+    }
+
+    const cookieCandidates: string[] = []
+    for (const candidate of [anonymousResult.attemptedPdfUrl, anonymousResult.landingUrl, primaryTarget]) {
+      if (!candidate || cookieCandidates.includes(candidate)) continue
+      try {
+        validateExternalHttpsUrl(candidate, this.allowInsecureTestBase)
+        cookieCandidates.push(candidate)
+      } catch {
+        // 忽略不合法候选地址
+      }
+    }
+
+    for (const candidate of cookieCandidates) {
+      const url = new URL(candidate)
+      try {
+        if (!(await this.cookieFetch.hasPersistedCookies(url))) continue
+        signal.throwIfAborted()
+        const cookieResult = await attemptOpen(
+          candidate,
+          anonymousResult.landingUrl,
+          anonymousResult.suggestedTitle,
+          0,
+          [],
+          url.origin
+        )
+        if (cookieResult.status !== 'requires-web-login') return cookieResult
+      } catch {
+        signal.throwIfAborted()
+        // 检查或复用登录态失败时继续尝试其他候选，最终回退内嵌验证。
+      }
+    }
+    signal.throwIfAborted()
+    return anonymousResult
   }
 }

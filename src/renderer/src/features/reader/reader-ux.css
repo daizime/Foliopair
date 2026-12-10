@@ -209,6 +209,15 @@
   pointer-events: none;
 }
 
+.pdf-sentence-hover-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  overflow: visible;
+}
+
 .pdf-sentence-highlight-svg {
   position: absolute;
   inset: 0;
@@ -229,10 +238,15 @@
     box-shadow: 0 0 0 1.5px rgba(217, 72, 15, 0.85);
   }
 
+  .pdf-sentence-hover {
+    fill: rgba(56, 100, 181, 0.16);
+    stroke: none;
+  }
+
   .pdf-sentence-highlight {
-    fill: rgba(56, 100, 181, 0.10);
-    stroke: rgba(56, 100, 181, 0.65);
-    stroke-width: 1.2;
+    fill: rgba(56, 100, 181, 0.11);
+    stroke: rgba(56, 100, 181, 0.72);
+    stroke-width: 1.35;
     stroke-linejoin: round;
   }
 }

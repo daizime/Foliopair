@@ -6,12 +6,16 @@
 
 .app-settings.translation-modal {
   width: min(730px, calc(100vw - 36px));
+  height: min(600px, calc(100vh - 48px));
+  min-height: 0;
+  max-height: calc(100vh - 40px);
   background: var(--pf-bg-surface);
   color: var(--pf-text);
   border: 1px solid var(--pf-border-strong);
 }
 
 .app-settings__header {
+  flex-shrink: 0;
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -25,9 +29,10 @@
 }
 
 .app-settings__layout {
+  flex: 1 1 auto;
+  min-height: 0;
   display: grid;
-  grid-template-columns: 148px minmax(0, 1fr);
-  min-height: 330px;
+  grid-template-columns: 160px minmax(0, 1fr);
   overflow: hidden;
 }
 
@@ -53,6 +58,7 @@
   padding: 12px 10px;
   background: var(--pf-bg-sidebar);
   border-right: 1px solid var(--pf-border);
+  overflow-y: auto;
 }
 
 .app-settings__nav button {
@@ -72,13 +78,18 @@
 
 .app-settings__section {
   min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  overflow: auto;
+  overflow: hidden;
 }
 
 .app-settings__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
   display: grid;
+  align-content: start;
   gap: 14px;
   padding: 20px;
   font-size: 13px;
@@ -124,6 +135,14 @@ button.app-settings__primary:hover:enabled {
 
 .app-settings .study-shortcuts-body {
   flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.app-settings .translation-modal__footer {
+  flex-shrink: 0;
+  background: var(--pf-bg-sidebar);
+  border-top-color: var(--pf-border);
 }
 
 .application-update-notice {

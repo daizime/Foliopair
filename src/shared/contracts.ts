@@ -99,6 +99,7 @@ export interface TranslationSettings {
   openai: {
     baseUrl: string
     model: string
+    embeddingModel?: string
     hasApiKey: boolean
     apiKeyPreview: string | null
   }
@@ -120,6 +121,7 @@ export interface SaveTranslationSettingsInput {
   openai: {
     baseUrl: string
     model: string
+    embeddingModel?: string
     /** 省略时只可复用绑定至同一 API 地址的密钥；空字符串清除；非空字符串加密保存。 */
     apiKey?: string
   }
@@ -291,6 +293,7 @@ export interface ExplainSelectionResult {
   answer: string
   latencyMs: number
   usage?: TokenUsageDelta
+  citations?: AiMessageCitation[]
 }
 
 export type AnnotationColor = 'yellow' | 'green' | 'blue' | 'pink'
@@ -467,6 +470,57 @@ export interface PickCliExecutableResult {
 export type AiChatRole = 'user' | 'assistant'
 export type AiChatScope = 'active' | 'all-open' | 'free'
 
+export interface RagChunkRect {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+export interface RagChunkInput {
+  chunkId: string
+  pageNumber: number
+  chunkOrder: number
+  blockKey: string
+  sectionKind: string
+  sectionHeading?: string
+  text: string
+  sentenceIds: string[]
+  rects: RagChunkRect[]
+  sourceHash: string
+}
+
+export interface UpsertDocumentRagChunksInput {
+  documentId: string
+  pages: Array<{
+    pageNumber: number
+    chunks: RagChunkInput[]
+  }>
+}
+
+export interface DocumentRagStatus {
+  documentId: string
+  indexedPages: number[]
+  chunkCount: number
+  embeddingModel: string | null
+  embeddedChunkCount: number
+}
+
+export interface AiMessageCitation {
+  refId: string
+  index: number
+  documentId: string
+  documentTitle: string
+  paneLabel?: string
+  pageNumber: number
+  blockKey: string
+  sectionHeading?: string
+  quoteText: string
+  matchedQuotes?: string[]
+  sentenceIds: string[]
+  rects: RagChunkRect[]
+}
+
 export interface AiChatMessageRecord {
   id: string
   sessionKey: string
@@ -475,6 +529,7 @@ export interface AiChatMessageRecord {
   quoteText: string
   contextSummary: string
   createdAt: string
+  citations?: AiMessageCitation[]
 }
 
 export interface AiChatContextDocument {
@@ -499,6 +554,7 @@ export interface AiChatStreamEvent {
   sessionKey: string
   delta: string
   fullText: string
+  citations?: AiMessageCitation[]
 }
 
 export interface SendAiChatResult {
@@ -581,6 +637,67 @@ export type OpenWebFetchWindowInput = OpenWebPdfInput
 export type OpenWebFetchWindowResult =
   | { status: 'imported' | 'existing'; document: DocumentRecord }
   | { status: 'canceled' }
+
+export interface WebTabBounds {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+export interface OpenWebTabInput extends OpenWebPdfInput {
+  pendingItemId?: string
+}
+
+export type EmbeddedWebTabStatus = 'loading' | 'ready' | 'downloading' | 'error'
+
+export interface EmbeddedWebTabState {
+  id: string
+  initialUrl: string
+  currentUrl: string
+  title: string
+  temporary: boolean
+  folderId?: string | null
+  tags?: string[]
+  pendingItemId?: string
+  canGoBack: boolean
+  canGoForward: boolean
+  isLoading: boolean
+  status: EmbeddedWebTabStatus
+  errorMessage?: string
+  downloadProgress?: number
+}
+
+export interface SetWebTabBoundsInput {
+  tabId: string | null
+  visible: boolean
+  bounds?: WebTabBounds
+}
+
+export interface NavigateWebTabInput {
+  tabId: string
+  action: 'back' | 'forward' | 'reload' | 'stop'
+}
+
+export type EmbeddedWebTabEvent =
+  | {
+      type: 'state'
+      tab: EmbeddedWebTabState
+    }
+  | {
+      type: 'captured'
+      tabId: string
+      status: 'imported' | 'existing'
+      document: DocumentRecord
+      temporary: boolean
+      pendingItemId?: string
+    }
+  | {
+      type: 'closed'
+      tabId: string
+      reason: 'user' | 'captured' | 'error'
+      error?: string
+    }
 
 export interface PromoteTemporaryDocumentInput {
   documentId: string
@@ -793,6 +910,8 @@ export interface PaperFlowAPI {
   explainSelection(input: ExplainSelectionInput): Promise<ExplainSelectionResult>
   listChatMessages(sessionKey: string): Promise<AiChatMessageRecord[]>
   sendChatMessage(input: SendAiChatInput): Promise<SendAiChatResult>
+  upsertDocumentRagChunks(input: UpsertDocumentRagChunksInput): Promise<DocumentRagStatus>
+  getDocumentRagStatus(documentId: string): Promise<DocumentRagStatus>
   runAiSkill(input: RunAiSkillInput): Promise<RunAiSkillResult>
   listCustomAiSkills(): Promise<CustomAiSkillRecord[]>
   saveCustomAiSkill(input: SaveCustomAiSkillInput): Promise<CustomAiSkillRecord[]>
@@ -806,6 +925,11 @@ export interface PaperFlowAPI {
   importLiteraturePdf(input: ImportLiteraturePdfInput): Promise<ImportResult>
   openWebPdf(input: OpenWebPdfInput): Promise<OpenWebPdfResult>
   openWebFetchWindow(input: OpenWebFetchWindowInput): Promise<OpenWebFetchWindowResult>
+  openWebTab(input: OpenWebTabInput): Promise<EmbeddedWebTabState>
+  setWebTabBounds(input: SetWebTabBoundsInput): Promise<void>
+  navigateWebTab(input: NavigateWebTabInput): Promise<void>
+  closeWebTab(tabId: string): Promise<void>
+  onWebTabEvent(listener: (event: EmbeddedWebTabEvent) => void): () => void
   listTemporaryDocuments(): Promise<DocumentRecord[]>
   promoteTemporaryDocument(input: PromoteTemporaryDocumentInput): Promise<DocumentRecord>
   clearTemporaryDocuments(): Promise<number>
@@ -890,6 +1014,8 @@ export const CHANNELS = {
   explainSelection: 'translation:explain',
   listChatMessages: 'ai-chat:list',
   sendChatMessage: 'ai-chat:send',
+  upsertDocumentRagChunks: 'rag:upsert-chunks',
+  getDocumentRagStatus: 'rag:get-status',
   runAiSkill: 'ai-chat:run-skill',
   listCustomAiSkills: 'ai-chat:list-custom-skills',
   saveCustomAiSkill: 'ai-chat:save-custom-skill',
@@ -903,6 +1029,11 @@ export const CHANNELS = {
   importLiteraturePdf: 'literature:import-pdf',
   openWebPdf: 'web-pdf:open',
   openWebFetchWindow: 'web-pdf:open-window',
+  openWebTab: 'web-pdf:open-tab',
+  setWebTabBounds: 'web-pdf:set-tab-bounds',
+  navigateWebTab: 'web-pdf:navigate-tab',
+  closeWebTab: 'web-pdf:close-tab',
+  webTabEvent: 'web-pdf:tab-event',
   listTemporaryDocuments: 'document:list-temporary',
   promoteTemporaryDocument: 'document:promote-temporary',
   clearTemporaryDocuments: 'document:clear-temporary',

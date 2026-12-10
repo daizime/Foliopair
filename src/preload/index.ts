@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron'
 import {
   CHANNELS,
   type AiChatStreamEvent,
+  type EmbeddedWebTabEvent,
   type PaperFlowAPI,
   type ProtocolOpenUrlEvent,
   type TranslationProgressEvent
@@ -57,6 +58,8 @@ const api: PaperFlowAPI = {
   explainSelection: input => ipcRenderer.invoke(CHANNELS.explainSelection, input),
   listChatMessages: sessionKey => ipcRenderer.invoke(CHANNELS.listChatMessages, sessionKey),
   sendChatMessage: input => ipcRenderer.invoke(CHANNELS.sendChatMessage, input),
+  upsertDocumentRagChunks: input => ipcRenderer.invoke(CHANNELS.upsertDocumentRagChunks, input),
+  getDocumentRagStatus: documentId => ipcRenderer.invoke(CHANNELS.getDocumentRagStatus, documentId),
   runAiSkill: input => ipcRenderer.invoke(CHANNELS.runAiSkill, input),
   listCustomAiSkills: () => ipcRenderer.invoke(CHANNELS.listCustomAiSkills),
   saveCustomAiSkill: input => ipcRenderer.invoke(CHANNELS.saveCustomAiSkill, input),
@@ -79,6 +82,19 @@ const api: PaperFlowAPI = {
   importLiteraturePdf: input => ipcRenderer.invoke(CHANNELS.importLiteraturePdf, input),
   openWebPdf: input => ipcRenderer.invoke(CHANNELS.openWebPdf, input),
   openWebFetchWindow: input => ipcRenderer.invoke(CHANNELS.openWebFetchWindow, input),
+  openWebTab: input => ipcRenderer.invoke(CHANNELS.openWebTab, input),
+  setWebTabBounds: input => ipcRenderer.invoke(CHANNELS.setWebTabBounds, input),
+  navigateWebTab: input => ipcRenderer.invoke(CHANNELS.navigateWebTab, input),
+  closeWebTab: tabId => ipcRenderer.invoke(CHANNELS.closeWebTab, tabId),
+  onWebTabEvent: listener => {
+    const handler = (_event: unknown, payload: EmbeddedWebTabEvent): void => {
+      listener(payload)
+    }
+    ipcRenderer.on(CHANNELS.webTabEvent, handler)
+    return () => {
+      ipcRenderer.removeListener(CHANNELS.webTabEvent, handler)
+    }
+  },
   listTemporaryDocuments: () => ipcRenderer.invoke(CHANNELS.listTemporaryDocuments),
   promoteTemporaryDocument: input => ipcRenderer.invoke(CHANNELS.promoteTemporaryDocument, input),
   clearTemporaryDocuments: () => ipcRenderer.invoke(CHANNELS.clearTemporaryDocuments),

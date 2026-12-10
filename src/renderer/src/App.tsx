@@ -14,11 +14,13 @@ import { isLikelyMessyAcademicFilename, type FirstPageCitationSource } from '../
 import type {
   AiChatContextDocument,
   AiChatScope,
+  AiMessageCitation,
   AnnotationColor,
   AnnotationRecord,
   DetectedLocalAiClient,
   DocumentRecord,
   DocumentTranslationScope,
+  EmbeddedWebTabState,
   ExplainMode,
   ExportFolderPdfsInput,
   ExportTranslationPage,
@@ -35,7 +37,9 @@ import { formatResearchProfileBadge } from '../../shared/research-onboarding'
 import { FolderSettingsModal } from './features/library/FolderSettingsModal'
 import { extractTitleFromPdfBytes } from './features/reader/pdf-title-extract'
 import { ResearchOnboardingModal } from './features/onboarding/ResearchOnboardingModal'
-import { AiChatWidget, type AiChatDockMode } from './features/study/AiChatWidget'
+import { AiChatWidget, type AiChatDockMetrics, type AiChatDockMode } from './features/study/AiChatWidget'
+import { executeCitationFocus } from './features/study/citation-focus'
+import { createDocumentRagIndexer } from './features/study/rag-indexer'
 import {
   assembleSkillExcerpt,
   selectBalancedSkillPages,
@@ -74,6 +78,7 @@ import {
   LockIcon,
   TranslationPanel,
   type BatchQueueProgress,
+  type TargetSentenceHover,
   type TargetSentenceSelection
 } from './features/translation/TranslationPanel'
 import { TranslationSettingsModal } from './features/translation/TranslationSettingsModal'
@@ -124,17 +129,27 @@ import { formatTranslationErrorMessage } from './features/translation/translatio
 import {
   buildPageTranslationInputs,
   buildSingleBlockTranslationInput,
+  computeVisibleHoveredSourceSentence,
   isSamePageLayout,
   isUsableTranslation,
   mergePageTranslationRecords,
   reduceLeftSourceInteract,
   reduceRightSentenceSelect,
-  scrollOppositePaneToActiveLink,
-  type ActiveSentenceLink
+  resolveLeftSourceHover,
+  resolveRightSentenceHover,
+  sameHoveredSentenceLink,
+  type ActiveSentenceLink,
+  type HoveredSentenceLink
 } from './features/translation/pane-translation-helpers'
+import {
+  cancelActiveContainerAnimations,
+  scheduleFocusAndCenterActiveSentence
+} from './features/translation/sentence-centering'
 import { WorkspaceHeader, type ReadingTheme } from './features/workspace/WorkspaceHeader'
 import { ApplicationSettings, type ApplicationSettingsSection } from './features/workspace/ApplicationSettings'
 import { ApplicationUpdateNotice, ApplicationUpdateSettings, useApplicationUpdate } from './features/workspace/ApplicationUpdate'
+import { EmptyReaderStage } from './features/workspace/EmptyReaderStage'
+import { EmbeddedWebPane } from './features/workspace/EmbeddedWebPane'
 import { WorkspaceTabsBar, type ReaderViewMode } from './features/workspace/WorkspaceTabsBar'
 import { UsageToastLayer } from './features/workspace/UsageToastLayer'
 import {
@@ -147,7 +162,13 @@ import {
 import { useDualScrollSync } from './features/translation/useDualScrollSync'
 import { matchesFormulaPlaceholders } from '../../shared/formula-placeholders'
 import { LibraryPanel } from './features/library/LibraryPanel'
-import { TemporaryDocumentBanner } from './features/library/TemporaryDocumentBanner'
+import {
+  derivePendingItemTitle,
+  findMatchingPendingWebImport,
+  loadPersistedPendingWebImports,
+  savePersistedPendingWebImports,
+  type PendingWebImportItem
+} from './features/library/pending-web-imports'
 import { WebPdfModal, type WebPdfOpenOutcome } from './features/library/WebPdfModal'
 import {
   extractAcademicUrlFromText,
@@ -168,6 +189,7 @@ import { extractPageGraphicHints, type PdfOperatorListLike } from './features/re
 import { scoreOutlineHeadingMatch, type PdfOutlineItem } from './features/reader/pdf-outline'
 import {
   PdfViewer,
+  type LeftSourceHoverEvent,
   type LeftSourceInteractEvent,
   type PageBackdropSnapshot,
   type ReaderMirrorState,
@@ -186,6 +208,7 @@ const DEFAULT_LIBRARY_WIDTH_PX = 252
 const MIN_LIBRARY_WIDTH_PX = 200
 const MAX_LIBRARY_WIDTH_PX = 420
 const EMPTY_ANNOTATIONS_BY_PAGE: ReadonlyMap<number, readonly AnnotationRecord[]> = new Map()
+const EMPTY_STRING_SET: ReadonlySet<string> = new Set()
 
 function clampLibraryWidth(value: number): number {
   return Math.max(MIN_LIBRARY_WIDTH_PX, Math.min(MAX_LIBRARY_WIDTH_PX, Math.round(value)))
@@ -368,8 +391,15 @@ export default function App(): React.JSX.Element {
   const [activeFolderId, setActiveFolderId] = useState<string | null>(null)
   const [backingUp, setBackingUp] = useState(false)
   const [activeLink, setActiveLink] = useState<ActiveSentenceLink | null>(null)
+  const [hoveredLink, setHoveredLink] = useState<HoveredSentenceLink | null>(null)
   const activeLinkRef = useRef<ActiveSentenceLink | null>(null)
   activeLinkRef.current = activeLink
+  const focusTokenSeqRef = useRef(0)
+  const lastCenteredTokenRef = useRef<number | null>(null)
+  const nextFocusToken = useCallback((): number => {
+    focusTokenSeqRef.current += 1
+    return focusTokenSeqRef.current
+  }, [])
   const [editingAnnotation, setEditingAnnotation] = useState<{
     paneId: string
     documentId: string
@@ -426,6 +456,52 @@ export default function App(): React.JSX.Element {
   } | null>(null)
   const [aiChatOpen, setAiChatOpen] = useState(false)
   const [aiChatDockMode, setAiChatDockMode] = useState<AiChatDockMode>('floating')
+  const [aiDockMetrics, setAiDockMetrics] = useState<AiChatDockMetrics>({
+    open: false,
+    dockMode: 'floating',
+    drawerExpanded: true,
+    dockWidth: 380,
+    hasModalOverlay: false
+  })
+  const autoDockedForWebTabRef = useRef(false)
+  const [webTabs, setWebTabs] = useState<EmbeddedWebTabState[]>([])
+  const [activeWebTabId, setActiveWebTabId] = useState<string | null>(null)
+  const [pendingWebImports, setPendingWebImports] = useState<PendingWebImportItem[]>(() =>
+    loadPersistedPendingWebImports(typeof localStorage !== 'undefined' ? localStorage : null)
+  )
+  const [recentlyImportedDocId, setRecentlyImportedDocId] = useState<string | null>(null)
+  const [libraryNoticeAction, setLibraryNoticeAction] = useState<{ label: string; onClick(): void } | null>(null)
+  const recentImportTimerRef = useRef<number | null>(null)
+  const pendingWebImportsRef = useRef(pendingWebImports)
+  pendingWebImportsRef.current = pendingWebImports
+  const webTabsRef = useRef(webTabs)
+  webTabsRef.current = webTabs
+
+  const markRecentlyImported = useCallback((docId: string): void => {
+    setRecentlyImportedDocId(docId)
+    if (recentImportTimerRef.current !== null) {
+      window.clearTimeout(recentImportTimerRef.current)
+    }
+    recentImportTimerRef.current = window.setTimeout(() => {
+      recentImportTimerRef.current = null
+      setRecentlyImportedDocId(curr => (curr === docId ? null : curr))
+    }, 8000)
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      if (recentImportTimerRef.current !== null) {
+        window.clearTimeout(recentImportTimerRef.current)
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    savePersistedPendingWebImports(
+      typeof localStorage !== 'undefined' ? localStorage : null,
+      pendingWebImports
+    )
+  }, [pendingWebImports])
   const [aiChatDrawerExpanded, setAiChatDrawerExpanded] = useState(true)
   const [aiChatPendingQuote, setAiChatPendingQuote] = useState<string | null>(null)
   const [annotationsByDocId, setAnnotationsByDocId] = useState<Map<string, AnnotationRecord[]>>(() => new Map())
@@ -436,6 +512,8 @@ export default function App(): React.JSX.Element {
   const [peekState, setPeekState] = useState<ReferencePeekState | null>(null)
   const [peekPinned, setPeekPinned] = useState(false)
   const [returnTarget, setReturnTarget] = useState<{ paneId: string; pageNumber: number } | null>(null)
+  const [lastClosedDocumentId, setLastClosedDocumentId] = useState<string | null>(null)
+  const [emptyStageVisitSeq, setEmptyStageVisitSeq] = useState(0)
   const [theme, setTheme] = useState<ReadingTheme>(() => {
     const saved = localStorage.getItem(THEME_STORAGE_KEY)
     return saved === 'sepia' || saved === 'dark' ? saved : 'light'
@@ -477,6 +555,10 @@ export default function App(): React.JSX.Element {
     | null
   >(null)
   const outlineRequestIdRef = useRef(0)
+  const citationFocusReqIdRef = useRef(0)
+  const ragIndexerRef = useRef(createDocumentRagIndexer())
+  const suppressSyncRef = useRef<(durationMs?: number) => void>(() => {})
+  useEffect(() => () => ragIndexerRef.current.dispose(), [])
   const toolbarActionsRef = useRef<ReaderToolbarActions | null>(null)
   const paneToolbarRefs = useRef<Map<string, MutableRefObject<ReaderToolbarActions | null>>>(new Map())
   const paneExtractTextRefs = useRef<Map<string, MutableRefObject<((pageNumber: number) => Promise<string | null>) | null>>>(new Map())
@@ -743,6 +825,8 @@ export default function App(): React.JSX.Element {
   }, [splitPanes, docById, library.selected])
 
   const primaryPane = resolvedPanes[0] ?? null
+  const hasResolvedPanesRef = useRef(false)
+  hasResolvedPanesRef.current = resolvedPanes.length > 0
   const primaryPaneId = primaryPane?.pane.id ?? PRIMARY_PANE_ID
   const isCompareMode = resolvedPanes.length >= 2
   const isCompareModeRef = useRef(isCompareMode)
@@ -766,6 +850,24 @@ export default function App(): React.JSX.Element {
       }
     }
   }, [])
+
+  const resetOpenReaderOverlays = useCallback((): void => {
+    setExpandedPaneId(null)
+    setActiveLink(null)
+    setHoveredLink(null)
+    setSecondarySelection(null)
+    clearOtherSecondarySelections()
+    setEditingAnnotation(null)
+    setExplainState(null)
+    setPeekState(null)
+    setPeekPinned(false)
+    setReturnTarget(null)
+    setBatchOptionsOpen(false)
+    setTranslationExportOpen(false)
+    setAnnotationsOpen(false)
+    setCitationOpen(false)
+    setUnconfiguredPrompt(null)
+  }, [clearOtherSecondarySelections])
 
   const handleChangePaneViewMode = useCallback((paneId: string, nextMode: SplitPaneViewMode): void => {
     setSplitPanes(prev => setSplitPaneViewMode(prev, paneId, nextMode))
@@ -889,6 +991,7 @@ export default function App(): React.JSX.Element {
 
   const handleOpenDocument = useCallback(
     (docId: string): void => {
+      setActiveWebTabId(null)
       setOpenTabIds(prev => (prev.includes(docId) ? prev : [...prev, docId]))
       if (resolvedPanes.length >= 2) {
         const existingPane = resolvedPanes.find(item => item.document.id === docId)
@@ -914,6 +1017,7 @@ export default function App(): React.JSX.Element {
 
   const handleOpenInSplit = useCallback(
     (docId: string): void => {
+      setActiveWebTabId(null)
       setOpenTabIds(prev => {
         const next = [...prev]
         if (library.selected && !next.includes(library.selected.id)) next.push(library.selected.id)
@@ -994,20 +1098,43 @@ export default function App(): React.JSX.Element {
         setActivePaneId(PRIMARY_PANE_ID)
         library.select(nextDocId)
       } else {
+        setLastClosedDocumentId(docId)
+        setEmptyStageVisitSeq(seq => seq + 1)
         setSplitPanes([])
-        const closedDoc = docById.get(docId)
-        if (closedDoc?.isTemporary && library.documents[0]) {
-          const fallbackId = library.documents[0].id
-          setOpenTabIds([fallbackId])
-          setSplitPanes([{ id: PRIMARY_PANE_ID, documentId: fallbackId, weight: 1 }])
-          library.select(fallbackId)
-        } else {
-          library.clearSelection()
-        }
+        setActivePaneId(PRIMARY_PANE_ID)
+        resetOpenReaderOverlays()
+        library.clearSelection()
       }
     },
-    [openTabIds, resolvedPanes, activePaneId, library, docById]
+    [openTabIds, resolvedPanes, activePaneId, library, resetOpenReaderOverlays]
   )
+
+  const handleCloseAllTabs = useCallback((): void => {
+    const lastActiveId =
+      activeDocumentIdRef.current ??
+      openTabIds[openTabIds.length - 1] ??
+      resolvedPanes[0]?.document.id ??
+      null
+    if (lastActiveId) {
+      setLastClosedDocumentId(lastActiveId)
+    }
+    setEmptyStageVisitSeq(seq => seq + 1)
+    setOpenTabIds([])
+    setSplitPanes([])
+    setActivePaneId(PRIMARY_PANE_ID)
+    for (const tab of webTabsRef.current) {
+      void window.paperflow.closeWebTab(tab.id).catch(() => {})
+    }
+    setWebTabs([])
+    setActiveWebTabId(null)
+    setPendingWebImports(prev =>
+      prev.map(item =>
+        item.status === 'verifying' ? { ...item, status: 'needs-auth', webTabId: undefined } : item
+      )
+    )
+    resetOpenReaderOverlays()
+    library.clearSelection()
+  }, [openTabIds, resolvedPanes, library, resetOpenReaderOverlays])
 
   const handlePaneResizerPointerDown = useCallback(
     (rightPaneId: string, event: ReactPointerEvent<HTMLDivElement>): void => {
@@ -1075,7 +1202,9 @@ export default function App(): React.JSX.Element {
     event.preventDefault()
     event.stopPropagation()
     event.dataTransfer.dropEffect = 'move'
-    const zone = computeDropZone(event.clientX, event.currentTarget.getBoundingClientRect())
+    const zone: SplitDropZone = hasResolvedPanesRef.current
+      ? computeDropZone(event.clientX, event.currentTarget.getBoundingClientRect())
+      : 'center'
     setDragHover(prev =>
       prev && prev.targetPaneId === targetPaneId && prev.zone === zone && prev.sourceKind === source.kind
         ? prev
@@ -1099,11 +1228,19 @@ export default function App(): React.JSX.Element {
       event.preventDefault()
       event.stopPropagation()
 
-      const zone = computeDropZone(event.clientX, event.currentTarget.getBoundingClientRect())
       const basePanes =
         splitPanes.length > 0
           ? splitPanes
           : resolvedPanes.map(item => item.pane)
+
+      if (basePanes.length === 0) {
+        if (source.kind === 'doc' && source.documentId) {
+          handleOpenDocument(source.documentId)
+        }
+        return
+      }
+
+      const zone = computeDropZone(event.clientX, event.currentTarget.getBoundingClientRect())
 
       if (source.kind === 'pane' && source.paneId) {
         const nextPanes = dropPaneOntoPane(basePanes, source.paneId, targetPaneId, zone)
@@ -1122,7 +1259,7 @@ export default function App(): React.JSX.Element {
         syncPrimarySelected(nextPanes)
       }
     },
-    [splitPanes, resolvedPanes, syncPrimarySelected]
+    [splitPanes, resolvedPanes, syncPrimarySelected, handleOpenDocument]
   )
 
   const handleTranslationDragOver = useCallback((event: DragEvent<HTMLElement>): void => {
@@ -1233,6 +1370,8 @@ export default function App(): React.JSX.Element {
     setTranslationError(null)
     setUnconfiguredPrompt(null)
     setActiveLink(null)
+    setHoveredLink(null)
+    lastCenteredTokenRef.current = null
     setEditingAnnotation(null)
     setExplainState(null)
     setPeekState(null)
@@ -1240,6 +1379,7 @@ export default function App(): React.JSX.Element {
     setReturnTarget(null)
     setCitationOpen(false)
     outlineRequestIdRef.current += 1
+    citationFocusReqIdRef.current += 1
     setMirrorState(INITIAL_MIRROR_STATE)
     return () => {
       // 切换 PDF 时保留正在后台执行的连续翻译队列，仅清理当前页渲染底图
@@ -1391,6 +1531,10 @@ export default function App(): React.JSX.Element {
 
   const handlePageLayout = useCallback((pageNumber: number, result: PageLayoutResult | null): void => {
     if (!result) return
+    const docId = selectedDocumentIdRef.current
+    if (docId) {
+      ragIndexerRef.current.indexAnalyzedPage(docId, pageNumber, result)
+    }
     setRawLayouts(prev => {
       if (isSamePageLayout(prev.get(pageNumber), result)) {
         return prev
@@ -2300,7 +2444,7 @@ export default function App(): React.JSX.Element {
   const handleLeftSourceInteract = useCallback(
     (event: LeftSourceInteractEvent): void => {
       setEditingAnnotation(null)
-      const step = reduceLeftSourceInteract(activeLinkRef.current, event, layouts)
+      const step = reduceLeftSourceInteract(activeLinkRef.current, event, layouts, nextFocusToken)
       if (step.kind === 'noop') return
       if (step.kind === 'clear') {
         activeLinkRef.current = null
@@ -2315,7 +2459,7 @@ export default function App(): React.JSX.Element {
         setActiveLink(step.link)
       }
     },
-    [layouts, clearOtherSecondarySelections, primaryPaneId]
+    [layouts, clearOtherSecondarySelections, primaryPaneId, nextFocusToken]
   )
 
   const handleRightSentenceSelect = useCallback(
@@ -2329,7 +2473,7 @@ export default function App(): React.JSX.Element {
       clearOtherSecondarySelections()
       setSecondarySelection(null)
       setActivePaneId(primaryPaneId)
-      const step = reduceRightSentenceSelect(activeLinkRef.current, selection)
+      const step = reduceRightSentenceSelect(activeLinkRef.current, selection, nextFocusToken)
       if (step.kind === 'clear') {
         activeLinkRef.current = null
         setActiveLink(null)
@@ -2338,18 +2482,43 @@ export default function App(): React.JSX.Element {
         setActiveLink(step.link)
       }
     },
-    [clearOtherSecondarySelections, primaryPaneId]
+    [clearOtherSecondarySelections, primaryPaneId, nextFocusToken]
   )
 
-  useEffect(() => {
-    if (!activeLink || scrollSyncLocked || effectivePrimaryViewMode !== 'dual') return
-    const rafId = window.requestAnimationFrame(() => {
-      scrollOppositePaneToActiveLink(activeLink, pdfScrollEl, translationScrollEl)
+  const handleLeftSourceHover = useCallback((event: LeftSourceHoverEvent | null): void => {
+    if (!event) {
+      setHoveredLink(prev => (prev?.origin === 'left' ? null : prev))
+      return
+    }
+    const next = resolveLeftSourceHover(event, layoutsRef.current)
+    setHoveredLink(prev => {
+      if (!next) return prev?.origin === 'left' ? null : prev
+      return sameHoveredSentenceLink(prev, next) ? prev : next
     })
-    return () => window.cancelAnimationFrame(rafId)
-  }, [activeLink, scrollSyncLocked, effectivePrimaryViewMode, pdfScrollEl, translationScrollEl])
+  }, [])
+
+  const handleRightSentenceHover = useCallback((hover: TargetSentenceHover | null): void => {
+    if (!hover) {
+      setHoveredLink(prev => (prev?.origin === 'right' ? null : prev))
+      return
+    }
+    const next = resolveRightSentenceHover(hover)
+    setHoveredLink(prev => {
+      if (!next) return prev?.origin === 'right' ? null : prev
+      return sameHoveredSentenceLink(prev, next) ? prev : next
+    })
+  }, [])
 
   const activeSentenceIds = useMemo(() => new Set(activeLink?.sentenceIds ?? []), [activeLink])
+  const translationActivePageNumber =
+    activeLink && !activeLink.suppressRightOverlay ? activeLink.pageNumber : null
+  const translationActiveSentenceIds =
+    activeLink && !activeLink.suppressRightOverlay ? activeSentenceIds : EMPTY_STRING_SET
+  const hoveredSentenceIds = useMemo(() => new Set(hoveredLink?.sentenceIds ?? []), [hoveredLink])
+  const hoveredSourceSentence = useMemo(
+    () => computeVisibleHoveredSourceSentence(hoveredLink, activeLink, layouts),
+    [hoveredLink, activeLink, layouts]
+  )
   const activeSourceSentence = useMemo(
     () =>
       activeLink && !activeLink.suppressLeftOverlay
@@ -2429,6 +2598,7 @@ export default function App(): React.JSX.Element {
         getPageNumber: () => mirrorStateRef.current.currentPage,
         getPageCount: () => mirrorStateRef.current.pageCount,
         getViewMode: () => effectivePrimaryViewModeRef.current,
+        getScrollSyncLocked: () => scrollSyncLockedRef.current,
         getLayouts: () => layoutsRef.current,
         getScrollElements: () => ({
           pdf: pdfScrollElRef.current,
@@ -2460,6 +2630,36 @@ export default function App(): React.JSX.Element {
           return fn(pageNumber, kind, captionBounds, obstacleBounds)
         },
         navigateToPage: navigatePrimaryReader,
+        focusCitation: async (citation, matchedQuoteText) => {
+          const reqId = ++citationFocusReqIdRef.current
+          await executeCitationFocus({
+            citation,
+            matchedQuoteText,
+            getDocumentId: () => resolvedPanesRef.current[0]?.document.id ?? selectedDocumentIdRef.current,
+            getViewMode: () => effectivePrimaryViewModeRef.current,
+            getScrollSyncLocked: () => scrollSyncLockedRef.current,
+            getLayouts: () => layoutsRef.current,
+            getScrollElements: () => ({
+              pdf: pdfScrollElRef.current,
+              translation: translationScrollElRef.current
+            }),
+            analyzePage: async page => (analyzePageRef.current ? analyzePageRef.current(page) : null),
+            applyAnalyzedLayout: (page, layout) => handlePageLayoutRef.current(page, layout),
+            navigateLeftToPage: page => navigateToPageRef.current?.(page),
+            getScale: () => mirrorStateRef.current.scale,
+            setScale: (next, opts) => toolbarActionsRef.current?.setScale(next, opts),
+            onBeforeLeftScroll: () => cancelNavigationRef.current?.(),
+            onSuppressDualSync: durationMs => suppressSyncRef.current(durationMs),
+            nextFocusToken,
+            onSetActiveLink: link => {
+              setSecondarySelection(null)
+              clearOtherSecondarySelections()
+              activeLinkRef.current = link
+              setActiveLink(link)
+            },
+            isStale: () => citationFocusReqIdRef.current !== reqId
+          })
+        },
         highlightAnnotation: annotation => {
           const layout = layoutsRef.current.get(annotation.pageNumber)
           let resolvedSentenceIds = [...annotation.sentenceIds]
@@ -2535,7 +2735,7 @@ export default function App(): React.JSX.Element {
       }
     }
     return paneStudyHandlesRef.current.get(paneId) ?? null
-  }, [clearOtherSecondarySelections, navigatePrimaryReader])
+  }, [clearOtherSecondarySelections, navigatePrimaryReader, nextFocusToken])
 
   const primarySelection = useMemo((): PaneSelectionSnapshot | null => {
     if (!activeLink || !selectedDocumentId) return null
@@ -2787,15 +2987,27 @@ export default function App(): React.JSX.Element {
         error: null
       })
 
-      void window.paperflow
-        .explainSelection({
-          documentId: targetDocumentId,
-          pageNumber: snapshot.pageNumber,
-          selectedText: snapshot.quoteText,
-          contextText: snapshot.contextText,
-          mode
-        })
-        .then(res => {
+      void (async () => {
+        if (mode !== 'translate') {
+          const handle = resolvePaneHandle(targetPaneId)
+          if (handle && handle.documentId === targetDocumentId) {
+            await Promise.race([
+              ragIndexerRef.current
+                .ensureDocumentIndexed(handle, { priorityPages: [snapshot.pageNumber] })
+                .catch(() => {}),
+              new Promise<void>(resolve => window.setTimeout(resolve, 1200))
+            ])
+          }
+        }
+        if (explainRequestIdRef.current !== requestId) return
+        try {
+          const res = await window.paperflow.explainSelection({
+            documentId: targetDocumentId,
+            pageNumber: snapshot.pageNumber,
+            selectedText: snapshot.quoteText,
+            contextText: snapshot.contextText,
+            mode
+          })
           void refreshUsageAndBalance({ refreshBalance: false })
           if (explainRequestIdRef.current !== requestId) return
           setExplainState({
@@ -2804,10 +3016,10 @@ export default function App(): React.JSX.Element {
             quoteText: snapshot.quoteText,
             pageNumber: snapshot.pageNumber,
             answer: res.answer,
+            citations: res.citations,
             error: null
           })
-        })
-        .catch((err: unknown) => {
+        } catch (err: unknown) {
           if (explainRequestIdRef.current !== requestId) return
           setExplainState({
             loading: false,
@@ -2817,9 +3029,10 @@ export default function App(): React.JSX.Element {
             answer: null,
             error: formatTranslationErrorMessage(err)
           })
-        })
+        }
+      })()
     },
-    [selectionCompanion, effectiveSelection, refreshUsageAndBalance]
+    [selectionCompanion, effectiveSelection, resolvePaneHandle, refreshUsageAndBalance]
   )
 
   const handleSaveExplainAsNote = useCallback(async (): Promise<void> => {
@@ -3293,12 +3506,39 @@ export default function App(): React.JSX.Element {
     cancelNavigationRef.current?.()
   }, [])
 
-  const { syncRightToLeft } = useDualScrollSync({
+  const scrollSyncLockedRef = useRef(scrollSyncLocked)
+  scrollSyncLockedRef.current = scrollSyncLocked
+
+  const { syncRightToLeft, suppressSync } = useDualScrollSync({
     leftEl: pdfScrollEl,
     rightEl: effectivePrimaryViewMode === 'dual' ? translationScrollEl : null,
     locked: scrollSyncLocked && effectivePrimaryViewMode === 'dual',
     onRightDrivingLeft: handleRightDrivingLeft
   })
+  suppressSyncRef.current = suppressSync
+
+  useLayoutEffect(() => {
+    cancelActiveContainerAnimations(pdfScrollEl, translationScrollEl)
+  }, [effectivePrimaryViewMode, pdfScrollEl, translationScrollEl])
+
+  useEffect(() => {
+    const token = activeLink?.focusToken
+    if (!activeLink || activeLink.committed === false || activeLink.interaction === 'programmatic' || token === undefined) return
+    if (lastCenteredTokenRef.current === token) return
+    lastCenteredTokenRef.current = token
+    return scheduleFocusAndCenterActiveSentence({
+      activeLink,
+      viewMode: effectivePrimaryViewModeRef.current,
+      scrollSyncLocked: scrollSyncLockedRef.current,
+      pdfScrollEl,
+      translationScrollEl,
+      layouts: layoutsRef.current,
+      getScale: () => mirrorStateRef.current.scale,
+      setScale: (next, opts) => toolbarActionsRef.current?.setScale(next, opts),
+      onBeforeLeftScroll: () => cancelNavigationRef.current?.(),
+      onSuppressDualSync: suppressSync
+    })
+  }, [activeLink, pdfScrollEl, translationScrollEl, suppressSync, effectivePrimaryViewMode])
 
   const pageSizeCount = Object.keys(mirrorState.pageSizes).length
   const pageInsetCount = Object.keys(mirrorState.pageInsets).length
@@ -3353,6 +3593,72 @@ export default function App(): React.JSX.Element {
   }, [library, targetImportFolderId])
   const retryLibrary = (): void => { void library.refresh() }
 
+  const handleCloseWebTab = useCallback((tabId: string): void => {
+    void window.paperflow.closeWebTab(tabId).catch(() => {})
+    setWebTabs(prev => {
+      const next = prev.filter(item => item.id !== tabId)
+      setActiveWebTabId(curr => (curr === tabId ? (next[next.length - 1]?.id ?? null) : curr))
+      return next
+    })
+    setPendingWebImports(prev =>
+      prev.map(item =>
+        item.webTabId === tabId
+          ? { ...item, status: 'needs-auth', webTabId: undefined }
+          : item
+      )
+    )
+  }, [])
+
+  const handleVerifyPendingImport = useCallback(
+    async (pendingId: string): Promise<void> => {
+      const target = pendingWebImportsRef.current.find(item => item.id === pendingId)
+      if (!target) return
+      if (target.webTabId && webTabsRef.current.some(tab => tab.id === target.webTabId)) {
+        setActiveWebTabId(target.webTabId)
+        return
+      }
+      try {
+        const openedTab = await window.paperflow.openWebTab({
+          url: target.landingUrl || target.url,
+          title: target.title,
+          temporary: false,
+          ...(target.folderId !== undefined ? { folderId: target.folderId } : {}),
+          ...(target.tags && target.tags.length > 0 ? { tags: target.tags } : {}),
+          pendingItemId: target.id
+        })
+        setWebTabs(prev => {
+          const exists = prev.some(tab => tab.id === openedTab.id)
+          return exists ? prev.map(tab => (tab.id === openedTab.id ? openedTab : tab)) : [...prev, openedTab]
+        })
+        setActiveWebTabId(openedTab.id)
+        setPendingWebImports(prev =>
+          prev.map(item =>
+            item.id === target.id
+              ? { ...item, status: 'verifying', webTabId: openedTab.id }
+              : item
+          )
+        )
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : String(err)
+        const cleaned = message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '').trim()
+        setLibraryNoticeAction(null)
+        library.reportError(cleaned || '无法在主窗口打开内嵌验证标签页。')
+      }
+    },
+    [library]
+  )
+
+  const handleRemovePendingImport = useCallback(
+    (pendingId: string): void => {
+      const target = pendingWebImportsRef.current.find(item => item.id === pendingId)
+      if (target?.webTabId) {
+        handleCloseWebTab(target.webTabId)
+      }
+      setPendingWebImports(prev => prev.filter(item => item.id !== pendingId))
+    },
+    [handleCloseWebTab]
+  )
+
   const openWebPdfWithAutoFallback = useCallback(
     async (input: {
       url: string
@@ -3360,6 +3666,8 @@ export default function App(): React.JSX.Element {
       temporary: boolean
       folderId?: string | null
       tags?: string[]
+      meta?: string
+      existingPendingId?: string
       onStatus?: (message: string) => void
     }): Promise<WebPdfOpenOutcome> => {
       const targetUrl = input.url.trim()
@@ -3368,8 +3676,39 @@ export default function App(): React.JSX.Element {
       }
       const temporary = input.temporary
       const targetFolder = temporary ? null : (input.folderId ?? targetImportFolderId)
+      const derivedTitle = derivePendingItemTitle(input.title, targetUrl)
+
+      let pendingId: string | null = null
+      if (!temporary) {
+        const matchedExisting =
+          (input.existingPendingId
+            ? pendingWebImportsRef.current.find(item => item.id === input.existingPendingId)
+            : null) ??
+          findMatchingPendingWebImport(pendingWebImportsRef.current, {
+            url: targetUrl,
+            title: input.title
+          })
+        pendingId = matchedExisting?.id ?? `pending-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+        const downloadingItem: PendingWebImportItem = {
+          id: pendingId,
+          url: targetUrl,
+          landingUrl: matchedExisting?.landingUrl,
+          title: matchedExisting?.title || derivedTitle,
+          meta: input.meta ?? matchedExisting?.meta,
+          folderId: targetFolder,
+          tags: input.tags ?? matchedExisting?.tags,
+          status: 'downloading',
+          createdAt: matchedExisting?.createdAt ?? Date.now()
+        }
+        setPendingWebImports(prev => [downloadingItem, ...prev.filter(item => item.id !== pendingId)])
+      }
+
       try {
-        input.onStatus?.('正在执行开放获取直连流式获取…')
+        input.onStatus?.(
+          temporary
+            ? '正在尝试开放获取与登录态直连…'
+            : '正在后台静默下载并写入左侧文献库…'
+        )
         const result = await window.paperflow.openWebPdf({
           url: targetUrl,
           ...(input.title ? { title: input.title } : {}),
@@ -3379,17 +3718,30 @@ export default function App(): React.JSX.Element {
         })
 
         if (result.status !== 'requires-web-login') {
+          if (pendingId) {
+            setPendingWebImports(prev => prev.filter(item => item.id !== pendingId))
+          }
           library.upsertDocumentRecord(result.document)
-          handleOpenDocument(result.document.id)
           void library.refresh()
           const label = result.document.displayTitle || result.document.originalFilename
-          library.reportNotice(
-            result.document.isTemporary
-              ? `已在临时阅览打开：${label}`
-              : result.status === 'existing'
-                ? `该 PDF 已在文献库中：${label}`
-                : `已从网页导入文献库：${label}`
-          )
+          if (temporary) {
+            handleOpenDocument(result.document.id)
+            setLibraryNoticeAction(null)
+            library.reportNotice(`已在临时阅览打开：${label}`)
+          } else {
+            // 直接入库：后台落盘并在左侧栏高亮展示，绝不强行切走当前正在看的 PDF
+            markRecentlyImported(result.document.id)
+            const importedDocId = result.document.id
+            setLibraryNoticeAction({
+              label: '打开',
+              onClick: () => handleOpenDocument(importedDocId)
+            })
+            library.reportNotice(
+              result.status === 'existing'
+                ? `该 PDF 已在左侧文献库：${label}`
+                : `已直接入库到左侧文献库：${label}`
+            )
+          }
           return {
             ok: true,
             status: result.status,
@@ -3398,49 +3750,155 @@ export default function App(): React.JSX.Element {
           }
         }
 
-        const transitionMsg = `直连受限（${result.reason}），已自动切换至隔离认证窗口…`
-        input.onStatus?.(transitionMsg)
-        library.reportNotice(transitionMsg)
+        const landingUrl = result.landingUrl || targetUrl
+        const resolvedTitle = result.suggestedTitle || derivedTitle
 
-        const fetchRes = await window.paperflow.openWebFetchWindow({
-          url: result.landingUrl || targetUrl,
-          ...(result.suggestedTitle || input.title
-            ? { title: result.suggestedTitle || input.title }
-            : {}),
-          temporary,
-          ...(targetFolder ? { folderId: targetFolder } : {}),
-          ...(input.tags && input.tags.length > 0 ? { tags: input.tags } : {})
-        })
-
-        if (fetchRes.status === 'canceled') {
-          library.reportNotice('已关闭隔离认证窗口，本次未获取 PDF。')
-          return { ok: false, status: 'canceled', viaAuthWindow: true }
+        if (!temporary && pendingId) {
+          // 方案一：直接入库遇到 403/登录墙时不弹窗打断当前阅读，在左侧栏保留「待验证获取」条目
+          const queuedId = pendingId
+          setPendingWebImports(prev =>
+            prev.map(item =>
+              item.id === queuedId
+                ? {
+                    ...item,
+                    landingUrl,
+                    title: resolvedTitle,
+                    status: 'needs-auth',
+                    reason: result.reason
+                  }
+                : item
+            )
+          )
+          setLibraryNoticeAction({
+            label: '去验证',
+            onClick: () => {
+              void handleVerifyPendingImport(queuedId)
+            }
+          })
+          library.reportNotice(`遇登录墙或 403，已加入左侧「待验证获取」：${resolvedTitle}`)
+          return {
+            ok: true,
+            status: 'queued-auth',
+            viaAuthWindow: true,
+            pendingId: queuedId
+          }
         }
 
-        library.upsertDocumentRecord(fetchRes.document)
-        handleOpenDocument(fetchRes.document.id)
-        void library.refresh()
-        const label = fetchRes.document.displayTitle || fetchRes.document.originalFilename
-        library.reportNotice(
-          fetchRes.document.isTemporary
-            ? `已通过隔离认证窗口打开临时阅览：${label}`
-            : `已通过隔离认证窗口导入文献库：${label}`
-        )
+        // 临时阅览遇到 403/登录墙：直接在主窗口内嵌打开网页验证标签页（零独立系统弹窗）
+        const transitionMsg = `直连受限（${result.reason}），已在主窗口内嵌标签页打开验证…`
+        input.onStatus?.(transitionMsg)
+        const openedTab = await window.paperflow.openWebTab({
+          url: landingUrl,
+          title: resolvedTitle,
+          temporary: true,
+          ...(input.tags && input.tags.length > 0 ? { tags: input.tags } : {})
+        })
+        setWebTabs(prev => {
+          const exists = prev.some(tab => tab.id === openedTab.id)
+          return exists ? prev.map(tab => (tab.id === openedTab.id ? openedTab : tab)) : [...prev, openedTab]
+        })
+        setActiveWebTabId(openedTab.id)
+        setLibraryNoticeAction(null)
+        library.reportNotice('已在主窗口标签页打开内嵌验证，获取 PDF 后将自动切换为双栏阅读。')
         return {
           ok: true,
-          status: fetchRes.status,
-          document: fetchRes.document,
+          status: 'web-tab-opened',
           viaAuthWindow: true
         }
       } catch (err: unknown) {
         const message = err instanceof Error ? err.message : String(err)
         const cleaned = message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '').trim()
-        library.reportError(cleaned || '网页 PDF 加载失败，请检查链接。')
-        return { ok: false, status: 'error', error: cleaned || '网页 PDF 加载失败，请检查链接。' }
+        const finalError = cleaned || '网页 PDF 加载失败，请检查链接。'
+        if (pendingId) {
+          if (input.existingPendingId) {
+            setPendingWebImports(prev =>
+              prev.map(item =>
+                item.id === pendingId ? { ...item, status: 'error', reason: finalError } : item
+              )
+            )
+          } else {
+            setPendingWebImports(prev => prev.filter(item => item.id !== pendingId))
+          }
+        }
+        setLibraryNoticeAction(null)
+        library.reportError(finalError)
+        return { ok: false, status: 'error', error: finalError }
       }
     },
-    [handleOpenDocument, library, targetImportFolderId]
+    [handleOpenDocument, handleVerifyPendingImport, library, markRecentlyImported, targetImportFolderId]
   )
+
+  const handleRetryPendingImport = useCallback(
+    (pendingId: string): void => {
+      const target = pendingWebImportsRef.current.find(item => item.id === pendingId)
+      if (!target) return
+      void openWebPdfWithAutoFallback({
+        url: target.url,
+        title: target.title,
+        temporary: false,
+        folderId: target.folderId,
+        tags: target.tags,
+        meta: target.meta,
+        existingPendingId: target.id
+      })
+    },
+    [openWebPdfWithAutoFallback]
+  )
+
+  useEffect(() => {
+    return window.paperflow.onWebTabEvent(event => {
+      if (event.type === 'state') {
+        setWebTabs(prev => {
+          const exists = prev.some(tab => tab.id === event.tab.id)
+          return exists ? prev.map(tab => (tab.id === event.tab.id ? event.tab : tab)) : [...prev, event.tab]
+        })
+        return
+      }
+      if (event.type === 'captured') {
+        setWebTabs(prev => prev.filter(tab => tab.id !== event.tabId))
+        setActiveWebTabId(curr => (curr === event.tabId ? null : curr))
+        setPendingWebImports(prev =>
+          prev.filter(
+            item =>
+              item.id !== event.pendingItemId && item.webTabId !== event.tabId
+          )
+        )
+        library.upsertDocumentRecord(event.document)
+        void library.refresh()
+        const label = event.document.displayTitle || event.document.originalFilename
+        if (event.temporary) {
+          handleOpenDocument(event.document.id)
+          setLibraryNoticeAction(null)
+          library.reportNotice(`已通过内嵌网页打开临时阅览：${label}`)
+        } else {
+          markRecentlyImported(event.document.id)
+          const capturedId = event.document.id
+          setLibraryNoticeAction({
+            label: '打开',
+            onClick: () => handleOpenDocument(capturedId)
+          })
+          library.reportNotice(`已验证并直接入库到左侧文献库：${label}`)
+        }
+        return
+      }
+      if (event.type === 'closed') {
+        setWebTabs(prev => {
+          const next = prev.filter(tab => tab.id !== event.tabId)
+          setActiveWebTabId(curr => (curr === event.tabId ? (next[next.length - 1]?.id ?? null) : curr))
+          return next
+        })
+        if (event.reason !== 'captured') {
+          setPendingWebImports(prev =>
+            prev.map(item =>
+              item.webTabId === event.tabId
+                ? { ...item, status: 'needs-auth', webTabId: undefined }
+                : item
+            )
+          )
+        }
+      }
+    })
+  }, [handleOpenDocument, library, markRecentlyImported])
 
   const openWebPdfRef = useRef(openWebPdfWithAutoFallback)
   openWebPdfRef.current = openWebPdfWithAutoFallback
@@ -4116,6 +4574,43 @@ export default function App(): React.JSX.Element {
     [resolvedPanes, effectiveActivePaneId, mirrorState.currentPage]
   )
 
+  const handlePrepareRagIndex = useCallback(
+    async (scope: AiChatScope): Promise<void> => {
+      if (scope === 'free' || resolvedPanesRef.current.length === 0) return
+      const panes = resolvedPanesRef.current
+      const targets =
+        scope === 'all-open'
+          ? panes
+          : [panes.find(r => r.pane.id === effectiveActivePaneId) ?? panes[0]]
+      for (const item of targets) {
+        if (!item) continue
+        const handle = resolvePaneHandle(item.pane.id)
+        if (!handle) continue
+        await ragIndexerRef.current
+          .ensureDocumentIndexed(handle, { priorityPages: [handle.getPageNumber()] })
+          .catch(() => {})
+      }
+    },
+    [effectiveActivePaneId, resolvePaneHandle]
+  )
+
+  const handleJumpToCitation = useCallback(
+    (citation: AiMessageCitation, matchedQuoteText?: string): void => {
+      const panes = resolvedPanesRef.current
+      const matchingPane =
+        panes.find(r => r.pane.id === effectiveActivePaneId && r.document.id === citation.documentId) ??
+        panes.find(r => r.document.id === citation.documentId)
+      const targetPaneId = matchingPane?.pane.id ?? primaryPaneIdRef.current
+      const handle = resolvePaneHandle(targetPaneId)
+      if (!handle || handle.documentId !== citation.documentId) return
+      setActivePaneId(targetPaneId)
+      setPeekState(null)
+      setPeekPinned(false)
+      void handle.focusCitation(citation, matchedQuoteText)
+    },
+    [effectiveActivePaneId, resolvePaneHandle]
+  )
+
   const collectSkillContexts = useCallback(
     async (scope: AiChatScope, sampling?: SkillSamplingOptions): Promise<AiChatContextDocument[]> => {
       if (scope === 'free' || resolvedPanes.length === 0) return []
@@ -4230,10 +4725,56 @@ export default function App(): React.JSX.Element {
     }
   }, [])
 
+  const activeWebTab = useMemo(
+    () => (activeWebTabId ? webTabs.find(tab => tab.id === activeWebTabId) ?? null : null),
+    [activeWebTabId, webTabs]
+  )
+
+  useEffect(() => {
+    if (activeWebTab) {
+      if (aiChatOpen && aiChatDrawerExpanded && aiChatDockMode === 'floating') {
+        autoDockedForWebTabRef.current = true
+        setAiChatDockMode('dock-right')
+      }
+    } else {
+      void window.paperflow.setWebTabBounds({ tabId: null, visible: false }).catch(() => {})
+      if (autoDockedForWebTabRef.current) {
+        autoDockedForWebTabRef.current = false
+        if (aiChatDockMode === 'dock-right') {
+          setAiChatDockMode('floating')
+        }
+      }
+    }
+  }, [activeWebTab, aiChatOpen, aiChatDrawerExpanded, aiChatDockMode])
+
+  const isWebTabObstructed = Boolean(
+    settingsOpen ||
+      appSettingsSection !== null ||
+      webPdfModal.open ||
+      editingFolder !== null ||
+      citationOpen ||
+      onboardingOpen ||
+      themeMenuOpen ||
+      dropActive ||
+      aiDockMetrics.hasModalOverlay ||
+      (aiChatOpen && aiChatDrawerExpanded && aiChatDockMode === 'floating')
+  )
+
+  const webPaneInsetLeftPx =
+    aiDockMetrics.open && aiDockMetrics.drawerExpanded && aiDockMetrics.dockMode === 'dock-left'
+      ? aiDockMetrics.dockWidth
+      : 0
+  const webPaneInsetRightPx =
+    (aiDockMetrics.open && aiDockMetrics.drawerExpanded && aiDockMetrics.dockMode === 'dock-right'
+      ? aiDockMetrics.dockWidth
+      : 0) + (annotationsOpen && hasDocument ? 320 : 0)
+
   const workspaceClasses = ['workspace']
   if (dropActive) workspaceClasses.push('workspace--drop-active')
   if (libraryCollapsed) workspaceClasses.push('workspace--library-collapsed')
-  if (isCompareMode) {
+  if (activeWebTab) {
+    workspaceClasses.push('workspace--reading-single')
+  } else if (isCompareMode) {
     workspaceClasses.push('workspace--reading-compare')
   } else if (hasDocument) {
     workspaceClasses.push(
@@ -4243,11 +4784,13 @@ export default function App(): React.JSX.Element {
           ? 'workspace--reading-translation'
           : 'workspace--reading-single'
     )
+  } else {
+    workspaceClasses.push('workspace--reading-empty')
   }
 
   const workspaceStyle: CSSProperties = {
     '--library-col-width': libraryCollapsed ? '0px' : `${libraryWidthPx}px`,
-    ...(!isCompareMode && hasDocument && viewMode === 'dual' && dualSplitRatio !== null
+    ...(!activeWebTab && !isCompareMode && hasDocument && viewMode === 'dual' && dualSplitRatio !== null
       ? {
           '--dual-left-fr': `${dualSplitRatio}fr`,
           '--dual-right-fr': `${Number((1 - dualSplitRatio).toFixed(4))}fr`
@@ -4323,9 +4866,12 @@ export default function App(): React.JSX.Element {
         appSettingsOpen={appSettingsSection !== null}
         onOpenAppSettings={() => setAppSettingsSection('storage')}
       />
-      {openTabs.length > 0 || hasDocument ? (
+      {openTabs.length > 0 || webTabs.length > 0 || hasDocument ? (
         <WorkspaceTabsBar
           openTabs={openTabs}
+          webTabs={webTabs}
+          activeWebTabId={activeWebTab?.id ?? null}
+          activeDocument={activeDocument}
           resolvedPanes={resolvedPanes}
           translatingPagesByDocId={translatingPagesByDocId}
           hasSelectedDocument={Boolean(library.selected)}
@@ -4353,8 +4899,13 @@ export default function App(): React.JSX.Element {
           libraryCollapsed={libraryCollapsed}
           libraryImporting={library.importing}
           onOpenDocument={handleOpenDocument}
+          onSelectWebTab={tabId => setActiveWebTabId(tabId)}
+          onCloseWebTab={handleCloseWebTab}
           onOpenInSplit={handleOpenInSplit}
           onCloseTab={handleCloseTab}
+          onCloseAllTabs={handleCloseAllTabs}
+          onPromoteTemporaryDocument={docId => handlePromoteTemporaryDocument(docId, targetImportFolderId)}
+          onDiscardTemporaryDocument={handleDiscardTemporaryDocument}
           onToggleOutline={() => {
             if (viewMode === 'translation') setViewMode('dual')
             toolbarActionsRef.current?.toggleOutline()
@@ -4392,15 +4943,6 @@ export default function App(): React.JSX.Element {
           onToggleCompareMode={handleToggleCompareMode}
         />
       ) : null}
-      {activeDocument?.isTemporary ? (
-        <TemporaryDocumentBanner
-          document={activeDocument}
-          folders={library.folders}
-          defaultFolderId={targetImportFolderId}
-          onPromote={handlePromoteTemporaryDocument}
-          onDiscard={handleDiscardTemporaryDocument}
-        />
-      ) : null}
       <main
         ref={workspaceRef}
         className={workspaceClasses.join(' ')}
@@ -4413,6 +4955,9 @@ export default function App(): React.JSX.Element {
         <LibraryPanel
           documents={library.documents}
           temporaryDocuments={library.temporaryDocuments}
+          pendingWebImports={pendingWebImports}
+          recentlyImportedDocId={recentlyImportedDocId}
+          noticeAction={libraryNoticeAction}
           folders={library.folders}
           activeFolderId={activeFolderId}
           readerProgress={library.readerProgress}
@@ -4447,6 +4992,11 @@ export default function App(): React.JSX.Element {
           onClearTemporary={async () => {
             await handleClearTemporaryDocuments()
           }}
+          onVerifyPendingImport={pendingId => {
+            void handleVerifyPendingImport(pendingId)
+          }}
+          onRetryPendingImport={handleRetryPendingImport}
+          onRemovePendingImport={handleRemovePendingImport}
           onBatchMoveToFolder={handleBatchMoveToFolder}
           onBatchAddTag={handleBatchAddTag}
           onJumpToSearchHit={handleJumpToSearchHit}
@@ -4458,7 +5008,18 @@ export default function App(): React.JSX.Element {
               autoTranslateInFlightRef.current.clear()
               autoTranslateRequestedDocumentRef.current = null
               settingsFromUnconfiguredPromptRef.current = null
-              setUnconfiguredPrompt(null)
+              setOpenTabIds([])
+              setSplitPanes([])
+              setLastClosedDocumentId(null)
+              for (const tab of webTabsRef.current) {
+                void window.paperflow.closeWebTab(tab.id).catch(() => {})
+              }
+              setWebTabs([])
+              setActiveWebTabId(null)
+              setPendingWebImports([])
+              setRecentlyImportedDocId(null)
+              setLibraryNoticeAction(null)
+              resetOpenReaderOverlays()
               setDocViewModes({})
               try {
                 localStorage.removeItem(DOC_VIEW_MODES_STORAGE_KEY)
@@ -4476,7 +5037,10 @@ export default function App(): React.JSX.Element {
           exportIncludeNotes={exportIncludeNotes}
           onToggleExportIncludeNotes={setExportIncludeNotes}
           onDismissError={library.dismissErrors}
-          onDismissNotice={library.dismissNotice}
+          onDismissNotice={() => {
+            setLibraryNoticeAction(null)
+            library.dismissNotice()
+          }}
           onReportError={library.reportError}
         />
         {!libraryCollapsed ? (
@@ -4497,7 +5061,21 @@ export default function App(): React.JSX.Element {
             onDoubleClick={() => setLibraryWidthPx(DEFAULT_LIBRARY_WIDTH_PX)}
           />
         ) : null}
-        {isCompareMode && primaryPane ? (
+        {activeWebTab ? (
+          <EmbeddedWebPane
+            tab={activeWebTab}
+            obstructed={isWebTabObstructed}
+            insetLeftPx={webPaneInsetLeftPx}
+            insetRightPx={webPaneInsetRightPx}
+            onNavigate={action => {
+              void window.paperflow.navigateWebTab({ tabId: activeWebTab.id, action }).catch(() => {})
+            }}
+            onOpenExternal={url => {
+              void window.paperflow.openExternalUrl(url).catch(() => {})
+            }}
+            onClose={() => handleCloseWebTab(activeWebTab.id)}
+          />
+        ) : isCompareMode && primaryPane ? (
           <div className="split-panes-stage-wrap">
           {stageOverflow.left ? <div className="split-stage-fade split-stage-fade--left" aria-hidden="true" /> : null}
           {stageOverflow.right ? <div className="split-stage-fade split-stage-fade--right" aria-hidden="true" /> : null}
@@ -4738,7 +5316,9 @@ export default function App(): React.JSX.Element {
                     annotationsByPage={primaryAnnotationsByPage}
                     editingAnnotationId={editingAnnotation?.paneId === primaryPane.pane.id ? editingAnnotation.annotationId : null}
                     activeSentence={activeSourceSentence}
+                    hoveredSentence={hoveredSourceSentence}
                     onSourceSentenceInteract={handleLeftSourceInteract}
+                    onSourceSentenceHover={handleLeftSourceHover}
                     onAnnotationClick={ann => handlePaneAnnotationClick(primaryPane.pane.id, ann)}
                     onOutlineNavigate={handleOutlineNavigate}
                   />
@@ -4767,10 +5347,14 @@ export default function App(): React.JSX.Element {
                     onOpenSettings={() => setSettingsOpen(true)}
                     onDismissTranslationError={() => setTranslationError(null)}
                     scrollRef={setTranslationScrollEl}
-                    activePageNumber={activeLink?.pageNumber ?? null}
-                    activeSentenceIds={activeSentenceIds}
+                    activePageNumber={translationActivePageNumber}
+                    activeSentenceIds={translationActiveSentenceIds}
+                    hoveredPageNumber={hoveredLink?.pageNumber ?? null}
+                    hoveredSentenceIds={hoveredSentenceIds}
                     onSelectTargetSentences={handleRightSentenceSelect}
+                    onHoverTargetSentences={handleRightSentenceHover}
                     onZoomDelta={delta => toolbarActionsRef.current?.adjustScale(delta)}
+                    showHeaderSpacer={primaryPaneViewMode === 'dual'}
                     bottomPill={
                       primaryPaneViewMode === 'translation' ? renderPrimaryReaderToolbar() : undefined
                     }
@@ -4815,6 +5399,9 @@ export default function App(): React.JSX.Element {
                     void handleTranslationCompleted(docId, result)
                   }}
                   onTranslationError={(_docId, message) => handleTranslationErrorToast(message)}
+                  onAnalyzedPageLayout={(docId, pageNum, layout) => {
+                    ragIndexerRef.current.indexAnalyzedPage(docId, pageNum, layout)
+                  }}
                   toolbarActionsRef={getPaneToolbarRef(item.pane.id)}
                   extractPageTextRef={getPaneExtractTextRef(item.pane.id)}
                   onFocus={() => setActivePaneId(item.pane.id)}
@@ -4858,15 +5445,9 @@ export default function App(): React.JSX.Element {
               className="reader-panel reader-panel--primary"
               aria-label="PDF 阅读器"
               onMouseDown={() => setActivePaneId(primaryPaneId)}
-              onDragOver={event => {
-                if (library.selected) handlePaneDragOver(primaryPaneId, event)
-              }}
-              onDragLeave={event => {
-                if (library.selected) handlePaneDragLeave(primaryPaneId, event)
-              }}
-              onDrop={event => {
-                if (library.selected) handlePaneDrop(primaryPaneId, event)
-              }}
+              onDragOver={event => handlePaneDragOver(primaryPaneId, event)}
+              onDragLeave={event => handlePaneDragLeave(primaryPaneId, event)}
+              onDrop={event => handlePaneDrop(primaryPaneId, event)}
             >
               {library.selected ? (
                 <PdfViewer
@@ -4893,7 +5474,9 @@ export default function App(): React.JSX.Element {
                   annotationsByPage={primaryAnnotationsByPage}
                   editingAnnotationId={editingAnnotation?.paneId === primaryPaneId ? editingAnnotation.annotationId : null}
                   activeSentence={activeSourceSentence}
+                  hoveredSentence={hoveredSourceSentence}
                   onSourceSentenceInteract={handleLeftSourceInteract}
+                  onSourceSentenceHover={handleLeftSourceHover}
                   onAnnotationClick={ann => handlePaneAnnotationClick(primaryPaneId, ann)}
                   onOutlineNavigate={handleOutlineNavigate}
                 />
@@ -4905,25 +5488,34 @@ export default function App(): React.JSX.Element {
                   <button type="button" className="reader-placeholder__import" onClick={retryLibrary}>重新读取文献库</button>
                 </div>
               ) : (
-                <div className="reader-placeholder">
-                  <h1>打开一篇 PDF</h1>
-                  <p>在本地阅读、翻页和缩放。拖选原文后按 <kbd>Ctrl</kbd> + <kbd>C</kbd> 复制。</p>
-                  <button type="button" className="reader-placeholder__import" aria-label="选择 PDF 文件"
-                    disabled={library.importing} onClick={importPdf}>
-                    {library.importing ? '正在导入…' : '选择 PDF 文件'}
-                  </button>
-                  <p className="reader-placeholder__detail">支持拖拽 PDF 到此窗口；重新打开文献时会恢复上次的页码和缩放。</p>
-                </div>
+                <EmptyReaderStage
+                  libraryCount={library.allDocuments.length}
+                  importing={library.importing}
+                  libraryCollapsed={libraryCollapsed}
+                  resumeDocument={
+                    (lastClosedDocumentId ? docById.get(lastClosedDocumentId) : null) ??
+                    library.documents[0] ??
+                    library.allDocuments[0] ??
+                    null
+                  }
+                  initialQuoteIndex={emptyStageVisitSeq}
+                  onImportPdf={importPdf}
+                  onOpenWebPdf={() => setWebPdfModal({ open: true })}
+                  onResumeDocument={handleOpenDocument}
+                  onExpandLibrary={() => setLibraryCollapsed(false)}
+                />
               )}
               {dragHover?.targetPaneId === primaryPaneId ? (
                 <div className={`split-drop-overlay split-drop-overlay--${dragHover.zone}`} aria-hidden="true">
                   <div className="split-drop-overlay__badge">
-                    {describeDropAction(dragHover.zone, dragHover.sourceKind === 'pane')}
+                    {library.selected
+                      ? describeDropAction(dragHover.zone, dragHover.sourceKind === 'pane')
+                      : '释放以打开这篇文献'}
                   </div>
                 </div>
               ) : null}
             </section>
-            {!hasDocument || viewMode !== 'source' ? (
+            {hasDocument && viewMode !== 'source' ? (
               <TranslationPanel
                 hasDocument={hasDocument}
                 documentId={selectedDocumentId}
@@ -4943,9 +5535,12 @@ export default function App(): React.JSX.Element {
                 onOpenSettings={() => setSettingsOpen(true)}
                 onDismissTranslationError={() => setTranslationError(null)}
                 scrollRef={setTranslationScrollEl}
-                activePageNumber={activeLink?.pageNumber ?? null}
-                activeSentenceIds={activeSentenceIds}
+                activePageNumber={translationActivePageNumber}
+                activeSentenceIds={translationActiveSentenceIds}
+                hoveredPageNumber={hoveredLink?.pageNumber ?? null}
+                hoveredSentenceIds={hoveredSentenceIds}
                 onSelectTargetSentences={handleRightSentenceSelect}
+                onHoverTargetSentences={handleRightSentenceHover}
                 onChangeSplitRatio={viewMode === 'dual' ? setDualSplitRatio : undefined}
                 onZoomDelta={delta => toolbarActionsRef.current?.adjustScale(delta)}
                 getSplitDragContext={getSplitDragContext}
@@ -4953,6 +5548,7 @@ export default function App(): React.JSX.Element {
                 onDragOverSplitTarget={hasDocument ? handleTranslationDragOver : undefined}
                 onDragLeaveSplitTarget={hasDocument ? handleTranslationDragLeave : undefined}
                 onDropSplitTarget={hasDocument ? handleTranslationDrop : undefined}
+                showHeaderSpacer={viewMode === 'dual'}
                 bottomPill={
                   hasDocument && viewMode === 'translation' ? renderPrimaryReaderToolbar() : undefined
                 }
@@ -4960,7 +5556,7 @@ export default function App(): React.JSX.Element {
             ) : null}
           </>
         )}
-        {hasDocument && (
+        {!activeWebTab && hasDocument && (
           <SelectionCompanionBar
             selection={selectionCompanion}
             activeAnnotation={activeEditingAnnotation}
@@ -4995,6 +5591,7 @@ export default function App(): React.JSX.Element {
             }}
             onTogglePeekPin={() => setPeekPinned(p => !p)}
             onJumpToPage={handleJumpToPage}
+            onJumpToCitation={handleJumpToCitation}
             onReturnToPage={handleReturnToPage}
             glossaryScopeLabel={
               documentScope?.folderId
@@ -5013,7 +5610,7 @@ export default function App(): React.JSX.Element {
             }}
           />
         )}
-        {!isCompareMode && hasDocument && viewMode === 'dual' ? (
+        {!activeWebTab && !isCompareMode && hasDocument && viewMode === 'dual' ? (
           <div className="workspace-dual-pill-dock" data-testid="dual-centered-pill-dock">
             {renderPrimaryReaderToolbar()}
           </div>
@@ -5030,9 +5627,14 @@ export default function App(): React.JSX.Element {
           pendingQuote={aiChatPendingQuote}
           libraryDocuments={library.documents}
           temporaryDocuments={library.temporaryDocuments}
+          pendingWebImports={pendingWebImports}
           onClearPendingQuote={() => setAiChatPendingQuote(null)}
-          onChangeDockMode={setAiChatDockMode}
+          onChangeDockMode={mode => {
+            autoDockedForWebTabRef.current = false
+            setAiChatDockMode(mode)
+          }}
           onToggleDrawerExpanded={() => setAiChatDrawerExpanded(expanded => !expanded)}
+          onDockMetricsChange={setAiDockMetrics}
           onFocusPaneAtPoint={handleFocusPaneAtPoint}
           onSelectPaneId={setActivePaneId}
           onClose={() => setAiChatOpen(false)}
@@ -5043,12 +5645,18 @@ export default function App(): React.JSX.Element {
             openWebPdfWithAutoFallback({
               url: input.url,
               title: input.title,
-              temporary: input.temporary
+              temporary: input.temporary,
+              meta: input.meta
             })
           }
           onOpenLocalDocument={handleOpenDocument}
           onPromoteTemporaryDocument={docId => handlePromoteTemporaryDocument(docId, targetImportFolderId)}
+          onVerifyPendingImport={pendingId => {
+            void handleVerifyPendingImport(pendingId)
+          }}
           onJumpToPage={handleJumpToPage}
+          onJumpToCitation={handleJumpToCitation}
+          onPrepareRagIndex={handlePrepareRagIndex}
           onSaveReplyAsNote={handleSaveAiReplyAsNote}
           onUsageMutated={() => {
             void refreshUsageAndBalance({ refreshBalance: false })
@@ -5074,7 +5682,7 @@ export default function App(): React.JSX.Element {
               <strong>{dropKind === 'url' ? '释放以从网页临时阅览 PDF' : '释放以导入 PDF 文献'}</strong>
               <span>
                 {dropKind === 'url'
-                  ? '默认尝试开放获取直连；若遇 403 / 登录墙将自动切换隔离认证窗口'
+                  ? '优先尝试开放获取直连；遇 403 / 登录墙将在主窗口内嵌标签页完成验证'
                   : '仅在本地校验并存入您的文献库，不上传任何文件'}
               </span>
             </div>

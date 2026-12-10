@@ -34,6 +34,23 @@ export interface SelectionSentenceMatch {
   sentenceRects: PageRect[]
 }
 
+export interface TargetSentenceSelection {
+  pageNumber: number
+  sentenceIds: string[]
+  blockKeys: string[]
+  sourceRects: PageRect[]
+  selectedText?: string
+  toggleIfSame?: boolean
+  interaction?: 'click' | 'selection'
+  commit?: boolean
+}
+
+export interface TargetSentenceHover {
+  pageNumber: number
+  sentenceIds: string[]
+  sourceRects: PageRect[]
+}
+
 const PROTECTED_ABBR_RE =
   /(?:e\.g|i\.e|et\s+al|al|fig|figs|eq|eqs|sect|sec|secs|tab|tabs|ref|refs|dr|prof|mr|mrs|ms|vs|etc|approx|no|nos|vol|vols|pp|inc|ltd|corp|st)$/i
 

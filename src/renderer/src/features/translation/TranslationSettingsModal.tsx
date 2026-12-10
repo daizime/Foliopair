@@ -23,6 +23,8 @@ import {
   isLowBalance
 } from './usage-format'
 import { getCliPresetHints } from './cli-preset-hints'
+import { EngineCardPickerOverlay, EngineStackedDeck } from './EngineDeckPicker'
+import { applyEngineCardSelection, inferEngineCardId, type EngineCardId } from './engine-cards'
 
 function formatHostLabel(baseUrl: string): string {
   try {
@@ -77,6 +79,7 @@ export function TranslationSettingsModal({
   const [targetLanguage, setTargetLanguage] = useState('zh-CN')
   const [baseUrl, setBaseUrl] = useState('https://api.deepseek.com/v1')
   const [model, setModel] = useState('deepseek-chat')
+  const [embeddingModel, setEmbeddingModel] = useState('')
   const [apiKeyDraft, setApiKeyDraft] = useState('')
   const [hasStoredKey, setHasStoredKey] = useState(false)
   const [apiKeyPreview, setApiKeyPreview] = useState<string | null>(null)
@@ -104,6 +107,8 @@ export function TranslationSettingsModal({
   const [detectedClients, setDetectedClients] = useState<DetectedLocalAiClient[]>([])
   const [scanningClients, setScanningClients] = useState(false)
   const [scanError, setScanError] = useState<string | null>(null)
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const [explicitCardId, setExplicitCardId] = useState<EngineCardId | null>(null)
 
   const usageCardRef = useRef<HTMLDivElement | null>(null)
   const openSyncRef = useRef({
@@ -133,6 +138,7 @@ export function TranslationSettingsModal({
     setTargetLanguage(settings.targetLanguage)
     setBaseUrl(settings.openai.baseUrl)
     setModel(settings.openai.model)
+    setEmbeddingModel(settings.openai.embeddingModel ?? '')
     setHasStoredKey(settings.openai.hasApiKey)
     setApiKeyPreview(settings.openai.apiKeyPreview)
     setApiKeyDraft('')
@@ -143,6 +149,7 @@ export function TranslationSettingsModal({
     setCliExtraArgsText(settings.cli.extraArgs.join(' '))
     setCliTimeoutSec(settings.cli.timeoutSec)
     setGlossaryText(formatGlossaryLines(settings.glossary ?? []))
+    setExplicitCardId(null)
   }
 
   useEffect(() => {
@@ -152,6 +159,8 @@ export function TranslationSettingsModal({
     setError(null)
     setNotice(null)
     setTestResult(null)
+    setPickerOpen(false)
+    setExplicitCardId(null)
     const {
       initialBalance: initBal,
       initialUsageSummary: initUsage,
@@ -208,9 +217,9 @@ export function TranslationSettingsModal({
   }, [])
 
   useEffect(() => {
-    if (!open || provider !== 'cli') return
+    if (!open || (provider !== 'cli' && !pickerOpen)) return
     void runLocalClientScan()
-  }, [open, provider, runLocalClientScan])
+  }, [open, provider, pickerOpen, runLocalClientScan])
 
   useEffect(() => {
     if (!open || !testResult?.ok) return
@@ -246,12 +255,16 @@ export function TranslationSettingsModal({
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key === 'Escape') {
         event.preventDefault()
+        if (pickerOpen) {
+          setPickerOpen(false)
+          return
+        }
         onClose()
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [open, onClose])
+  }, [open, pickerOpen, onClose])
 
   if (!open) return null
 
@@ -273,6 +286,7 @@ export function TranslationSettingsModal({
       openai: {
         baseUrl: baseUrl.trim(),
         model: model.trim(),
+        embeddingModel: embeddingModel.trim(),
         ...(apiKeyField !== undefined ? { apiKey: apiKeyField } : {})
       },
       cli: {
@@ -424,6 +438,7 @@ export function TranslationSettingsModal({
         setCliPreset(targetPreset)
       }
       setCliCommand(picked.filePath)
+      setExplicitCardId(null)
       setTestResult(null)
       setNotice(`已选择${targetName ? ` ${targetName}` : ''}可执行文件，点击「测试连接」验证或「保存设置」生效。`)
     } catch (err: unknown) {
@@ -436,24 +451,83 @@ export function TranslationSettingsModal({
     setProvider('cli')
     setCliPreset(client.preset)
     setCliCommand(client.command)
+    setExplicitCardId(null)
     setTestResult(null)
     setError(null)
     const switchHint = savedSettings && savedSettings.provider !== 'cli' ? '保存并切换为本机 CLI' : '保存设置'
     setNotice(`已填入 ${client.name}（尚未切换生效），可先点下方测试验证，或点击「${switchHint}」正式启用。`)
   }
 
-  const handleSwitchProviderTab = (nextProvider: TranslationProviderType): void => {
-    setProvider(nextProvider)
+  const inferredCardId = inferEngineCardId({ provider, baseUrl, cliPreset })
+  const activeCardId: EngineCardId =
+    explicitCardId === 'api-custom' && provider === 'openai-compatible'
+      ? 'api-custom'
+      : inferredCardId
+
+  const handleSelectEngineCard = (cardId: EngineCardId): void => {
+    const patch = applyEngineCardSelection(
+      cardId,
+      { provider, baseUrl, model, cliPreset, cliCommand },
+      savedSettings,
+      detectedClients
+    )
+    setProvider(patch.provider)
+    if (patch.baseUrl !== undefined && patch.baseUrl !== baseUrl) {
+      setBaseUrl(patch.baseUrl)
+      setApiKeyDraft('')
+    }
+    if (patch.model !== undefined) {
+      setModel(patch.model)
+    }
+    if (patch.clearKeyRequested !== undefined) {
+      setClearKeyRequested(patch.clearKeyRequested)
+    }
+    if (patch.cliPreset !== undefined) {
+      setCliPreset(patch.cliPreset)
+    }
+    if (patch.cliCommand !== undefined) {
+      setCliCommand(patch.cliCommand)
+    }
+    setExplicitCardId(cardId === 'api-custom' ? 'api-custom' : null)
     setNotice(null)
     setTestResult(null)
     setError(null)
+    setPickerOpen(false)
   }
-
-  const findReadyCommand = (preset: Exclude<CliPreset, 'custom'>): string =>
-    detectedClients.find(item => item.preset === preset && item.status === 'ready' && item.command)?.command ?? preset
 
   const cliHints = getCliPresetHints(cliPreset)
   const isPreviewingOtherProvider = Boolean(savedSettings && provider !== savedSettings.provider)
+
+  const livePrefs = buildUsagePrefsPayload()
+  const draftHasApiKey = !clearKeyRequested && (apiKeyDraft.trim().length > 0 || hasKeyForDraft)
+  const activeBillingKind = inferBillingKindFromDraft({
+    provider,
+    baseUrl,
+    hasApiKey: draftHasApiKey
+  })
+  const effectiveBalance =
+    balanceSnapshot &&
+    balanceSnapshot.provider === provider &&
+    balanceSnapshot.billingKind === activeBillingKind
+      ? balanceSnapshot
+      : null
+  const lowWarn = isLowBalance(effectiveBalance, livePrefs)
+  const isCliTab = provider === 'cli'
+  const todayBucket = usageSummary?.today
+  const totalBucket = usageSummary?.total
+  const todayCostEst = estimateReferenceCost(
+    todayBucket
+      ? {
+          promptTokens: todayBucket.promptTokens,
+          completionTokens: todayBucket.completionTokens,
+          totalTokens: todayBucket.totalTokens
+        }
+      : undefined,
+    livePrefs
+  )
+  const showCostEst = !isCliTab ? todayCostEst : null
+  const cacheRate = detectCacheSavingsRate(totalBucket)
+
   const testButtonText = testing
     ? testingElapsedSec > 0
       ? `测试中 (${testingElapsedSec}s)…`
@@ -477,7 +551,7 @@ export function TranslationSettingsModal({
         if (event.target === event.currentTarget) onClose()
       }}
     >
-      <div className="translation-modal" role="dialog" aria-modal="true" aria-labelledby="translation-settings-title">
+      <div className="translation-modal translation-settings-modal" role="dialog" aria-modal="true" aria-labelledby="translation-settings-title">
         <div className="translation-modal__header">
           <div>
             <h3 id="translation-settings-title">翻译与 AI 引擎设置</h3>
@@ -493,6 +567,36 @@ export function TranslationSettingsModal({
             <p className="translation-modal__hint">正在加载配置…</p>
           ) : (
             <>
+              <EngineStackedDeck
+                activeCardId={activeCardId}
+                pickerOpen={pickerOpen}
+                loading={loading}
+                refreshing={refreshingBalance || scanningClients}
+                provider={provider}
+                baseUrl={baseUrl}
+                model={model}
+                hasKeyForDraft={hasKeyForDraft}
+                apiKeyDraft={apiKeyDraft}
+                clearKeyRequested={clearKeyRequested}
+                apiKeyPreview={apiKeyPreview}
+                cliPreset={cliPreset}
+                cliCommand={cliCommand}
+                cliModel={cliModel}
+                detectedClients={detectedClients}
+                effectiveBalance={effectiveBalance}
+                savedSettings={savedSettings}
+                formatHostLabel={formatHostLabel}
+                formatCommandLeaf={formatCommandLeaf}
+                onOpenPicker={() => setPickerOpen(true)}
+                onRefresh={() => {
+                  if (provider === 'cli') {
+                    void runLocalClientScan()
+                  } else {
+                    void handleRefreshBalance()
+                  }
+                }}
+              />
+
               {savedSettings ? (
                 <div className="translation-modal__active-banner" data-testid="active-engine-banner">
                   <div className="translation-modal__active-main">
@@ -515,418 +619,303 @@ export function TranslationSettingsModal({
                   </div>
                   {isPreviewingOtherProvider ? (
                     <span className="translation-modal__draft-badge" data-testid="engine-draft-preview-badge">
-                      正在预览未保存页签
+                      正在预览未保存草稿
                     </span>
                   ) : null}
                 </div>
               ) : null}
 
-              <div className="translation-modal__field">
-                <span className="translation-modal__label">选择引擎类型（仅保存选中的那一侧会生效，另一侧配置自动保留）</span>
-                <div className="translation-modal__segmented">
-                  <button
-                    type="button"
-                    className={provider === 'openai-compatible' ? 'is-active' : undefined}
-                    onClick={() => handleSwitchProviderTab('openai-compatible')}
-                  >
-                    <span className="translation-modal__tab-head">
-                      <span>OpenAI 兼容 API</span>
-                      {savedSettings?.provider === 'openai-compatible' ? (
-                        <span className="translation-modal__tab-active-pill" data-testid="engine-active-pill-openai">
-                          ● 生效中
-                        </span>
-                      ) : null}
-                    </span>
-                    <span className="translation-modal__tab-desc">DeepSeek / OpenAI / 本机 Ollama HTTP 接口</span>
-                  </button>
-                  <button
-                    type="button"
-                    className={provider === 'cli' ? 'is-active' : undefined}
-                    onClick={() => handleSwitchProviderTab('cli')}
-                  >
-                    <span className="translation-modal__tab-head">
-                      <span>本机 AI CLI / 客户端</span>
-                      {savedSettings?.provider === 'cli' ? (
-                        <span className="translation-modal__tab-active-pill" data-testid="engine-active-pill-cli">
-                          ● 生效中
-                        </span>
-                      ) : null}
-                    </span>
-                    <span className="translation-modal__tab-desc">Codex / Gemini CLI（本机客户端均由 CLI 驱动）</span>
-                  </button>
-                </div>
-              </div>
+              <div className="translation-modal__section">
+                {provider === 'openai-compatible' ? (
+                  <>
+                    <div className="translation-modal__row">
+                      <label className="translation-modal__field">
+                        <span className="translation-modal__label">模型名称</span>
+                        <input
+                          type="text"
+                          aria-label="API 模型名称"
+                          value={model}
+                          onChange={e => setModel(e.target.value)}
+                          placeholder="deepseek-chat"
+                        />
+                      </label>
 
-              <label className="translation-modal__field">
-                <span className="translation-modal__label">目标语言</span>
-                <select value={targetLanguage} onChange={e => setTargetLanguage(e.target.value)}>
-                  <option value="zh-CN">简体中文（zh-CN）</option>
-                  <option value="zh-TW">繁體中文（zh-TW）</option>
-                  <option value="en">English（en）</option>
-                  <option value="ja">日本語（ja）</option>
-                </select>
-              </label>
+                      <label className="translation-modal__field translation-modal__field--lang">
+                        <span className="translation-modal__label">目标语言</span>
+                        <select value={targetLanguage} onChange={e => setTargetLanguage(e.target.value)}>
+                          <option value="zh-CN">简体中文（zh-CN）</option>
+                          <option value="zh-TW">繁體中文（zh-TW）</option>
+                          <option value="en">English（en）</option>
+                          <option value="ja">日本語（ja）</option>
+                        </select>
+                      </label>
+                    </div>
 
-              {provider === 'openai-compatible' ? (
-                <>
-                  <div className="translation-modal__presets">
-                    <span>常用预设：</span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setBaseUrl('https://api.deepseek.com/v1')
-                        setModel('deepseek-chat')
-                        setTestResult(null)
-                        setNotice(null)
-                      }}
-                    >
-                      DeepSeek
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setBaseUrl('https://api.openai.com/v1')
-                        setModel('gpt-4o-mini')
-                        setTestResult(null)
-                        setNotice(null)
-                      }}
-                    >
-                      OpenAI
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setBaseUrl('http://127.0.0.1:11434/v1')
-                        setModel('qwen2.5:7b')
-                        setClearKeyRequested(true)
-                        setTestResult(null)
-                        setNotice(null)
-                      }}
-                    >
-                      Ollama（本机离线）
-                    </button>
-                  </div>
+                    <label className="translation-modal__field">
+                      <span className="translation-modal__label">API Base URL</span>
+                      <input
+                        type="url"
+                        aria-label="API Base URL"
+                        value={baseUrl}
+                        onChange={e => {
+                          setBaseUrl(e.target.value)
+                          setExplicitCardId(null)
+                          setApiKeyDraft('')
+                          setClearKeyRequested(false)
+                        }}
+                        placeholder="https://api.deepseek.com/v1"
+                      />
+                    </label>
 
-                  <label className="translation-modal__field">
-                    <span className="translation-modal__label">API Base URL</span>
-                    <input
-                      type="url"
-                      aria-label="API Base URL"
-                      value={baseUrl}
-                      onChange={e => {
-                        setBaseUrl(e.target.value)
-                        setApiKeyDraft('')
-                        setClearKeyRequested(false)
-                      }}
-                      placeholder="https://api.deepseek.com/v1"
-                    />
-                  </label>
+                    <div className="translation-modal__field">
+                      <div className="translation-modal__label-row">
+                        <span className="translation-modal__label">API Key（本地加密保存，可选）</span>
+                        {hasKeyForDraft && !clearKeyRequested ? (
+                          <button
+                            type="button"
+                            className="translation-modal__link"
+                            onClick={() => {
+                              setClearKeyRequested(true)
+                              setApiKeyDraft('')
+                            }}
+                          >
+                            清除已存密钥
+                          </button>
+                        ) : null}
+                      </div>
+                      <input
+                        type="password"
+                        aria-label="API Key"
+                        value={apiKeyDraft}
+                        onChange={e => {
+                          setApiKeyDraft(e.target.value)
+                          if (e.target.value.length > 0) setClearKeyRequested(false)
+                        }}
+                        placeholder={
+                          clearKeyRequested
+                            ? '保存时将清空密钥（本机 Ollama 可留空）'
+                            : hasKeyForDraft
+                              ? `已安全保存 (${apiKeyPreview ?? '***'})，留空可继续使用`
+                              : '填写密钥；连接本机 Ollama 可留空'
+                        }
+                      />
+                    </div>
 
-                  <label className="translation-modal__field">
-                    <span className="translation-modal__label">模型名称</span>
-                    <input
-                      type="text"
-                      aria-label="API 模型名称"
-                      value={model}
-                      onChange={e => setModel(e.target.value)}
-                      placeholder="deepseek-chat"
-                    />
-                  </label>
+                    <label className="translation-modal__field">
+                      <span className="translation-modal__label">RAG 语义向量模型（可选，留空仅用本地 SQLite BM25）</span>
+                      <input
+                        type="text"
+                        aria-label="Embedding 模型（可选）"
+                        value={embeddingModel}
+                        onChange={e => setEmbeddingModel(e.target.value)}
+                        placeholder="留空仅用本地 SQLite BM25，如 text-embedding-3-small / nomic-embed-text"
+                      />
+                    </label>
+                  </>
+                ) : (
+                  <>
+                    <div className="translation-modal__row">
+                      <label className="translation-modal__field">
+                        <span className="translation-modal__label">目标语言</span>
+                        <select value={targetLanguage} onChange={e => setTargetLanguage(e.target.value)}>
+                          <option value="zh-CN">简体中文（zh-CN）</option>
+                          <option value="zh-TW">繁體中文（zh-TW）</option>
+                          <option value="en">English（en）</option>
+                          <option value="ja">日本語（ja）</option>
+                        </select>
+                      </label>
+                      <label className="translation-modal__field translation-modal__field--small">
+                        <span className="translation-modal__label">超时（秒）</span>
+                        <input
+                          type="number"
+                          min={10}
+                          max={300}
+                          aria-label="CLI 超时时间"
+                          value={cliTimeoutSec}
+                          onChange={e => setCliTimeoutSec(Number(e.target.value))}
+                        />
+                      </label>
+                    </div>
 
-                  <div className="translation-modal__field">
-                    <div className="translation-modal__label-row">
-                      <span className="translation-modal__label">API Key（本地加密保存，可选）</span>
-                      {hasKeyForDraft && !clearKeyRequested ? (
+                    <div className="translation-modal__clients" data-testid="local-ai-clients-panel">
+                      <div className="translation-modal__clients-head">
+                        <div>
+                          <span className="translation-modal__label">本机 AI 客户端自动发现（均由 CLI 引擎驱动）</span>
+                          <p className="translation-modal__hint">
+                            点击「选中填入」仅将对应客户端路径填入下方命令行；点击底部保存后才正式切换生效，原有 API 密钥会保留。
+                          </p>
+                        </div>
                         <button
                           type="button"
-                          className="translation-modal__link"
-                          onClick={() => {
-                            setClearKeyRequested(true)
-                            setApiKeyDraft('')
-                          }}
+                          disabled={scanningClients}
+                          onClick={() => void runLocalClientScan()}
                         >
-                          清除已存密钥
+                          {scanningClients ? '扫描中…' : '重新扫描'}
                         </button>
+                      </div>
+
+                      {scanError ? (
+                        <div role="alert" className="error-banner">
+                          {scanError}
+                        </div>
                       ) : null}
-                    </div>
-                    <input
-                      type="password"
-                      aria-label="API Key"
-                      value={apiKeyDraft}
-                      onChange={e => {
-                        setApiKeyDraft(e.target.value)
-                        if (e.target.value.length > 0) setClearKeyRequested(false)
-                      }}
-                      placeholder={
-                        clearKeyRequested
-                          ? '保存时将清空密钥（本机 Ollama 可留空）'
-                          : hasKeyForDraft
-                            ? `已安全保存 (${apiKeyPreview ?? '***'})，留空可继续使用`
-                            : '填写密钥；连接本机 Ollama 可留空'
-                      }
-                    />
-                  </div>
-                </>
-              ) : (
-                <>
-                  <div className="translation-modal__clients" data-testid="local-ai-clients-panel">
-                    <div className="translation-modal__clients-head">
-                      <div>
-                        <span className="translation-modal__label">本机 AI 客户端自动发现（均由 CLI 引擎驱动）</span>
-                        <p className="translation-modal__hint">
-                          点击「选中填入」仅将对应客户端路径填入下方命令行；点击底部保存后才正式切换生效，原有 API 密钥会保留。
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        disabled={scanningClients}
-                        onClick={() => void runLocalClientScan()}
-                      >
-                        {scanningClients ? '扫描中…' : '重新扫描'}
-                      </button>
-                    </div>
 
-                    {scanError ? (
-                      <div role="alert" className="error-banner">
-                        {scanError}
-                      </div>
-                    ) : null}
-
-                    <div className="translation-client-list">
-                      {detectedClients.map(client => {
-                        const isSelected =
-                          cliPreset === client.preset &&
-                          Boolean(client.command && cliCommand.trim() === client.command)
-                        const isActiveOnDisk =
-                          savedSettings?.provider === 'cli' &&
-                          savedSettings.cli.preset === client.preset &&
-                          Boolean(client.command && savedSettings.cli.command.trim() === client.command)
-                        const badgeClass =
-                          client.status === 'ready'
-                            ? 'translation-client-card__badge--ready'
-                            : client.status === 'gui-only'
-                              ? 'translation-client-card__badge--gui'
-                              : 'translation-client-card__badge--missing'
-                        const badgeLabel =
-                          client.status === 'ready'
-                            ? '已就绪'
-                            : client.status === 'gui-only'
-                              ? '仅桌面端'
-                              : '未检测到'
-                        return (
-                          <div
-                            key={client.preset}
-                            data-testid={`local-ai-client-${client.preset}`}
-                            className={`translation-client-card${isSelected ? ' is-selected' : ''}`}
-                          >
-                            <div className="translation-client-card__main">
-                              <div className="translation-client-card__title-row">
-                                <strong>{client.name}</strong>
-                                <span className={`translation-client-card__badge ${badgeClass}`}>
-                                  {badgeLabel}
-                                </span>
-                                {client.version ? (
-                                  <span className="translation-client-card__version">{client.version}</span>
-                                ) : null}
-                                {isActiveOnDisk ? (
-                                  <span className="translation-client-card__active-tag">● 已生效</span>
-                                ) : isSelected ? (
-                                  <span className="translation-client-card__selected-tag">已填入（待保存）</span>
-                                ) : null}
-                              </div>
-                              {client.command ? (
-                                <div className="translation-client-card__path" title={client.command}>
-                                  {client.source ? `${client.source} · ` : ''}
-                                  {client.command}
+                      <div className="translation-client-list">
+                        {detectedClients.map(client => {
+                          const isSelected =
+                            cliPreset === client.preset &&
+                            Boolean(client.command && cliCommand.trim() === client.command)
+                          const isActiveOnDisk =
+                            savedSettings?.provider === 'cli' &&
+                            savedSettings.cli.preset === client.preset &&
+                            Boolean(client.command && savedSettings.cli.command.trim() === client.command)
+                          const badgeClass =
+                            client.status === 'ready'
+                              ? 'translation-client-card__badge--ready'
+                              : client.status === 'gui-only'
+                                ? 'translation-client-card__badge--gui'
+                                : 'translation-client-card__badge--missing'
+                          const badgeLabel =
+                            client.status === 'ready'
+                              ? '已就绪'
+                              : client.status === 'gui-only'
+                                ? '仅桌面端'
+                                : '未检测到'
+                          return (
+                            <div
+                              key={client.preset}
+                              data-testid={`local-ai-client-${client.preset}`}
+                              className={`translation-client-card${isSelected ? ' is-selected' : ''}`}
+                            >
+                              <div className="translation-client-card__main">
+                                <div className="translation-client-card__title-row">
+                                  <strong>{client.name}</strong>
+                                  <span className={`translation-client-card__badge ${badgeClass}`}>
+                                    {badgeLabel}
+                                  </span>
+                                  {client.version ? (
+                                    <span className="translation-client-card__version">{client.version}</span>
+                                  ) : null}
+                                  {isActiveOnDisk ? (
+                                    <span className="translation-client-card__active-tag">● 已生效</span>
+                                  ) : isSelected ? (
+                                    <span className="translation-client-card__selected-tag">已填入（待保存）</span>
+                                  ) : null}
                                 </div>
-                              ) : (
-                                <div className="translation-client-card__hint">{client.hint}</div>
-                              )}
+                                {client.command ? (
+                                  <div className="translation-client-card__path" title={client.command}>
+                                    {client.source ? `${client.source} · ` : ''}
+                                    {client.command}
+                                  </div>
+                                ) : (
+                                  <div className="translation-client-card__hint">{client.hint}</div>
+                                )}
+                              </div>
+                              <div className="translation-client-card__actions">
+                                {client.status === 'ready' && client.command ? (
+                                  <button
+                                    type="button"
+                                    className={isSelected ? 'is-selected' : undefined}
+                                    onClick={() => handleApplyDetectedClient(client)}
+                                  >
+                                    {isSelected ? '已填入' : '选中填入'}
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleBrowseExecutable(client.preset, client.name)}
+                                  >
+                                    手动指定…
+                                  </button>
+                                )}
+                              </div>
                             </div>
-                            <div className="translation-client-card__actions">
-                              {client.status === 'ready' && client.command ? (
-                                <button
-                                  type="button"
-                                  className={isSelected ? 'is-selected' : undefined}
-                                  onClick={() => handleApplyDetectedClient(client)}
-                                >
-                                  {isSelected ? '已填入' : '选中填入'}
-                                </button>
-                              ) : (
-                                <button
-                                  type="button"
-                                  onClick={() => void handleBrowseExecutable(client.preset, client.name)}
-                                >
-                                  手动指定…
-                                </button>
-                              )}
-                            </div>
-                          </div>
-                        )
-                      })}
+                          )
+                        })}
+                      </div>
                     </div>
-                  </div>
 
-                  <div className="translation-modal__presets">
-                    <span>CLI 预设：</span>
-                    <button
-                      type="button"
-                      className={cliPreset === 'codex' ? 'is-active' : undefined}
-                      aria-pressed={cliPreset === 'codex'}
-                      onClick={() => {
-                        setCliPreset('codex')
-                        setCliCommand(findReadyCommand('codex'))
-                        setTestResult(null)
-                      }}
-                    >
-                      Codex CLI
-                    </button>
-                    <button
-                      type="button"
-                      className={cliPreset === 'gemini' ? 'is-active' : undefined}
-                      aria-pressed={cliPreset === 'gemini'}
-                      onClick={() => {
-                        setCliPreset('gemini')
-                        setCliCommand(findReadyCommand('gemini'))
-                        setTestResult(null)
-                      }}
-                    >
-                      Gemini CLI
-                    </button>
-                    <button
-                      type="button"
-                      className={cliPreset === 'custom' ? 'is-active' : undefined}
-                      aria-pressed={cliPreset === 'custom'}
-                      onClick={() => {
-                        setCliPreset('custom')
-                        setTestResult(null)
-                      }}
-                    >
-                      自定义 CLI
-                    </button>
-                  </div>
-
-                  <label className="translation-modal__field">
-                    <span className="translation-modal__label">命令名称或绝对路径</span>
-                    <div className="translation-modal__input-row">
-                      <input
-                        type="text"
-                        aria-label="CLI 命令"
-                        value={cliCommand}
-                        onChange={e => setCliCommand(e.target.value)}
-                        placeholder={cliHints.commandPlaceholder}
-                      />
-                      <button type="button" onClick={() => void handleBrowseExecutable()}>
-                        浏览程序…
-                      </button>
-                    </div>
-                  </label>
-
-                  <div className="translation-modal__row">
                     <label className="translation-modal__field">
-                      <span className="translation-modal__label">模型名称（可选）</span>
-                      <input
-                        type="text"
-                        aria-label="CLI 模型参数"
-                        value={cliModel}
-                        onChange={e => setCliModel(e.target.value)}
-                        placeholder={cliHints.modelPlaceholder}
-                      />
+                      <span className="translation-modal__label">命令名称或绝对路径</span>
+                      <div className="translation-modal__input-row">
+                        <input
+                          type="text"
+                          aria-label="CLI 命令"
+                          value={cliCommand}
+                          onChange={e => setCliCommand(e.target.value)}
+                          placeholder={cliHints.commandPlaceholder}
+                        />
+                        <button type="button" onClick={() => void handleBrowseExecutable()}>
+                          浏览程序…
+                        </button>
+                      </div>
                     </label>
-                    <label className="translation-modal__field translation-modal__field--small">
-                      <span className="translation-modal__label">超时（秒）</span>
-                      <input
-                        type="number"
-                        min={10}
-                        max={300}
-                        aria-label="CLI 超时时间"
-                        value={cliTimeoutSec}
-                        onChange={e => setCliTimeoutSec(Number(e.target.value))}
-                      />
-                    </label>
-                  </div>
 
-                  <label className="translation-modal__field">
-                    <span className="translation-modal__label">附加参数（空格分隔，可选）</span>
-                    <input
-                      type="text"
-                      aria-label="CLI 附加参数"
-                      value={cliExtraArgsText}
-                      onChange={e => setCliExtraArgsText(e.target.value)}
-                      placeholder={cliHints.extraArgsPlaceholder}
-                    />
-                  </label>
-                </>
-              )}
-
-              <label className="translation-modal__field">
-                <div className="translation-modal__label-row">
-                  <span className="translation-modal__label">自定义术语表（每行一条：原文 =&gt; 译文）</span>
-                  <span className="translation-modal__hint">
-                    已识别 {parseGlossaryLines(glossaryText).length} 条
-                  </span>
-                </div>
-                <span className="translation-modal__hint">
-                  此为全局默认术语表；若文献已归入左侧分类文件夹，翻译时将优先按该分类的专属术语表独立生效。
-                </span>
-                <textarea
-                  rows={3}
-                  aria-label="自定义术语表"
-                  value={glossaryText}
-                  onChange={e => setGlossaryText(e.target.value)}
-                  placeholder={'F-IVM => F-IVM\nview tree => 视图树\nmarginalization => 边缘化'}
-                />
-              </label>
-
-              {onPrefetchNextPageChange ? (
-                <label className="translation-prefetch-row">
-                  <input
-                    type="checkbox"
-                    data-testid="prefetch-next-page-toggle"
-                    checked={prefetchNextPage}
-                    onChange={e => onPrefetchNextPageChange(e.target.checked)}
-                  />
-                  <div>
-                    <strong>翻页自动静默预译下一页（默认关闭）</strong>
-                    <div className="translation-modal__hint">
-                      开启后，当你在双栏或译文视图读完已译的当前页时，后台静默预译下一页，减少翻页等待（会消耗对应 API 额度）。
+                    <div className="translation-modal__row">
+                      <label className="translation-modal__field">
+                        <span className="translation-modal__label">模型名称（可选）</span>
+                        <input
+                          type="text"
+                          aria-label="CLI 模型参数"
+                          value={cliModel}
+                          onChange={e => setCliModel(e.target.value)}
+                          placeholder={cliHints.modelPlaceholder}
+                        />
+                      </label>
+                      <label className="translation-modal__field">
+                        <span className="translation-modal__label">附加参数（空格分隔，可选）</span>
+                        <input
+                          type="text"
+                          aria-label="CLI 附加参数"
+                          value={cliExtraArgsText}
+                          onChange={e => setCliExtraArgsText(e.target.value)}
+                          placeholder={cliHints.extraArgsPlaceholder}
+                        />
+                      </label>
                     </div>
-                  </div>
-                </label>
-              ) : null}
+                  </>
+                )}
+              </div>
 
-              {(() => {
-                const livePrefs = buildUsagePrefsPayload()
-                const draftHasApiKey = !clearKeyRequested && (apiKeyDraft.trim().length > 0 || hasKeyForDraft)
-                const activeBillingKind = inferBillingKindFromDraft({
-                  provider,
-                  baseUrl,
-                  hasApiKey: draftHasApiKey
-                })
-                const effectiveBalance =
-                  balanceSnapshot &&
-                  balanceSnapshot.provider === provider &&
-                  balanceSnapshot.billingKind === activeBillingKind
-                    ? balanceSnapshot
-                    : null
-                const lowWarn = isLowBalance(effectiveBalance, livePrefs)
-                const isCliTab = provider === 'cli'
-                const todayBucket = usageSummary?.today
-                const totalBucket = usageSummary?.total
-                const todayCostEst = estimateReferenceCost(
-                  todayBucket
-                    ? {
-                        promptTokens: todayBucket.promptTokens,
-                        completionTokens: todayBucket.completionTokens,
-                        totalTokens: todayBucket.totalTokens
-                      }
-                    : undefined,
-                  livePrefs
-                )
-                const showCostEst = !isCliTab ? todayCostEst : null
-                const cacheRate = detectCacheSavingsRate(totalBucket)
-                return (
-                  <div ref={usageCardRef} className="translation-usage-card" data-testid="usage-balance-card">
+              <div className="translation-modal__section">
+                <label className="translation-modal__field">
+                  <div className="translation-modal__label-row">
+                    <span className="translation-modal__label">自定义术语表（每行一条：原文 =&gt; 译文）</span>
+                    <span className="translation-modal__hint">
+                      已识别 {parseGlossaryLines(glossaryText).length} 条
+                    </span>
+                  </div>
+                  <span className="translation-modal__hint">
+                    此为全局默认术语表；若文献已归入左侧分类文件夹，翻译时将优先按该分类的专属术语表独立生效。
+                  </span>
+                  <textarea
+                    rows={3}
+                    aria-label="自定义术语表"
+                    value={glossaryText}
+                    onChange={e => setGlossaryText(e.target.value)}
+                    placeholder={'F-IVM => F-IVM\nview tree => 视图树\nmarginalization => 边缘化'}
+                  />
+                </label>
+
+                {onPrefetchNextPageChange ? (
+                  <label className="translation-prefetch-row">
+                    <input
+                      type="checkbox"
+                      data-testid="prefetch-next-page-toggle"
+                      checked={prefetchNextPage}
+                      onChange={e => onPrefetchNextPageChange(e.target.checked)}
+                    />
+                    <div>
+                      <strong>翻页自动静默预译下一页（默认关闭）</strong>
+                      <div className="translation-modal__hint">
+                        开启后，当你在双栏或译文视图读完已译的当前页时，后台静默预译下一页，减少翻页等待（会消耗对应 API 额度）。
+                      </div>
+                    </div>
+                  </label>
+                ) : null}
+              </div>
+
+              <div ref={usageCardRef} className="translation-usage-card" data-testid="usage-balance-card">
                     <div className="translation-usage-card__head">
                       <div>
                         <span className="translation-modal__label">账户余额与本地用量统计</span>
@@ -1079,12 +1068,10 @@ export function TranslationSettingsModal({
                       </div>
                     ) : null}
 
-                    <div className="translation-usage-card__note">
-                      {effectiveBalance?.note ?? defaultBillingNote(activeBillingKind, isPreviewingOtherProvider)}
-                    </div>
-                  </div>
-                )
-              })()}
+                <div className="translation-usage-card__note">
+                  {effectiveBalance?.note ?? defaultBillingNote(activeBillingKind, isPreviewingOtherProvider)}
+                </div>
+              </div>
 
               {error ? (
                 <div role="alert" className="error-banner">
@@ -1211,6 +1198,28 @@ export function TranslationSettingsModal({
             </button>
           </div>
         </div>
+
+        <EngineCardPickerOverlay
+          open={pickerOpen}
+          activeCardId={activeCardId}
+          provider={provider}
+          baseUrl={baseUrl}
+          model={model}
+          hasKeyForDraft={hasKeyForDraft}
+          apiKeyDraft={apiKeyDraft}
+          clearKeyRequested={clearKeyRequested}
+          apiKeyPreview={apiKeyPreview}
+          cliPreset={cliPreset}
+          cliCommand={cliCommand}
+          cliModel={cliModel}
+          detectedClients={detectedClients}
+          effectiveBalance={effectiveBalance}
+          savedSettings={savedSettings}
+          formatHostLabel={formatHostLabel}
+          formatCommandLeaf={formatCommandLeaf}
+          onSelect={handleSelectEngineCard}
+          onClose={() => setPickerOpen(false)}
+        />
       </div>
     </div>
   )

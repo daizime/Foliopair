@@ -89,7 +89,30 @@ describe('本机 CLI 主进程授权（只读取合成文件，绝不执行程�
     const config = configuration()
     const codexConfig = { ...config, preset: 'codex' as const, model: 'synthetic-model', extraArgs: ['--color', 'never'] }
     expect(cliArgumentTemplate(codexConfig))
-      .toEqual(['exec', '--skip-git-repo-check', '--sandbox', 'read-only', '--ephemeral', '-o', '<Foliopair 临时输出文件>', '-m', 'synthetic-model', '--color', 'never', '-'])
+      .toEqual([
+        'exec',
+        '--skip-git-repo-check',
+        '--sandbox',
+        'read-only',
+        '--ephemeral',
+        '-c',
+        'approval_policy=never',
+        '-c',
+        'model_reasoning_effort=low',
+        '-c',
+        'notify=[]',
+        '-c',
+        'mcp_servers={}',
+        '-c',
+        'features.plugins=false',
+        '-o',
+        '<Foliopair 临时输出文件>',
+        '-m',
+        'synthetic-model',
+        '--color',
+        'never',
+        '-'
+      ])
     expect(cliArgumentTemplate({ ...config, preset: 'gemini', model: 'synthetic-model' })).toEqual(['-m', 'synthetic-model', '--synthetic'])
     const store = memoryStore()
     const confirm = vi.fn(async () => true)

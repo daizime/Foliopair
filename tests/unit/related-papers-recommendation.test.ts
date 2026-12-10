@@ -366,4 +366,116 @@ describe('AI related-papers recommendation, verification & URL helpers (合成�
     expect(extractAcademicUrlFromText('line1\nline2')).toBeNull()
     expect(extractAcademicUrlFromText('ordinary copied sentence from paper')).toBeNull()
   })
+
+  it('verifyRecommendedPapers prefers open repository PDF in OpenAlex locations[] over 403 publisher host (合成素材)', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'paperflow-rec-mirrors-'))
+    const db = new LibraryDatabase(join(dir, 'library.sqlite'))
+    const documents = new DocumentService(db, join(dir, 'lib'), async () => 1)
+
+    const server = createServer((req, res) => {
+      const reqUrl = new URL(req.url || '/', 'http://127.0.0.1')
+      if (reqUrl.pathname.startsWith('/openalex/works/https://doi.org/10.1145/')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(
+          JSON.stringify({
+            id: 'https://openalex.org/W_MULTI_LOC',
+            doi: 'https://doi.org/10.1145/3342195.9999999',
+            title: 'Synthetic Far Memory Multi-Location Paper',
+            publication_year: 2020,
+            cited_by_count: 50,
+            open_access: { is_oa: true },
+            best_oa_location: {
+              pdf_url: 'https://dl.acm.org/doi/pdf/10.1145/3342195.9999999',
+              landing_page_url: 'https://doi.org/10.1145/3342195.9999999',
+              source: { display_name: 'EuroSys', type: 'conference' }
+            },
+            locations: [
+              {
+                pdf_url: 'https://dl.acm.org/doi/pdf/10.1145/3342195.9999999',
+                landing_page_url: 'https://doi.org/10.1145/3342195.9999999',
+                source: { display_name: 'EuroSys', type: 'conference' }
+              },
+              {
+                pdf_url: 'https://arxiv.org/pdf/2003.00001.pdf',
+                landing_page_url: 'https://arxiv.org/abs/2003.00001',
+                source: { display_name: 'arXiv (Cornell University)', type: 'repository' }
+              }
+            ],
+            authorships: [{ author: { display_name: 'Mirror Author' } }]
+          })
+        )
+        return
+      }
+      if (reqUrl.pathname.startsWith('/openalex/works/https://doi.org/10.1109/')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(
+          JSON.stringify({
+            id: 'https://openalex.org/W_ACM_ONLY',
+            doi: 'https://doi.org/10.1109/9999999',
+            title: 'Synthetic Publisher-Only Paper',
+            publication_year: 2022,
+            cited_by_count: 12,
+            open_access: { is_oa: true },
+            best_oa_location: {
+              pdf_url: 'https://dl.acm.org/doi/pdf/10.1109/9999999',
+              landing_page_url: 'https://doi.org/10.1109/9999999',
+              source: { display_name: 'IEEE', type: 'journal' }
+            },
+            authorships: [{ author: { display_name: 'Publisher Author' } }]
+          })
+        )
+        return
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ results: [] }))
+    })
+
+    await new Promise<void>(resolveListen => server.listen(0, '127.0.0.1', () => resolveListen()))
+    const serverOrigin = `http://127.0.0.1:${(server.address() as { port: number }).port}`
+
+    try {
+      const litService = new LiteratureSearchService({
+        database: db,
+        documents,
+        openAlexBaseUrl: `${serverOrigin}/openalex`,
+        arxivBaseUrl: `${serverOrigin}/arxiv`,
+        allowInsecureTestBase: serverOrigin
+      })
+      const res = await litService.verifyRecommendedPapers([
+        {
+          title: 'Synthetic Far Memory Multi-Location Paper',
+          authors: [],
+          year: 2020,
+          venue: 'EuroSys',
+          doi: '10.1145/3342195.9999999',
+          arxivId: null,
+          url: null,
+          reason: '优先选择开放仓储镜像。'
+        },
+        {
+          title: 'Synthetic Publisher-Only Paper',
+          authors: [],
+          year: 2022,
+          venue: 'IEEE',
+          doi: '10.1109/9999999',
+          arxivId: null,
+          url: null,
+          reason: '无其他镜像时保留原开放链接。'
+        }
+      ])
+
+      expect(res[0]).toMatchObject({
+        verificationStatus: 'verified-oa',
+        pdfUrl: 'https://arxiv.org/pdf/2003.00001.pdf'
+      })
+      expect(res[1]).toMatchObject({
+        verificationStatus: 'verified-oa',
+        pdfUrl: 'https://dl.acm.org/doi/pdf/10.1109/9999999'
+      })
+    } finally {
+      db.close()
+      await new Promise<void>(resolveClose => server.close(() => resolveClose()))
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
 })

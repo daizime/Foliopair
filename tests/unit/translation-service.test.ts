@@ -10,7 +10,9 @@ import {
   buildAcademicPrompt,
   buildExplainPrompt,
   detectLocalAiClients,
+  extractCliErrorDetail,
   hasAllExpectedFormulaPlaceholders,
+  isStaleWindowsAppxCodexPath,
   normalizeTranslatedBlockText,
   parseBatchTranslationOutput,
   resolveCliExecutable,
@@ -111,7 +113,7 @@ describe('SQLite v1 -> v2 无损迁移与缓存级联', () => {
       db.deleteDocument(docId)
       const inspect = new Database(dbPath, { readonly: true })
       try {
-        expect(inspect.pragma('user_version', { simple: true })).toBe(8)
+        expect(inspect.pragma('user_version', { simple: true })).toBe(9)
         expect(inspect.prepare('SELECT COUNT(*) AS cnt FROM translation_cache').get()).toEqual({ cnt: 0 })
         expect(inspect.prepare('SELECT COUNT(*) AS cnt FROM annotations').get()).toEqual({ cnt: 0 })
       } finally {
@@ -855,6 +857,66 @@ describe('TranslationService 双引擎翻译与密钥保护', () => {
       service.cancelAll()
       db.close()
       await new Promise<void>(resolve => server.close(() => resolve()))
+    }
+  })
+
+  test('extractCliErrorDetail 跳过 Codex 横幅保留真实错误尾部，且过期 WindowsApps Codex 路径可自动重解析 (合成素材)', async () => {
+    const codexBannerWithErr = [
+      'OpenAI Codex v0.174.0-alpha.17',
+      '--------',
+      'workdir: C:\\Users\\synthetic\\AppData\\Local\\Temp\\foliopair-cli-abc',
+      'model: gpt-6.2-sol',
+      'provider: openai',
+      'approval: never',
+      'sandbox: read-only',
+      'reasoning effort: low',
+      'reasoning summaries: none',
+      'session id: 01a259bb-0000-0000-0000-000000000000',
+      '--------',
+      'user',
+      'Translate input...',
+      'ERROR: model gpt-6.2-sol is unavailable or authentication expired.'
+    ].join('\n')
+    const detail = extractCliErrorDetail(codexBannerWithErr, '')
+    expect(detail).toContain('ERROR: model gpt-6.2-sol is unavailable')
+    expect(detail).not.toContain('OpenAI Codex v0.174.0-alpha.17')
+    expect(extractCliErrorDetail('plain failure', '')).toBe('plain failure')
+
+    const staleAppx = 'C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.1120.6357.0_x64__2p2nqsd0c76g0\\app\\resources\\codex.exe'
+    expect(isStaleWindowsAppxCodexPath(staleAppx)).toBe(true)
+    expect(isStaleWindowsAppxCodexPath('C:\\Tools\\custom.exe')).toBe(false)
+
+    if (process.platform === 'win32') {
+      const fakeBin = join(workRoot, 'stale-codex-bin')
+      await mkdir(fakeBin, { recursive: true })
+      const fakeCodexCmd = join(fakeBin, 'codex.cmd')
+      await writeFile(fakeCodexCmd, '@echo off\r\necho synthetic-codex\r\n', 'utf8')
+      const db = new LibraryDatabase(dbPath)
+      const service = new TranslationService({
+        database: db,
+        safeStorage: fakeSafeStorage,
+        env: {
+          ...process.env,
+          PATH: fakeBin,
+          Path: fakeBin,
+          PAPERFLOW_SKIP_APPX_PROBE: '1',
+          PAPERFLOW_SKIP_VERSION_PROBE: '1'
+        },
+        authorizeCli: async () => true
+      })
+      try {
+        const res = await service.authorizeCliSettings({
+          provider: 'cli',
+          targetLanguage: 'zh-CN',
+          openai: { baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
+          cli: { preset: 'codex', command: staleAppx, model: '', extraArgs: [], timeoutSec: 60 }
+        })
+        expect(res.authorized).toBe(true)
+        expect(res.resolvedCommand.toLowerCase()).toBe(fakeCodexCmd.toLowerCase())
+      } finally {
+        service.cancelAll()
+        db.close()
+      }
     }
   })
 })

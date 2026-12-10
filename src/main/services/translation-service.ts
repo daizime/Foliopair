@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { extname, isAbsolute, join, resolve } from 'node:path'
 import type {
   AcademicSlideDeck,
+  AiMessageCitation,
   AiRecommendedPaperCandidate,
   CliPreset,
   DetectedLocalAiClient,
@@ -53,6 +54,7 @@ import {
 import { buildAcademicSkillPrompt } from './academic-skills'
 import { DOC_SUMMARY_SETTING_PREFIX, type LibraryDatabase } from './database'
 import { formatSlideDeckMarkdown, parseSlideDeckJson } from './pptx-builder'
+import { RagService } from './rag-service'
 import { readOpenAiStreamOrJsonWithUsage } from './openai-stream'
 import { resolveEffectiveTranslationScope } from './research-profile'
 import { detectProviderBillingKind, mergeTokenUsage, UsageService } from './usage-service'
@@ -77,6 +79,7 @@ interface StoredTranslationConfig {
   openai: {
     baseUrl: string
     model: string
+    embeddingModel: string
   }
   cli: {
     preset: CliPreset
@@ -97,7 +100,8 @@ const DEFAULT_CONFIG: StoredTranslationConfig = {
   glossary: [],
   openai: {
     baseUrl: 'https://api.deepseek.com/v1',
-    model: 'deepseek-chat'
+    model: 'deepseek-chat',
+    embeddingModel: ''
   },
   cli: {
     preset: 'codex',
@@ -165,7 +169,8 @@ function formatTestedEngineMeta(
 
 function buildStoredConfigFromInput(
   validated: SaveTranslationSettingsInput,
-  fallbackGlossary: GlossaryEntry[]
+  fallbackGlossary: GlossaryEntry[],
+  fallbackEmbeddingModel = ''
 ): StoredTranslationConfig {
   return {
     provider: validated.provider,
@@ -173,7 +178,11 @@ function buildStoredConfigFromInput(
     glossary: validated.glossary ?? fallbackGlossary,
     openai: {
       baseUrl: normalizeBaseUrl(validated.openai.baseUrl),
-      model: validated.openai.model
+      model: validated.openai.model,
+      embeddingModel:
+        validated.openai.embeddingModel !== undefined
+          ? validated.openai.embeddingModel.trim()
+          : fallbackEmbeddingModel
     },
     cli: {
       preset: validated.cli.preset,
@@ -290,6 +299,71 @@ function quoteCmdToken(token: string): string {
   return `"${token}"`
 }
 
+const WINDOWS_APPX_CODEX_PATH_RE = /[\\/]WindowsApps[\\/]OpenAI\.Codex_[^\\/]+[\\/]app[\\/]resources[\\/]codex\.exe$/i
+
+export function isStaleWindowsAppxCodexPath(command: string): boolean {
+  return WINDOWS_APPX_CODEX_PATH_RE.test(command.trim())
+}
+
+function terminateProcessTree(child: ChildProcess): void {
+  if (child.killed || child.exitCode !== null) return
+  if (process.platform === 'win32' && typeof child.pid === 'number' && Number.isInteger(child.pid) && child.pid > 0) {
+    try {
+      const killer = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
+        windowsHide: true,
+        stdio: 'ignore'
+      })
+      killer.once('error', () => {
+        try {
+          child.kill('SIGTERM')
+        } catch {
+          // ignore
+        }
+      })
+      return
+    } catch {
+      // 回退常规 kill
+    }
+  }
+  try {
+    child.kill('SIGTERM')
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * 从 CLI 退出后的 stderr/stdout 提取真正可读的错误尾部，避免 Codex 启动头部横幅占满前 240 字符。
+ */
+export function extractCliErrorDetail(stderr: string, stdout: string): string {
+  const raw = (stderr || stdout).trim()
+  if (!raw) return ''
+
+  let body = raw
+  const bannerMatches = [...raw.matchAll(/^-{6,}\s*$/gm)]
+  if (bannerMatches.length >= 2) {
+    const secondEnd = (bannerMatches[1].index ?? 0) + bannerMatches[1][0].length
+    const afterBanner = raw.slice(secondEnd).trim()
+    if (afterBanner) body = afterBanner
+  }
+
+  if (body.length <= 280) return body
+
+  const lines = body
+    .split(/\r?\n/)
+    .map(line => line.trim())
+    .filter(Boolean)
+  const errorLines = lines.filter(line =>
+    /\b(error|failed|fatal|unauthorized|forbidden|timeout|timed out|invalid|not found|unsupported|exceeded|denied|refused)\b/i.test(
+      line
+    )
+  )
+  if (errorLines.length > 0) {
+    return errorLines.slice(-3).join(' | ').slice(-280)
+  }
+  return body.slice(-280)
+}
+
 async function probeWindowsAppxExecutable(
   packageName: 'OpenAI.Codex',
   relativeSegments: readonly string[],
@@ -326,13 +400,9 @@ async function probeWindowsAppxExecutable(
 
     let stdout = ''
     const timer = setTimeout(() => {
-      try {
-        child.kill('SIGTERM')
-      } catch {
-        // ignore
-      }
+      terminateProcessTree(child)
       finish(null)
-    }, 4000)
+    }, 8000)
 
     child.stdout?.setEncoding('utf8')
     child.stdout?.on('data', (chunk: string) => {
@@ -400,19 +470,7 @@ async function probeCliVersion(
     let stdout = ''
     let stderr = ''
     const timer = setTimeout(() => {
-      if (isWinBatch && typeof child.pid === 'number' && child.pid > 0) {
-        try {
-          spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
-        } catch {
-          // ignore
-        }
-      } else {
-        try {
-          child.kill('SIGTERM')
-        } catch {
-          // ignore
-        }
-      }
+      terminateProcessTree(child)
       finish(null)
     }, 2500)
 
@@ -787,7 +845,8 @@ export function buildExplainPrompt(
   input: Pick<ExplainSelectionInput, 'selectedText' | 'contextText' | 'mode' | 'pageNumber'>,
   targetLanguage: string,
   glossary: readonly GlossaryEntry[] = [],
-  researchContext = ''
+  researchContext = '',
+  ragOptions?: { evidenceBlock?: string; citationPrompt?: string }
 ): string {
   const targetName = languageLabel(targetLanguage)
   const cleanContext = researchContext.trim()
@@ -802,17 +861,23 @@ export function buildExplainPrompt(
           .join('\n')}`
       : ''
   const contextBlock = input.contextText?.trim() ? `\n所在段落上下文（第 ${input.pageNumber} 页）：\n${input.contextText.trim()}` : ''
+  const ragBlock = ragOptions?.evidenceBlock?.trim()
+    ? `\n已检索的可核验原文证据片段：\n${ragOptions.evidenceBlock.trim()}`
+    : ''
+  const ragHint = ragOptions?.citationPrompt?.trim() ? `\n${ragOptions.citationPrompt.trim()}` : ''
 
   if (input.mode === 'formula') {
     return [
-      `你是一位科研论文精读助手。请使用${targetName}清晰解析下面选中的论文公式或符号表达式：`,
+      `你是一位科研论文精读助手。除非用户明确指定其他语言，请全程使用${targetName}清晰解析下面选中的论文公式或符号表达式：`,
       '1. 先一句话说明该式在整个论证/推导中的核心物理或数学含义；',
-      '2. 逐项解释关键变量、上下标与运算符（保持原符号写法，勿擅自改名）；',
-      '3. 若上下文足以判断输入输出或复杂度结论，请简要补充说明。直接输出精炼说明文字。',
+      '2. 逐项解释关键变量、上下标与运算符（专有名词与符号保持原貌，勿擅自改名或汉化）；',
+      '3. 若上下文足以判断输入输出或复杂度结论，请简要补充说明。直接引用原文时请用双引号括住译文并紧跟 [R#]，参考推导上下文请在句尾标注 [R#]。',
+      ragHint,
       profileBlock,
       glossaryBlock,
       `\n目标公式/表达式：\n${input.selectedText.trim()}`,
-      contextBlock
+      contextBlock,
+      ragBlock
     ]
       .filter(Boolean)
       .join('\n')
@@ -832,14 +897,16 @@ export function buildExplainPrompt(
   }
 
   return [
-    `你是一位科研论文精读助手。请使用${targetName}对下方选中的论文片段做精要解读（自动判断正文或公式）：`,
+    `你是一位科研论文精读助手。除非用户明确指定其他语言，请全程使用${targetName}对下方选中的论文片段做精要解读（自动判断正文或公式）：`,
     '1. 若选中内容包含数学公式、符号表达式或变量记号，先一句话概括其在论证/推导中的核心物理或数学含义，再逐项拆解关键变量、上下标与运算符（保持原符号写法，勿擅自改名）；',
-    '2. 若为常规学术正文，先给出准确通顺的核心意思，再点明涉及的技术方法、因果逻辑或关键术语含义；',
-    '3. 控制在 3–5 句或简洁要点内，方便读者记入笔记。',
+    '2. 若为常规学术正文，先给出准确通顺的核心意思，再点明涉及的技术方法、因果逻辑或关键术语含义；专有名词、系统/模型/算法/协议名、技术缩写与变量符号保留原文写法，其余正文及引述原文内容一律使用目标语言；',
+    '3. 控制在 3–5 句或简洁要点内，方便读者记入笔记；直接引用原文原句时请用双引号括住译文并紧跟 [R#]（如“第一个等待者”[R1]），参考原文段落归纳/推理时请在分句末尾添加 [R#]。',
+    ragHint,
     profileBlock,
     glossaryBlock,
     `\n选中文本：\n${input.selectedText.trim()}`,
-    contextBlock
+    contextBlock,
+    ragBlock
   ]
     .filter(Boolean)
     .join('\n')
@@ -875,6 +942,7 @@ export class TranslationService {
   private readonly fetchImpl: typeof fetch
   private readonly env: NodeJS.ProcessEnv
   private readonly usageService: UsageService
+  private readonly ragService: RagService
   private readonly activeTasks = new Map<
     string,
     {
@@ -895,6 +963,11 @@ export class TranslationService {
       database: this.database,
       // 余额请求也不得借 HTTP 重定向把绑定地址的凭据送到其他路径/主机。
       fetchImpl: (input, init) => this.fetchImpl(input, { ...init, redirect: 'error' })
+    })
+    this.ragService = new RagService({
+      database: this.database,
+      fetchImpl: this.fetchImpl,
+      usageService: this.usageService
     })
   }
 
@@ -923,7 +996,10 @@ export class TranslationService {
             : DEFAULT_CONFIG.openai.baseUrl,
           model: typeof parsed.openai?.model === 'string' && parsed.openai.model.trim()
             ? parsed.openai.model
-            : DEFAULT_CONFIG.openai.model
+            : DEFAULT_CONFIG.openai.model,
+          embeddingModel: typeof parsed.openai?.embeddingModel === 'string'
+            ? parsed.openai.embeddingModel.trim()
+            : DEFAULT_CONFIG.openai.embeddingModel
         },
         cli: {
           preset: parsed.cli?.preset && ['codex', 'gemini', 'custom'].includes(parsed.cli.preset)
@@ -960,6 +1036,7 @@ export class TranslationService {
       openai: {
         baseUrl: config.openai.baseUrl,
         model: config.openai.model,
+        ...(config.openai.embeddingModel ? { embeddingModel: config.openai.embeddingModel } : {}),
         hasApiKey: Boolean(apiKey),
         apiKeyPreview: maskApiKey(apiKey)
       },
@@ -977,7 +1054,7 @@ export class TranslationService {
   saveSettings(input: SaveTranslationSettingsInput): TranslationSettings {
     const validated = saveTranslationSettingsSchema.parse(input)
     const previous = this.readStoredConfig()
-    const config = buildStoredConfigFromInput(validated, previous.glossary)
+    const config = buildStoredConfigFromInput(validated, previous.glossary, previous.openai.embeddingModel)
     if (validated.openai.apiKey !== undefined) {
       this.credentials.write(config.openai.baseUrl, validated.openai.apiKey)
     }
@@ -1197,17 +1274,26 @@ export class TranslationService {
     return detectLocalAiClients(this.env, { probeVersion: false })
   }
 
-  private async resolveCliExecutableAsync(_preset: CliPreset, command: string): Promise<string | null> {
+  private async resolveCliExecutableAsync(preset: CliPreset, command: string): Promise<string | null> {
     const trimmed = command.trim()
     if (!trimmed) return null
-    if (trimmed.toLowerCase() === 'codex' && process.platform === 'win32') {
+    const probeWindowsCodex = async (): Promise<string | null> => {
       const standard = resolveCliExecutableInternal('codex', this.env, { includeCodexRuntimeFallback: false })
       if (standard) return standard
       const appx = await probeWindowsAppxExecutable('OpenAI.Codex', ['app', 'resources', 'codex.exe'], this.env)
       if (appx) return appx
       return resolveCliExecutableInternal('codex', this.env, { includeCodexRuntimeFallback: true })
     }
-    return resolveCliExecutable(trimmed, this.env)
+    if (trimmed.toLowerCase() === 'codex' && process.platform === 'win32') {
+      return probeWindowsCodex()
+    }
+    const direct = resolveCliExecutable(trimmed, this.env)
+    if (direct) return direct
+    // Microsoft Store 更新 OpenAI.Codex 后会替换版本号目录，自动重新探测当前有效版本（仍需主进程授权校验哈希）。
+    if (preset === 'codex' && process.platform === 'win32' && isStaleWindowsAppxCodexPath(trimmed)) {
+      return probeWindowsCodex()
+    }
+    return null
   }
 
   private async invokeCli(
@@ -1233,20 +1319,7 @@ export class TranslationService {
     const isWinBatch = isWindows && (ext === '.cmd' || ext === '.bat')
 
     const terminateChild = (child: ChildProcess): void => {
-      if (child.killed || child.exitCode !== null) return
-      if (isWindows && typeof child.pid === 'number' && Number.isInteger(child.pid) && child.pid > 0 && isWinBatch) {
-        try {
-          spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
-          return
-        } catch {
-          // 回退常规 kill
-        }
-      }
-      try {
-        child.kill('SIGTERM')
-      } catch {
-        // ignore
-      }
+      terminateProcessTree(child)
     }
 
     try {
@@ -1326,7 +1399,7 @@ export class TranslationService {
               return
             }
             if (code !== 0) {
-              const detail = (stderr || stdout).trim().slice(0, 240)
+              const detail = extractCliErrorDetail(stderr, stdout)
               rejectPromise(new Error(`CLI 退出码 ${code ?? 'null'}${detail ? `：${detail}` : ''}`))
               return
             }
@@ -1399,7 +1472,52 @@ export class TranslationService {
     })
     const started = Date.now()
     const scope = resolveEffectiveTranslationScope(this.database, validated.documentId, config.glossary)
-    const prompt = buildExplainPrompt(validated, config.targetLanguage, scope.glossary, scope.researchContext)
+    const docRecord = this.database.getDocument(validated.documentId)
+    const docTitle = docRecord?.displayTitle || docRecord?.originalFilename || '当前文献'
+    const explainContexts = [
+      {
+        documentId: validated.documentId,
+        title: docTitle,
+        pageNumber: validated.pageNumber,
+        ...(validated.contextText ? { excerpt: validated.contextText } : {})
+      }
+    ]
+    const useRagForExplain = validated.mode !== 'translate'
+    const embeddingConfig =
+      useRagForExplain && config.provider === 'openai-compatible' && config.openai.embeddingModel.trim()
+        ? {
+            baseUrl: config.openai.baseUrl,
+            apiKey,
+            model: config.openai.embeddingModel,
+            signal: controller.signal
+          }
+        : undefined
+    const candidateEvidences: AiMessageCitation[] = useRagForExplain
+      ? await this.ragService.retrieveEvidence({
+          contexts: explainContexts,
+          query: validated.selectedText,
+          quoteText: validated.selectedText,
+          mode: 'explain',
+          targetLanguage: config.targetLanguage,
+          ...(embeddingConfig ? { embeddingConfig } : {})
+        })
+      : []
+
+    const targetLangLabel = languageLabel(config.targetLanguage)
+    const ragPromptOptions =
+      useRagForExplain && candidateEvidences.length > 0
+        ? {
+            evidenceBlock: this.ragService.formatEvidencePromptBlock(candidateEvidences),
+            citationPrompt: this.ragService.buildGroundedPromptInstructions(true, targetLangLabel)
+          }
+        : undefined
+    const prompt = buildExplainPrompt(
+      validated,
+      config.targetLanguage,
+      scope.glossary,
+      scope.researchContext,
+      ragPromptOptions
+    )
 
     try {
       const { output, usage } = await this.runModelPrompt(
@@ -1408,7 +1526,7 @@ export class TranslationService {
         prompt,
         controller.signal,
         config.provider === 'openai-compatible' ? 60000 : config.cli.timeoutSec * 1000,
-        'You are a rigorous academic paper reading assistant. Reply concisely in clear prose.'
+        `You are a rigorous academic paper reading assistant. Unless the user explicitly requests another language, reply strictly in ${targetLangLabel} while keeping proper nouns, system/model/algorithm/protocol names, technical acronyms, variable identifiers, and mathematical symbols in their original form. Reply concisely in clear prose.`
       )
       if (usage || config.provider === 'openai-compatible') {
         this.usageService.recordUsage({
@@ -1416,11 +1534,21 @@ export class TranslationService {
           apiRequests: config.provider === 'openai-compatible' ? 1 : 0
         })
       }
+      const answer = output.trim()
+      const finalCitations = useRagForExplain
+        ? this.ragService.resolveFinalCitations({
+            answerText: answer,
+            candidateEvidences,
+            contexts: explainContexts,
+            targetLanguage: config.targetLanguage
+          })
+        : []
       return {
         mode: validated.mode,
-        answer: output.trim(),
+        answer,
         latencyMs: Math.max(1, Date.now() - started),
-        ...(usage ? { usage } : {})
+        ...(usage ? { usage } : {}),
+        ...(finalCitations.length > 0 ? { citations: finalCitations } : {})
       }
     } catch (error: unknown) {
       if (isAbortError(error)) {
@@ -1434,7 +1562,7 @@ export class TranslationService {
 
   async chat(
     input: SendAiChatInput,
-    onStream?: (delta: string, fullText: string) => void
+    onStream?: (delta: string, fullText: string, citations?: AiMessageCitation[]) => void
   ): Promise<SendAiChatResult> {
     const validated = sendAiChatInputSchema.parse(input)
     const config = this.readStoredConfig()
@@ -1455,10 +1583,42 @@ export class TranslationService {
     })
     const started = Date.now()
 
+    const embeddingConfig =
+      validated.scope !== 'free' &&
+      validated.contexts.length > 0 &&
+      config.provider === 'openai-compatible' &&
+      config.openai.embeddingModel.trim()
+        ? {
+            baseUrl: config.openai.baseUrl,
+            apiKey,
+            model: config.openai.embeddingModel,
+            signal: controller.signal
+          }
+        : undefined
+    const candidateEvidences: AiMessageCitation[] =
+      validated.scope !== 'free' && validated.contexts.length > 0
+        ? await this.ragService.retrieveEvidence({
+            contexts: validated.contexts,
+            query: validated.question,
+            quoteText: validated.quoteText,
+            mode: 'chat',
+            targetLanguage: config.targetLanguage,
+            ...(embeddingConfig ? { embeddingConfig } : {})
+          })
+        : []
+
+    const targetLangLabel = languageLabel(config.targetLanguage)
     const systemParts: string[] = [
-      `You are Foliopair's academic research assistant. Reply in ${languageLabel(config.targetLanguage)} unless the user requests another language.`,
-      'Be accurate, concise, and explicitly distinguish cited paper observations from general inference. When referencing specific findings or sections from the provided pages, include page markers like P.3 when known.'
+      `You are Foliopair's academic research assistant. Unless the user explicitly specifies another language in their question, write the ENTIRE reply—including translated quotes from the paper—strictly in ${targetLangLabel}. Keep proper nouns, system/model/algorithm/protocol names, technical acronyms (e.g., RDMA, FAA, SQL, DRAM), code/variable identifiers, and mathematical symbols in their original form.`,
+      candidateEvidences.length > 0
+        ? 'Be accurate, concise, and explicitly distinguish cited paper observations from general inference.'
+        : 'Be accurate, concise, and explicitly distinguish cited paper observations from general inference. When referencing specific findings or sections from the provided pages, include page markers like P.3 when known.'
     ]
+    if (candidateEvidences.length > 0) {
+      systemParts.push(
+        this.ragService.buildGroundedPromptInstructions(Boolean(validated.quoteText?.trim()), targetLangLabel)
+      )
+    }
     if (scope.researchContext.trim()) {
       systemParts.push(`Research domain context: ${scope.researchContext.trim()}`)
     }
@@ -1474,13 +1634,19 @@ export class TranslationService {
     const contextSections = validated.contexts.map((ctx, index) => {
       const label = ctx.paneLabel ? `[${ctx.paneLabel}] ` : validated.contexts.length > 1 ? `[文献 ${index + 1}] ` : ''
       const pagePart = ctx.pageNumber ? ` (P.${ctx.pageNumber})` : ''
-      const bodyPart = ctx.excerpt?.trim() ? `\nExcerpt:\n${ctx.excerpt.trim()}` : ''
+      const bodyPart =
+        candidateEvidences.length === 0 && ctx.excerpt?.trim() ? `\nExcerpt:\n${ctx.excerpt.trim()}` : ''
       return `${label}${ctx.title}${pagePart}${bodyPart}`
     })
 
     const userSections: string[] = []
     if (contextSections.length > 0) {
       userSections.push(`Active paper context:\n${contextSections.join('\n\n')}`)
+    }
+    if (candidateEvidences.length > 0) {
+      userSections.push(
+        `Retrieved grounded source passages:\n${this.ragService.formatEvidencePromptBlock(candidateEvidences)}`
+      )
     }
     if (validated.quoteText?.trim()) {
       userSections.push(`Highlighted selection:\n"${validated.quoteText.trim()}"`)
@@ -1497,6 +1663,10 @@ export class TranslationService {
       let answerText = ''
       let chatUsage: TokenUsageDelta | undefined
       const timeoutMs = config.provider === 'openai-compatible' ? 60000 : config.cli.timeoutSec * 1000
+      const forwardStream = onStream
+        ? (delta: string, fullText: string) =>
+            onStream(delta, fullText, candidateEvidences.length > 0 ? candidateEvidences : undefined)
+        : undefined
       if (config.provider === 'openai-compatible') {
         const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
           { role: 'system', content: systemParts.join('\n\n') },
@@ -1511,7 +1681,7 @@ export class TranslationService {
           timeoutMs,
           undefined,
           messages,
-          onStream
+          forwardStream
         )
         answerText = res.output
         chatUsage = res.usage
@@ -1534,6 +1704,17 @@ export class TranslationService {
         })
       }
 
+      const trimmedAnswer = answerText.trim()
+      const finalCitations =
+        validated.scope !== 'free'
+          ? this.ragService.resolveFinalCitations({
+              answerText: trimmedAnswer,
+              candidateEvidences,
+              contexts: validated.contexts,
+              targetLanguage: config.targetLanguage
+            })
+          : []
+
       const now = Date.now()
       const userMessage = this.database.appendChatMessage({
         sessionKey: validated.sessionKey,
@@ -1546,9 +1727,10 @@ export class TranslationService {
       const assistantMessage = this.database.appendChatMessage({
         sessionKey: validated.sessionKey,
         role: 'assistant',
-        content: answerText.trim(),
+        content: trimmedAnswer,
         quoteText: '',
         contextSummary,
+        ...(finalCitations.length > 0 ? { citations: finalCitations } : {}),
         createdAt: new Date(now + 1).toISOString()
       })
       return {
@@ -1613,7 +1795,7 @@ export class TranslationService {
 
   async runAcademicSkill(
     input: RunAiSkillInput,
-    onStream?: (delta: string, fullText: string) => void,
+    onStream?: (delta: string, fullText: string, citations?: AiMessageCitation[]) => void,
     options?: {
       verifyRelatedPapers?: (candidates: readonly AiRecommendedPaperCandidate[]) => Promise<RecommendedRelatedPaper[]>
     }
@@ -1634,17 +1816,6 @@ export class TranslationService {
             .join('\n')
         : ''
 
-    const promptSpec = buildAcademicSkillPrompt({
-      skill: validated.skill,
-      targetLanguage: languageLabel(config.targetLanguage),
-      researchContext: scope.researchContext,
-      glossaryText,
-      customInstruction: validated.customInstruction,
-      customSkillName: validated.customSkillName,
-      customPrompt: validated.customPrompt,
-      contexts: validated.contexts
-    })
-
     const taskId = validated.requestId ?? randomUUID()
     const controller = new AbortController()
     this.activeTasks.set(taskId, {
@@ -1654,6 +1825,51 @@ export class TranslationService {
       abort: () => controller.abort()
     })
     const started = Date.now()
+
+    const useRagForSkill =
+      validated.scope !== 'free' &&
+      validated.contexts.length > 0 &&
+      validated.skill !== 'ppt-deck' &&
+      validated.skill !== 'related-papers'
+
+    const embeddingConfig =
+      useRagForSkill && config.provider === 'openai-compatible' && config.openai.embeddingModel.trim()
+        ? {
+            baseUrl: config.openai.baseUrl,
+            apiKey,
+            model: config.openai.embeddingModel,
+            signal: controller.signal
+          }
+        : undefined
+    const candidateEvidences: AiMessageCitation[] = useRagForSkill
+      ? await this.ragService.retrieveEvidence({
+          contexts: validated.contexts,
+          query: validated.customInstruction || validated.customPrompt || validated.skill,
+          mode: 'skill',
+          skillId: validated.skill,
+          targetLanguage: config.targetLanguage,
+          ...(embeddingConfig ? { embeddingConfig } : {})
+        })
+      : []
+
+    const targetLangLabel = languageLabel(config.targetLanguage)
+    const promptSpec = buildAcademicSkillPrompt({
+      skill: validated.skill,
+      targetLanguage: targetLangLabel,
+      researchContext: scope.researchContext,
+      glossaryText,
+      customInstruction: validated.customInstruction,
+      customSkillName: validated.customSkillName,
+      customPrompt: validated.customPrompt,
+      contexts: validated.contexts,
+      ...(useRagForSkill && candidateEvidences.length > 0
+        ? {
+            ragEvidenceBlock: this.ragService.formatEvidencePromptBlock(candidateEvidences),
+            ragCitationPrompt: this.ragService.buildGroundedPromptInstructions(false, targetLangLabel)
+          }
+        : {})
+    })
+
     const contextSummary =
       validated.contexts.length > 0
         ? validated.contexts
@@ -1665,7 +1881,12 @@ export class TranslationService {
     try {
       const timeoutMs = config.provider === 'openai-compatible' ? 90_000 : config.cli.timeoutSec * 1000
       const streamCb =
-        validated.skill === 'ppt-deck' || validated.skill === 'related-papers' ? undefined : onStream
+        validated.skill === 'ppt-deck' || validated.skill === 'related-papers'
+          ? undefined
+          : onStream
+            ? (delta: string, fullText: string) =>
+                onStream(delta, fullText, candidateEvidences.length > 0 ? candidateEvidences : undefined)
+            : undefined
       const { output, usage } = await this.runModelPrompt(
         config,
         apiKey,
@@ -1724,6 +1945,15 @@ export class TranslationService {
         ? relatedPapers.papers.filter(item => item.verificationStatus !== 'unverified').length
         : 0
 
+      const finalCitations = useRagForSkill
+        ? this.ragService.resolveFinalCitations({
+            answerText: assistantText,
+            candidateEvidences,
+            contexts: validated.contexts,
+            targetLanguage: config.targetLanguage
+          })
+        : []
+
       const now = Date.now()
       const userMessage = this.database.appendChatMessage({
         sessionKey: validated.sessionKey,
@@ -1743,6 +1973,7 @@ export class TranslationService {
           : relatedPapers
             ? `${promptSpec.displayTitle} · 推荐 ${relatedPapers.papers.length} 篇（已核验 ${verifiedRelatedCount} 篇）`
             : promptSpec.displayTitle,
+        ...(finalCitations.length > 0 ? { citations: finalCitations } : {}),
         createdAt: new Date(now + 1).toISOString()
       })
 

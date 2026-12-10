@@ -33,6 +33,8 @@ export function buildAcademicSkillPrompt(options: {
   customSkillName?: string
   customPrompt?: string
   contexts: readonly AiChatContextDocument[]
+  ragEvidenceBlock?: string
+  ragCitationPrompt?: string
 }): AcademicSkillPromptSpec {
   const {
     skill,
@@ -42,12 +44,19 @@ export function buildAcademicSkillPrompt(options: {
     customInstruction,
     customSkillName,
     customPrompt,
-    contexts
+    contexts,
+    ragEvidenceBlock,
+    ragCitationPrompt
   } = options
-  const contextBlock = formatContextsBlock(contexts)
+  const baseContextBlock = formatContextsBlock(contexts)
+  const contextBlock = ragEvidenceBlock?.trim()
+    ? `${baseContextBlock}\n\n已检索的可核验原文证据片段（回答中默认全部使用${targetLanguage}，专有名词、技术缩写、代码变量与数学符号保留原文；直接引用原文请用双引号括住译文并紧跟 [R#]，参考该段推理/总结请在句尾标注 [R#]）：\n${ragEvidenceBlock.trim()}`
+    : baseContextBlock
   const domainHint = researchContext?.trim() ? `\nResearch domain context: ${researchContext.trim()}` : ''
   const glossaryHint = glossaryText?.trim() ? `\nPreferred terminology:\n${glossaryText.trim()}` : ''
   const pageCiteHint = '\nWhen citing paper findings or sections, include clickable page references like P.3 or P.12 when known.'
+  const ragHint = ragCitationPrompt?.trim() ? `\n${ragCitationPrompt.trim()}` : ''
+  const languageDirective = `Unless the user explicitly specifies another language, write the ENTIRE reply (including translated quotes from the paper) strictly in ${targetLanguage}, keeping proper nouns, system/model/algorithm/protocol names, technical acronyms, variable/code identifiers, and mathematical symbols in their original form.`
   const extra = customInstruction?.trim() ? `\n\n用户补充要求：${customInstruction.trim()}` : ''
 
   if (skill === 'custom') {
@@ -61,9 +70,10 @@ export function buildAcademicSkillPrompt(options: {
         : `【自定义技能 · ${labelName}】${tpl.slice(0, 80)}${tpl.length > 80 ? '…' : ''}`,
       systemPrompt: [
         `You are Foliopair's rigorous scholarly reading assistant executing the user's custom workflow template "${labelName}".`,
-        `Reply in ${targetLanguage} using clean, well-structured Markdown.`,
+        `${languageDirective} Use clean, well-structured Markdown.`,
         'Be concrete, preserve quantitative metrics and exact claims, and clearly separate observed paper facts from general inference.',
-        pageCiteHint.trim(),
+        ...(ragEvidenceBlock?.trim() ? [] : [pageCiteHint.trim()]),
+        ragHint,
         domainHint,
         glossaryHint
       ]
@@ -82,8 +92,9 @@ export function buildAcademicSkillPrompt(options: {
         : '【一键技能 · FOCUS 深度总结】请基于当前文献生成保留具体指标与方法细节的结构化精读总结。',
       systemPrompt: [
         `You are an elite scientific paper analyst following the FOCUS exhaustive summarization methodology (preserve exact numbers, datasets, baselines, hyperparameters, effect sizes, and author claims; never use vague filler).`,
-        `Reply in ${targetLanguage} using clean Markdown headings.`,
+        `${languageDirective} Use clean Markdown headings.`,
         'Clearly distinguish facts explicitly observed in the provided excerpts from inferred context; if a detail is not in the excerpt, explicitly mark it as "原文摘录未提及".',
+        ragHint,
         domainHint,
         glossaryHint
       ]
@@ -122,7 +133,7 @@ ${contextBlock}`
       userPrompt: `请根据以下文献上下文生成一份适合组会汇报的 7-9 页 PPT 结构 JSON（包含研究背景/动机、核心创新点、方法流程、关键实验指标、对比与消融/局限、总结与 Q&A）：${extra}
 
 文献上下文：
-${contextBlock}`
+${baseContextBlock}`
     }
   }
 
@@ -135,8 +146,9 @@ ${contextBlock}`
         : '【一键技能 · 审稿批判】请以顶会/顶刊审稿人视角拆解该论文的优点、潜在漏洞与复现风险。',
       systemPrompt: [
         'You are a rigorous top-venue peer reviewer (NeurIPS / Nature / IEEE style). Evaluate evidence strength, experimental fairness, statistical validity, ablation completeness, and reproducibility risks.',
-        `Reply in ${targetLanguage} using structured Markdown.`,
+        `${languageDirective} Use structured Markdown.`,
         'Only cite concrete details present in the provided text; mark missing details as needing clarification.',
+        ragHint,
         domainHint,
         glossaryHint
       ]
@@ -175,7 +187,7 @@ ${contextBlock}`
       userPrompt: `请围绕以下阅读上下文推荐 3–5 篇最值得对照或延伸阅读的相关论文：${extra}
 
 文献上下文：
-${contextBlock}`
+${baseContextBlock}`
     }
   }
 
@@ -187,7 +199,8 @@ ${contextBlock}`
       : '【一键技能 · 多篇对比】请生成同屏多篇文献的研究问题、方法、数据指标与优劣对比表。',
     systemPrompt: [
       'You are a systematic literature review synthesizer. Produce a clear Markdown comparison matrix followed by concise synthesis insights.',
-      `Reply in ${targetLanguage}.`,
+      languageDirective,
+      ragHint,
       domainHint,
       glossaryHint
     ]

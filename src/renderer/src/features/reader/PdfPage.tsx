@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import type { AnnotationRecord } from '../../../../shared/contracts'
 import { ZERO_CROP_INSETS, measureCanvasCropInsets, type CropInsets } from './margin-crop'
 import { buildHighlightPolygons } from './highlight-polygon'
@@ -32,6 +32,7 @@ export interface PdfPageProps {
   searchMatches?: readonly SearchMatch[]
   activeMatchId?: string | null
   activeSentenceRects?: readonly PageRect[]
+  hoveredSentenceRects?: readonly PageRect[]
   annotations?: readonly AnnotationRecord[]
   editingAnnotationId?: string | null
   /** 仅纯译文模式下原文栏宽度被收拢为 0px 时，按页码邻近兜底保持渲染与版面分析触发。 */
@@ -61,6 +62,15 @@ interface HighlightBox {
   height: number
 }
 
+interface CommittedPageSurface {
+  pdf: PDFDocumentProxy
+  pageNumber: number
+  surface: HTMLDivElement
+  canvas: HTMLCanvasElement
+  releaseSelection?: () => void
+  releaseHighlight?: () => void
+}
+
 function mergeLineBoxes(boxes: HighlightBox[]): HighlightBox[] {
   if (boxes.length <= 1) return boxes
   const merged: HighlightBox[] = []
@@ -86,6 +96,32 @@ function mergeLineBoxes(boxes: HighlightBox[]): HighlightBox[] {
   return merged
 }
 
+function buildSentenceHighlightSvg(
+  svgNs: string,
+  geometry: PageGeometry,
+  rects: readonly PageRect[],
+  options: { svgClass: string; pathClass: string; radius: number }
+): Element | null {
+  const viewRects = rects
+    .map(pdfRect => pdfRectToViewport(geometry, pdfRect))
+    .filter(rect => rect.width > 0 && rect.height > 0)
+  const polygons = buildHighlightPolygons(viewRects, { padX: 2, padY: 1, radius: options.radius })
+  if (polygons.length === 0) return null
+  const svg = document.createElementNS(svgNs, 'svg')
+  svg.setAttribute('class', options.svgClass)
+  svg.setAttribute('width', String(geometry.viewport.width))
+  svg.setAttribute('height', String(geometry.viewport.height))
+  svg.setAttribute('viewBox', `0 0 ${geometry.viewport.width} ${geometry.viewport.height}`)
+  svg.setAttribute('aria-hidden', 'true')
+  for (const poly of polygons) {
+    const path = document.createElementNS(svgNs, 'path')
+    path.setAttribute('class', options.pathClass)
+    path.setAttribute('d', poly.path)
+    svg.appendChild(path)
+  }
+  return svg
+}
+
 export function PdfPage({
   pdf,
   pageNumber,
@@ -97,6 +133,7 @@ export function PdfPage({
   searchMatches,
   activeMatchId = null,
   activeSentenceRects,
+  hoveredSentenceRects,
   annotations,
   editingAnnotationId,
   isFallbackActive = false,
@@ -112,13 +149,30 @@ export function PdfPage({
   const callbacks = useRef({ onTextStatus, onPageData, onPageSize, onPageInsets, onActiveMatchRendered })
   const measuredRef = useRef<{ pdf: PDFDocumentProxy; pageNumber: number } | null>(null)
   const renderedRef = useRef<RenderedHighlightContext | null>(null)
+  const committedSurfaceRef = useRef<CommittedPageSurface | null>(null)
   const fallbackActiveRef = useRef(isFallbackActive)
   fallbackActiveRef.current = isFallbackActive
   const [nearViewport, setNearViewport] = useState(false)
+  const [hasPaintedFrame, setHasPaintedFrame] = useState(false)
   const [size, setSize] = useState(estimatedSize)
   const [insets, setInsets] = useState<CropInsets>(ZERO_CROP_INSETS)
   const [status, setStatus] = useState<PageStatus>('idle')
   const [renderVersion, setRenderVersion] = useState(0)
+
+  const disposeCommittedSurface = useCallback((notifyClear: boolean): void => {
+    const committed = committedSurfaceRef.current
+    if (!committed) return
+    committedSurfaceRef.current = null
+    renderedRef.current = null
+    committed.releaseHighlight?.()
+    committed.releaseSelection?.()
+    committed.surface.remove()
+    committed.canvas.width = 0
+    committed.canvas.height = 0
+    if (notifyClear) {
+      callbacks.current.onPageData?.(committed.pageNumber, null)
+    }
+  }, [])
 
   useLayoutEffect(() => {
     callbacks.current = { onTextStatus, onPageData, onPageSize, onPageInsets, onActiveMatchRendered }
@@ -176,10 +230,30 @@ export function PdfPage({
   }, [scrollRoot, isFallbackActive])
 
   useEffect(() => {
+    const committed = committedSurfaceRef.current
+    if (committed && (!nearViewport || committed.pdf !== pdf || committed.pageNumber !== pageNumber)) {
+      disposeCommittedSurface(true)
+      setHasPaintedFrame(false)
+    }
+  }, [pdf, pageNumber, nearViewport, disposeCommittedSurface])
+
+  useEffect(() => {
+    return () => {
+      disposeCommittedSurface(true)
+    }
+  }, [disposeCommittedSurface])
+
+  useLayoutEffect(() => {
+    const committed = committedSurfaceRef.current
+    if (committed && nearViewport && committed.pdf === pdf && committed.pageNumber === pageNumber) {
+      committed.surface.classList.add('pdf-page-surface--stale')
+    }
+  }, [pdf, pageNumber, scale, devicePixelRatio, nearViewport])
+
+  useEffect(() => {
     const mount = mountRef.current
     const element = elementRef.current
     if (!nearViewport || !mount || !element) {
-      renderedRef.current = null
       setStatus('idle')
       return
     }
@@ -189,13 +263,13 @@ export function PdfPage({
     let surface: HTMLDivElement | undefined
     let canvas: HTMLCanvasElement | undefined
     let page: PDFPageProxy | undefined
-    let completed = false
+    let committedThisRun = false
     let releaseSelection: (() => void) | undefined
     let releaseHighlight: (() => void) | undefined
     const tasks: Promise<unknown>[] = []
     setStatus('loading')
 
-    // 同页的新任务等待旧任务彻底结束；每轮使用独立 DOM 与 Canvas。
+    // 同页新任务等待旧任务彻底结束；使用隐形离屏 staging 表面就绪后再原子切换，缩放期间旧帧无缝拉伸保持可见。
     const work = renderQueue.current.then(async () => {
       try {
         if (cancelled) return
@@ -207,7 +281,7 @@ export function PdfPage({
         setSize(previous => previous.width === natural.width && previous.height === natural.height ? previous : { width: natural.width, height: natural.height })
         callbacks.current.onPageSize?.(pageNumber, { width: natural.width, height: natural.height })
         surface = document.createElement('div')
-        surface.className = 'pdf-page-surface'
+        surface.className = 'pdf-page-surface pdf-page-surface--staging'
         surface.style.width = viewport.width + 'px'
         surface.style.height = viewport.height + 'px'
         surface.style.setProperty('--total-scale-factor', String(viewport.scale * viewport.userUnit))
@@ -229,7 +303,8 @@ export function PdfPage({
         highlightLayer.className = 'pdf-highlight-layer'
         highlightLayer.setAttribute('aria-hidden', 'true')
         surface.append(canvas, textElement, highlightLayer)
-        mount.replaceChildren(surface)
+        // 保留旧 committed 表面不移除，以 opacity: 0 的 staging 表面挂载供 TextLayer 与单字宽测量读取布局。
+        mount.appendChild(surface)
         renderTask = page.render({ canvas, viewport, transform: [outputScale.x, 0, 0, outputScale.y, 0, 0] })
         tasks.push(renderTask.promise)
         // 尽早捕获拒绝，避免文字提取期间 Canvas 错误成为未处理 rejection。
@@ -268,6 +343,19 @@ export function PdfPage({
           releaseSelection = attachTextSelection(textElement, textLayer.textDivs, scrollRoot)
           releaseHighlight = attachSelectionHighlight(surface, canvas, textElement, scrollRoot, geometry, textContent, textLayer.textDivs)
         }
+        if (cancelled) return
+
+        // 全部像素、文字层与选区挂载就绪后再同帧显影并淘汰旧表面，杜绝任何空白闪屏。
+        surface.classList.remove('pdf-page-surface--staging')
+        disposeCommittedSurface(false)
+        committedSurfaceRef.current = {
+          pdf,
+          pageNumber,
+          surface,
+          canvas,
+          releaseSelection,
+          releaseHighlight
+        }
         renderedRef.current = {
           surface,
           highlightLayer,
@@ -275,14 +363,16 @@ export function PdfPage({
           spans: buildPageTextIndex(textContent).spans,
           textDivs: textLayer.textDivs
         }
+        committedThisRun = true
         callbacks.current.onTextStatus(pageNumber, textContent.items.some(item => 'str' in item && item.str.trim().length > 0))
         callbacks.current.onPageData?.(pageNumber, { geometry, textContent, graphicHints, textLayer, element, canvas })
-        completed = true
+        setHasPaintedFrame(true)
         setRenderVersion(version => version + 1)
         setStatus('ready')
       } catch (error: unknown) {
         if (!cancelled) {
-          renderedRef.current = null
+          disposeCommittedSurface(true)
+          setHasPaintedFrame(false)
           renderTask?.cancel()
           textLayer?.cancel()
           setStatus('error')
@@ -291,8 +381,7 @@ export function PdfPage({
         }
       } finally {
         await Promise.allSettled(tasks)
-        if (cancelled || !completed) {
-          renderedRef.current = null
+        if (!committedThisRun) {
           releaseHighlight?.()
           releaseSelection?.()
           surface?.remove()
@@ -305,17 +394,16 @@ export function PdfPage({
     renderQueue.current = work.catch(() => {})
     return () => {
       cancelled = true
-      renderedRef.current = null
-      releaseHighlight?.()
-      releaseSelection?.()
       renderTask?.cancel()
       textLayer?.cancel()
-      surface?.remove()
-      callbacks.current.onPageData?.(pageNumber, null)
-      // 成功任务已离开 finally，离屏时仍需释放其物理像素。
-      void work.finally(() => { if (canvas) { canvas.width = 0; canvas.height = 0 } }).catch(() => {})
+      if (!committedThisRun) {
+        releaseHighlight?.()
+        releaseSelection?.()
+        surface?.remove()
+        void work.finally(() => { if (!committedThisRun && canvas) { canvas.width = 0; canvas.height = 0 } }).catch(() => {})
+      }
     }
-  }, [pdf, pageNumber, scale, devicePixelRatio, nearViewport, scrollRoot])
+  }, [pdf, pageNumber, scale, devicePixelRatio, nearViewport, scrollRoot, disposeCommittedSurface])
 
   useLayoutEffect(() => {
     const rendered = renderedRef.current
@@ -323,8 +411,9 @@ export function PdfPage({
     const { surface, highlightLayer, geometry, spans, textDivs } = rendered
     const hasSearch = Boolean(searchMatches && searchMatches.length > 0)
     const hasSentence = Boolean(activeSentenceRects && activeSentenceRects.length > 0)
+    const hasHoveredSentence = Boolean(hoveredSentenceRects && hoveredSentenceRects.length > 0)
     const hasAnnotations = Boolean(annotations && annotations.length > 0)
-    if (!hasSearch && !hasSentence && !hasAnnotations) {
+    if (!hasSearch && !hasSentence && !hasHoveredSentence && !hasAnnotations) {
       highlightLayer.replaceChildren()
       return
     }
@@ -354,26 +443,21 @@ export function PdfPage({
       }
       if (annSvg.childNodes.length > 0) nodes.push(annSvg)
     }
+    if (hoveredSentenceRects && hoveredSentenceRects.length > 0) {
+      const hoverSvg = buildSentenceHighlightSvg(svgNs, geometry, hoveredSentenceRects, {
+        svgClass: 'pdf-sentence-hover-svg',
+        pathClass: 'pdf-sentence-hover',
+        radius: 3
+      })
+      if (hoverSvg) nodes.push(hoverSvg)
+    }
     if (activeSentenceRects && activeSentenceRects.length > 0) {
-      const viewRects = activeSentenceRects
-        .map(pdfRect => pdfRectToViewport(geometry, pdfRect))
-        .filter(rect => rect.width > 0 && rect.height > 0)
-      const polygons = buildHighlightPolygons(viewRects, { padX: 2, padY: 1, radius: 3.5 })
-      if (polygons.length > 0) {
-        const svg = document.createElementNS(svgNs, 'svg')
-        svg.setAttribute('class', 'pdf-sentence-highlight-svg')
-        svg.setAttribute('width', String(geometry.viewport.width))
-        svg.setAttribute('height', String(geometry.viewport.height))
-        svg.setAttribute('viewBox', `0 0 ${geometry.viewport.width} ${geometry.viewport.height}`)
-        svg.setAttribute('aria-hidden', 'true')
-        for (const poly of polygons) {
-          const path = document.createElementNS(svgNs, 'path')
-          path.setAttribute('class', 'pdf-sentence-highlight')
-          path.setAttribute('d', poly.path)
-          svg.appendChild(path)
-        }
-        nodes.push(svg)
-      }
+      const activeSvg = buildSentenceHighlightSvg(svgNs, geometry, activeSentenceRects, {
+        svgClass: 'pdf-sentence-highlight-svg',
+        pathClass: 'pdf-sentence-highlight',
+        radius: 3.5
+      })
+      if (activeSvg) nodes.push(activeSvg)
     }
 
     const bounds = surface.getBoundingClientRect()
@@ -422,7 +506,7 @@ export function PdfPage({
     if (activeElement && activeMatchId) {
       callbacks.current.onActiveMatchRendered?.(activeMatchId, activeElement)
     }
-  }, [status, renderVersion, searchMatches, activeMatchId, activeSentenceRects, annotations, editingAnnotationId])
+  }, [status, renderVersion, searchMatches, activeMatchId, activeSentenceRects, hoveredSentenceRects, annotations, editingAnnotationId])
 
   const activeInsets = cropMargins ? insets : ZERO_CROP_INSETS
   const fullWidth = size.width * scale
@@ -440,7 +524,7 @@ export function PdfPage({
 
   return <div ref={elementRef} className="pdf-page" style={style} data-page-number={pageNumber} data-rendered={status === 'ready'} role="region" aria-label={'PDF 第 ' + pageNumber + ' 页'}>
     <div ref={mountRef} className="pdf-page-mount" style={mountStyle} />
-    {status !== 'ready' && <div className={'pdf-page-status' + (status === 'error' ? ' pdf-page-error' : '')} role={status === 'error' ? 'alert' : undefined}>
+    {(status === 'error' || (status !== 'ready' && !hasPaintedFrame)) && <div className={'pdf-page-status' + (status === 'error' ? ' pdf-page-error' : '')} role={status === 'error' ? 'alert' : undefined}>
       {status === 'error' ? '第 ' + pageNumber + ' 页无法渲染，文件可能已损坏。请重新导入或选择其他文献。' : status === 'loading' ? '正在渲染第 ' + pageNumber + ' 页…' : '第 ' + pageNumber + ' 页'}
     </div>}
   </div>

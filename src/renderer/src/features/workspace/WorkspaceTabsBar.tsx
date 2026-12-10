@@ -1,4 +1,5 @@
-import type { DocumentRecord, TranslationExportFormat } from '../../../../shared/contracts'
+import { useState } from 'react'
+import type { DocumentRecord, EmbeddedWebTabState, TranslationExportFormat } from '../../../../shared/contracts'
 import {
   DOC_DRAG_MIME,
   formatPaneBadgeShort,
@@ -11,6 +12,9 @@ export type ReaderViewMode = 'source' | 'dual' | 'translation'
 
 export interface WorkspaceTabsBarProps {
   openTabs: readonly DocumentRecord[]
+  webTabs?: readonly EmbeddedWebTabState[]
+  activeWebTabId?: string | null
+  activeDocument?: DocumentRecord | null
   resolvedPanes: readonly { pane: SplitPane; document: DocumentRecord }[]
   translatingPagesByDocId: Readonly<Record<string, number>>
   hasSelectedDocument: boolean
@@ -38,8 +42,13 @@ export interface WorkspaceTabsBarProps {
   libraryCollapsed: boolean
   libraryImporting: boolean
   onOpenDocument(docId: string): void
+  onSelectWebTab?(tabId: string): void
+  onCloseWebTab?(tabId: string): void
   onOpenInSplit(docId: string): void
   onCloseTab(docId: string): void
+  onCloseAllTabs(): void
+  onPromoteTemporaryDocument?(documentId: string): Promise<void>
+  onDiscardTemporaryDocument?(documentId: string): Promise<void>
   onToggleOutline(): void
   onToggleSearch(): void
   onChangeViewMode(mode: ReaderViewMode): void
@@ -58,6 +67,9 @@ export interface WorkspaceTabsBarProps {
 
 export function WorkspaceTabsBar({
   openTabs,
+  webTabs = [],
+  activeWebTabId = null,
+  activeDocument = null,
   resolvedPanes,
   translatingPagesByDocId,
   hasSelectedDocument,
@@ -85,8 +97,13 @@ export function WorkspaceTabsBar({
   libraryCollapsed,
   libraryImporting,
   onOpenDocument,
+  onSelectWebTab,
+  onCloseWebTab,
   onOpenInSplit,
   onCloseTab,
+  onCloseAllTabs,
+  onPromoteTemporaryDocument,
+  onDiscardTemporaryDocument,
   onToggleOutline,
   onToggleSearch,
   onChangeViewMode,
@@ -102,6 +119,30 @@ export function WorkspaceTabsBar({
   onImportPdf,
   onToggleCompareMode
 }: WorkspaceTabsBarProps): React.JSX.Element {
+  const [tempBusy, setTempBusy] = useState<'promote' | 'discard' | null>(null)
+  const isViewingWebTab = activeWebTabId !== null
+  const totalTabCount = openTabs.length + webTabs.length
+
+  const handlePromoteTemp = async (): Promise<void> => {
+    if (!activeDocument?.isTemporary || !onPromoteTemporaryDocument || tempBusy) return
+    setTempBusy('promote')
+    try {
+      await onPromoteTemporaryDocument(activeDocument.id)
+    } finally {
+      setTempBusy(null)
+    }
+  }
+
+  const handleDiscardTemp = async (): Promise<void> => {
+    if (!activeDocument?.isTemporary || !onDiscardTemporaryDocument || tempBusy) return
+    setTempBusy('discard')
+    try {
+      await onDiscardTemporaryDocument(activeDocument.id)
+    } finally {
+      setTempBusy(null)
+    }
+  }
+
   return (
     <div className="workspace-tabs" data-testid="pdf-tab-strip" role="tablist" aria-label="已打开的文献标签页">
       <div className="workspace-tabs__list">
@@ -109,8 +150,8 @@ export function WorkspaceTabsBar({
           const matchingIndices = resolvedPanes
             .map((item, idx) => (item.document.id === tab.id ? idx : -1))
             .filter(idx => idx >= 0)
-          const isPrimaryTab = matchingIndices.includes(0)
-          const isAnyPaneTab = matchingIndices.length > 0
+          const isPrimaryTab = !isViewingWebTab && matchingIndices.includes(0)
+          const isAnyPaneTab = !isViewingWebTab && matchingIndices.length > 0
           const tabTitle = tab.displayTitle || tab.originalFilename
           const badgeText =
             resolvedPanes.length >= 2 && matchingIndices.length > 0
@@ -157,7 +198,7 @@ export function WorkspaceTabsBar({
                   </span>
                 ) : null}
               </button>
-              {hasSelectedDocument ? (
+              {hasSelectedDocument && !isViewingWebTab ? (
                 <button
                   type="button"
                   className="workspace-tab__icon"
@@ -169,24 +210,65 @@ export function WorkspaceTabsBar({
                   ◫
                 </button>
               ) : null}
-              {openTabs.length > 1 || isCompareMode || Boolean(tab.isTemporary) ? (
-                <button
-                  type="button"
-                  className="workspace-tab__icon"
-                  data-testid={`pdf-tab-close-${tab.id}`}
-                  aria-label={`关闭标签页 ${tab.originalFilename}`}
-                  title="关闭标签"
-                  onClick={() => onCloseTab(tab.id)}
-                >
-                  ×
-                </button>
-              ) : null}
+              <button
+                type="button"
+                className="workspace-tab__icon"
+                data-testid={`pdf-tab-close-${tab.id}`}
+                aria-label={`关闭标签页 ${tab.originalFilename}`}
+                title="关闭标签"
+                onClick={() => onCloseTab(tab.id)}
+              >
+                ×
+              </button>
+            </div>
+          )
+        })}
+        {webTabs.map(webTab => {
+          const isActive = activeWebTabId === webTab.id
+          const webBadge =
+            webTab.status === 'downloading'
+              ? '获取中'
+              : webTab.temporary
+                ? '网页·临时'
+                : '网页验证'
+          return (
+            <div
+              key={webTab.id}
+              className={`workspace-tab workspace-tab--web${isActive ? ' is-primary' : ''}`}
+              data-testid={`web-tab-${webTab.id}`}
+            >
+              <button
+                type="button"
+                role="tab"
+                className="workspace-tab__select"
+                aria-selected={isActive}
+                title={`${webTab.title} (${webTab.currentUrl})`}
+                onClick={() => onSelectWebTab?.(webTab.id)}
+              >
+                <span className="workspace-tab__web-badge">{webBadge}</span>
+                <span className="workspace-tab__title">{webTab.title}</span>
+              </button>
+              <button
+                type="button"
+                className="workspace-tab__icon"
+                data-testid={`web-tab-close-${webTab.id}`}
+                aria-label={`关闭内嵌网页标签 ${webTab.title}`}
+                title="关闭网页标签"
+                onClick={() => onCloseWebTab?.(webTab.id)}
+              >
+                ×
+              </button>
             </div>
           )
         })}
       </div>
       <div className="workspace-tabs__actions" role="toolbar" aria-label="PDF 阅读工具栏" title={shownTitle || undefined}>
-        {hasSelectedDocument && !isCompareMode ? (
+        {isViewingWebTab ? (
+          <span className="workspace-tabs__web-pill" data-testid="web-tab-sandbox-badge">
+            主窗口内嵌隔离网页
+          </span>
+        ) : null}
+        {!isViewingWebTab && hasSelectedDocument && !isCompareMode ? (
           <>
             <button
               type="button"
@@ -411,7 +493,36 @@ export function WorkspaceTabsBar({
             ) : null}
           </>
         ) : null}
-        {hasSelectedDocument ? (
+        {!isViewingWebTab && activeDocument?.isTemporary && (onPromoteTemporaryDocument || onDiscardTemporaryDocument) ? (
+          <div className="workspace-tabs__temp-actions" data-testid="temp-doc-banner" role="group" aria-label="临时阅览操作">
+            {onPromoteTemporaryDocument ? (
+              <button
+                type="button"
+                className="translation-header__btn translation-header__btn--primary workspace-tabs__temp-promote"
+                data-testid="temp-banner-promote-btn"
+                title="收入正式文献库（退出不清理，保留已生成的译文、批注与 AI 对话）"
+                disabled={tempBusy !== null}
+                onClick={() => void handlePromoteTemp()}
+              >
+                {tempBusy === 'promote' ? '收入中…' : '收入文献库'}
+              </button>
+            ) : null}
+            {onDiscardTemporaryDocument ? (
+              <button
+                type="button"
+                className="workspace-tabs__temp-discard"
+                data-testid="temp-banner-discard-btn"
+                aria-label="移出当前临时阅览"
+                title="关闭并清理此临时阅览文件"
+                disabled={tempBusy !== null}
+                onClick={() => void handleDiscardTemp()}
+              >
+                {tempBusy === 'discard' ? '移出中…' : '移出'}
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+        {!isViewingWebTab && hasSelectedDocument ? (
           <button
             type="button"
             className={isCompareMode ? 'workspace-compare-toggle is-active' : 'workspace-compare-toggle'}
@@ -421,6 +532,18 @@ export function WorkspaceTabsBar({
             onClick={onToggleCompareMode}
           >
             {isCompareMode ? `退出多开 (${resolvedPanes.length})` : '并排多开'}
+          </button>
+        ) : null}
+        {totalTabCount >= 2 || isCompareMode ? (
+          <button
+            type="button"
+            className="workspace-tabs__close-all"
+            data-testid="pdf-tabs-close-all-btn"
+            aria-label="关闭当前所有 PDF"
+            title="关闭当前所有已打开的 PDF（文献仍保留在左侧库中）"
+            onClick={onCloseAllTabs}
+          >
+            关闭全部
           </button>
         ) : null}
       </div>

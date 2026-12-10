@@ -16,6 +16,7 @@ import type {
   AiChatContextDocument,
   AiChatMessageRecord,
   AiChatScope,
+  AiMessageCitation,
   AiResearchSkillId,
   CustomAiSkillRecord,
   DocumentRecord
@@ -34,9 +35,60 @@ import { parseRelatedPapersFromContent } from '../../../../shared/related-papers
 import { MarkdownMessage } from './MarkdownMessage'
 import { PptPreviewModal } from './PptPreviewModal'
 import { RelatedPapersCards } from './RelatedPapersCards'
+import type { PendingWebImportItem } from '../library/pending-web-imports'
 import type { SkillSamplingMode, SkillSamplingOptions } from './skill-context'
+import {
+  buildPendingSkillUserLabel,
+  computeFirstLineCenterScrollTop,
+  formatChatBubbleMetaLabel,
+  shouldShowAiChatEmptyState,
+  type FailedUserChatTurn,
+  type PendingUserChatMessage
+} from './ai-chat-messages'
+
+function measureAssistantFirstLineBox(bubbleEl: HTMLElement): { top: number; height: number } | null {
+  const walker = document.createTreeWalker(bubbleEl, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      const parent = node.parentElement
+      if (!parent) return NodeFilter.FILTER_REJECT
+      if (parent.closest('.ai-chat-bubble__meta, .ai-chat-bubble__quote, .ai-chat-ppt-card')) {
+        return NodeFilter.FILTER_REJECT
+      }
+      return /\S/.test(node.textContent ?? '') ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP
+    }
+  })
+  const firstTextNode = walker.nextNode()
+  if (firstTextNode) {
+    const raw = firstTextNode.textContent ?? ''
+    const start = raw.search(/\S/)
+    if (start >= 0) {
+      const end = Math.min(raw.length, start + 16)
+      const range = document.createRange()
+      range.setStart(firstTextNode, start)
+      range.setEnd(firstTextNode, end)
+      for (const rect of range.getClientRects()) {
+        if (rect.width > 0 && rect.height > 0) {
+          return { top: rect.top, height: rect.height }
+        }
+      }
+    }
+  }
+  const fallbackEl =
+    bubbleEl.querySelector<HTMLElement>('.ai-md > :first-child, .ai-related-cards, .ai-chat-bubble__content') ??
+    bubbleEl
+  const rect = fallbackEl.getBoundingClientRect()
+  if (rect.height <= 0) return null
+  return { top: rect.top, height: Math.min(rect.height, 20) }
+}
 
 export type AiChatDockMode = 'floating' | 'dock-right' | 'dock-left'
+export interface AiChatDockMetrics {
+  open: boolean
+  dockMode: AiChatDockMode
+  drawerExpanded: boolean
+  dockWidth: number
+  hasModalOverlay: boolean
+}
 type ActivePopover = null | 'scope' | 'more' | 'skills' | 'sampling'
 
 export interface AiChatWidgetProps {
@@ -51,9 +103,11 @@ export interface AiChatWidgetProps {
   pendingQuote: string | null
   libraryDocuments?: readonly DocumentRecord[]
   temporaryDocuments?: readonly DocumentRecord[]
+  pendingWebImports?: readonly PendingWebImportItem[]
   onClearPendingQuote(): void
   onChangeDockMode(mode: AiChatDockMode): void
   onToggleDrawerExpanded(): void
+  onDockMetricsChange?(metrics: AiChatDockMetrics): void
   onFocusPaneAtPoint?(clientX: number, clientY: number): void
   onSelectPaneId?(paneId: string): void
   onClose(): void
@@ -64,10 +118,14 @@ export interface AiChatWidgetProps {
     url: string
     title: string
     temporary: boolean
-  }): Promise<{ ok: boolean; status?: string; viaAuthWindow?: boolean; error?: string }>
+    meta?: string
+  }): Promise<{ ok: boolean; status?: string; viaAuthWindow?: boolean; pendingId?: string; error?: string }>
   onOpenLocalDocument?(docId: string): void
   onPromoteTemporaryDocument?(docId: string): Promise<void>
+  onVerifyPendingImport?(pendingId: string): void
   onJumpToPage?(pageNumber: number): void
+  onJumpToCitation?(citation: AiMessageCitation, matchedQuoteText?: string): void
+  onPrepareRagIndex?(scope: AiChatScope): Promise<void>
   onSaveReplyAsNote?(input: { quoteText: string; note: string; pageNumber?: number }): Promise<boolean>
   onUsageMutated?(): void
 }
@@ -132,9 +190,11 @@ export function AiChatWidget({
   pendingQuote,
   libraryDocuments,
   temporaryDocuments,
+  pendingWebImports,
   onClearPendingQuote,
   onChangeDockMode,
   onToggleDrawerExpanded,
+  onDockMetricsChange,
   onFocusPaneAtPoint,
   onSelectPaneId,
   onClose,
@@ -144,7 +204,10 @@ export function AiChatWidget({
   onOpenRecommendedPaper,
   onOpenLocalDocument,
   onPromoteTemporaryDocument,
+  onVerifyPendingImport,
   onJumpToPage,
+  onJumpToCitation,
+  onPrepareRagIndex,
   onSaveReplyAsNote,
   onUsageMutated
 }: AiChatWidgetProps): React.JSX.Element | null {
@@ -169,6 +232,10 @@ export function AiChatWidget({
     error: string | null
   } | null>(null)
   const [streamingText, setStreamingText] = useState('')
+  const [streamingCitations, setStreamingCitations] = useState<AiMessageCitation[]>([])
+  const [pendingUserMessage, setPendingUserMessage] = useState<PendingUserChatMessage | null>(null)
+  const [failedTurns, setFailedTurns] = useState<FailedUserChatTurn[]>([])
+  const [pendingCenterAssistantId, setPendingCenterAssistantId] = useState<string | null>(null)
   const [elapsedSec, setElapsedSec] = useState(0)
   const [samplingMode, setSamplingMode] = useState<SkillSamplingMode>('full-balanced')
   const [customPageRange, setCustomPageRange] = useState('1-3, 6-9')
@@ -190,10 +257,25 @@ export function AiChatWidget({
     }
   })
   const [snapPreview, setSnapPreview] = useState<'dock-left' | 'dock-right' | null>(null)
+  const hasModalOverlay = previewDeckMsgId !== null || customSkillEditor !== null
+
+  useEffect(() => {
+    onDockMetricsChange?.({
+      open,
+      dockMode,
+      drawerExpanded,
+      dockWidth,
+      hasModalOverlay
+    })
+  }, [onDockMetricsChange, open, dockMode, drawerExpanded, dockWidth, hasModalOverlay])
 
   const overlayRef = useRef<HTMLDivElement | null>(null)
   const widgetRef = useRef<HTMLDivElement | null>(null)
+  const messagesContainerRef = useRef<HTMLDivElement | null>(null)
   const messagesEndRef = useRef<HTMLDivElement | null>(null)
+  const needsInitialScrollRef = useRef(true)
+  const sessionKeyRef = useRef(sessionKey)
+  sessionKeyRef.current = sessionKey
   const activeRequestIdRef = useRef<string | null>(null)
   const suppressScopeClickRef = useRef(false)
   const dragRef = useRef<{
@@ -239,24 +321,95 @@ export function AiChatWidget({
   }, [open, loadHistory, loadCustomSkills])
 
   useEffect(() => {
+    setPendingCenterAssistantId(null)
     if (!open) {
       setOpenPopover(null)
+      needsInitialScrollRef.current = true
+      return
     }
-  }, [open])
+    needsInitialScrollRef.current = true
+  }, [open, sessionKey])
 
   useEffect(() => {
-    if (!open || !drawerExpanded) return
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
-  }, [open, drawerExpanded, messages.length, streamingText])
+    if (
+      !open ||
+      !drawerExpanded ||
+      !needsInitialScrollRef.current ||
+      messages.length === 0 ||
+      sending ||
+      Boolean(runningSkill) ||
+      pendingCenterAssistantId !== null
+    ) {
+      return
+    }
+    needsInitialScrollRef.current = false
+    const rafId = window.requestAnimationFrame(() => {
+      messagesEndRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' })
+    })
+    return () => window.cancelAnimationFrame(rafId)
+  }, [open, drawerExpanded, sessionKey, messages, sending, runningSkill, pendingCenterAssistantId])
+
+  useEffect(() => {
+    if (!open || !drawerExpanded || !pendingUserMessage || pendingUserMessage.sessionKey !== sessionKey) return
+    const targetId = pendingUserMessage.id
+    const rafId = window.requestAnimationFrame(() => {
+      const container = messagesContainerRef.current
+      if (!container) return
+      const escapedId = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(targetId) : targetId
+      container
+        .querySelector<HTMLElement>(`[data-pending-user-id="${escapedId}"]`)
+        ?.scrollIntoView({ behavior: 'auto', block: 'nearest' })
+    })
+    return () => window.cancelAnimationFrame(rafId)
+  }, [open, drawerExpanded, sessionKey, pendingUserMessage])
+
+  useEffect(() => {
+    if (!open || !drawerExpanded || !pendingCenterAssistantId) return
+    const targetId = pendingCenterAssistantId
+    const rafId = window.requestAnimationFrame(() => {
+      const container = messagesContainerRef.current
+      if (!container) return
+      const escapedId = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(targetId) : targetId
+      const bubbleEl = container.querySelector<HTMLElement>(`[data-message-id="${escapedId}"]`)
+      if (!bubbleEl) return
+      const firstLine = measureAssistantFirstLineBox(bubbleEl)
+      if (!firstLine) {
+        setPendingCenterAssistantId(null)
+        return
+      }
+      const containerRect = container.getBoundingClientRect()
+      const targetTop = computeFirstLineCenterScrollTop({
+        containerTop: containerRect.top,
+        containerHeight: container.clientHeight,
+        scrollTop: container.scrollTop,
+        scrollHeight: container.scrollHeight,
+        firstLineTop: firstLine.top,
+        firstLineHeight: firstLine.height
+      })
+      container.scrollTo({ top: targetTop, behavior: 'smooth' })
+      setPendingCenterAssistantId(null)
+    })
+    return () => window.cancelAnimationFrame(rafId)
+  }, [open, drawerExpanded, pendingCenterAssistantId, messages])
 
   useEffect(() => {
     if (!open) return
     return window.paperflow.onAiChatStream(event => {
       if (activeRequestIdRef.current && event.requestId === activeRequestIdRef.current) {
         setStreamingText(event.fullText)
+        if (event.citations && event.citations.length > 0) {
+          setStreamingCitations(event.citations)
+        }
       }
     })
   }, [open])
+
+  const effectiveScope: AiChatScope = !activeDocument && scope !== 'free' ? 'free' : scope
+
+  useEffect(() => {
+    if (!open || !activeDocument || effectiveScope === 'free' || !onPrepareRagIndex) return
+    void onPrepareRagIndex(effectiveScope).catch(() => {})
+  }, [open, activeDocument, effectiveScope, onPrepareRagIndex])
 
   useEffect(() => {
     if (!sending && !runningSkill) {
@@ -328,8 +481,6 @@ export function AiChatWidget({
   }, [open, openPopover])
 
   if (!open) return null
-
-  const effectiveScope: AiChatScope = !activeDocument && scope !== 'free' ? 'free' : scope
 
   const getStageSize = (): { width: number; height: number } => {
     const rect = overlayRef.current?.getBoundingClientRect()
@@ -506,38 +657,78 @@ export function AiChatWidget({
     }
   }
 
-  const handleSend = async (customQuestion?: string, opts?: { quoteOverride?: string }): Promise<void> => {
+  const handleSend = async (customQuestion?: string, opts?: { quoteOverride?: string | null }): Promise<void> => {
     const q = (customQuestion ?? draft).trim()
     if (!q || q === '/' || sending || runningSkill) return
     const reqId = `chat-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+    const requestSessionKey = sessionKey
+    const hasQuoteOverride = Boolean(opts && 'quoteOverride' in opts)
+    const activeQuote = hasQuoteOverride ? (opts?.quoteOverride ?? undefined) : (pendingQuote ?? undefined)
     activeRequestIdRef.current = reqId
+    needsInitialScrollRef.current = false
     setOpenPopover(null)
     setStreamingText('')
+    setStreamingCitations([])
+    setPendingUserMessage({
+      id: reqId,
+      sessionKey: requestSessionKey,
+      content: q,
+      ...(activeQuote ? { quoteText: activeQuote } : {})
+    })
     setSending(true)
     setError(null)
     if (!customQuestion) setDraft('')
-    const activeQuote = opts?.quoteOverride !== undefined ? opts.quoteOverride : (pendingQuote ?? undefined)
     try {
+      if (effectiveScope !== 'free' && onPrepareRagIndex) {
+        await onPrepareRagIndex(effectiveScope).catch(() => {})
+      }
       const contexts = effectiveScope === 'free' ? [] : await collectContexts(effectiveScope)
       const result = await window.paperflow.sendChatMessage({
         requestId: reqId,
-        sessionKey,
+        sessionKey: requestSessionKey,
         question: q,
         scope: effectiveScope,
         quoteText: activeQuote,
         contexts
       })
-      setMessages(prev => [...prev, result.userMessage, result.assistantMessage])
-      if (opts?.quoteOverride === undefined) {
+      if (sessionKeyRef.current === requestSessionKey) {
+        setPendingUserMessage(curr => (curr?.id === reqId ? null : curr))
+        setMessages(prev => [...prev, result.userMessage, result.assistantMessage])
+        setPendingCenterAssistantId(result.assistantMessage.id)
+      }
+      if (!hasQuoteOverride) {
         onClearPendingQuote()
       }
       onUsageMutated?.()
     } catch (err: unknown) {
-      if (!customQuestion) setDraft(q)
-      setError(err instanceof Error ? err.message : String(err))
+      const errMsg = err instanceof Error ? err.message : String(err)
+      const isCancelled = /已取消/.test(errMsg)
+      setPendingUserMessage(curr => (curr?.id === reqId ? null : curr))
+      setFailedTurns(prev => [
+        ...prev,
+        {
+          id: reqId,
+          sessionKey: requestSessionKey,
+          content: q,
+          ...(activeQuote ? { quoteText: activeQuote } : {}),
+          status: isCancelled ? 'cancelled' : 'error',
+          errorMessage: errMsg,
+          retryAction: {
+            kind: 'chat',
+            question: q,
+            ...(activeQuote ? { quoteText: activeQuote } : {})
+          }
+        }
+      ])
+      if (!customQuestion && !isCancelled) {
+        setDraft(curr => (curr.trim() ? curr : q))
+      }
+      setError(errMsg)
     } finally {
       activeRequestIdRef.current = null
+      setPendingUserMessage(curr => (curr?.id === reqId ? null : curr))
       setStreamingText('')
+      setStreamingCitations([])
       setSending(false)
     }
   }
@@ -558,6 +749,7 @@ export function AiChatWidget({
     setOpenPopover(null)
     await window.paperflow.clearChatMessages(sessionKey)
     setMessages([])
+    setFailedTurns(prev => prev.filter(item => item.sessionKey !== sessionKey))
     setSlideDecksByMessageId({})
     setPreviewDeckMsgId(null)
     setExportNotice(null)
@@ -569,20 +761,41 @@ export function AiChatWidget({
   ): Promise<void> => {
     if (sending || runningSkill) return
     setOpenPopover(null)
+    const requestSessionKey = sessionKey
     const targetScope: AiChatScope =
       skill === 'compare-matrix' && openPaneCount >= 2 ? 'all-open' : effectiveScope
     const reqId = `skill-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
-    activeRequestIdRef.current = reqId
-    setStreamingText('')
-    setRunningSkill(skill)
-    setError(null)
-    setExportNotice(null)
     const trimmedDraft = draft.trim()
+    const usedDraft =
+      options?.customInstructionOverride === undefined && Boolean(trimmedDraft && trimmedDraft !== '/')
     const customInstruction =
       options?.customInstructionOverride !== undefined
         ? options.customInstructionOverride
-        : (trimmedDraft && trimmedDraft !== '/' ? trimmedDraft : undefined)
+        : usedDraft
+          ? trimmedDraft
+          : undefined
+    const pendingLabel = buildPendingSkillUserLabel(skill, {
+      customSkillName: options?.customSkillName,
+      customPrompt: options?.customPrompt,
+      customInstruction
+    })
+    activeRequestIdRef.current = reqId
+    needsInitialScrollRef.current = false
+    setStreamingText('')
+    setStreamingCitations([])
+    setPendingUserMessage({
+      id: reqId,
+      sessionKey: requestSessionKey,
+      content: pendingLabel
+    })
+    setRunningSkill(skill)
+    setError(null)
+    setExportNotice(null)
+    if (usedDraft) setDraft('')
     try {
+      if (targetScope !== 'free' && skill !== 'related-papers' && skill !== 'ppt-deck' && onPrepareRagIndex) {
+        await onPrepareRagIndex(targetScope).catch(() => {})
+      }
       const samplingOpts: SkillSamplingOptions = {
         mode: samplingMode,
         ...(samplingMode === 'custom' ? { customRange: customPageRange } : {})
@@ -595,7 +808,7 @@ export function AiChatWidget({
             : await collectContexts(targetScope)
       const res = await window.paperflow.runAiSkill({
         requestId: reqId,
-        sessionKey,
+        sessionKey: requestSessionKey,
         skill,
         scope: targetScope,
         customInstruction,
@@ -607,20 +820,62 @@ export function AiChatWidget({
           : {}),
         contexts
       })
-      if (options?.customInstructionOverride === undefined && trimmedDraft) setDraft('')
-      setMessages(prev => [...prev, res.userMessage, res.assistantMessage])
+      if (sessionKeyRef.current === requestSessionKey) {
+        setPendingUserMessage(curr => (curr?.id === reqId ? null : curr))
+        setMessages(prev => [...prev, res.userMessage, res.assistantMessage])
+        setPendingCenterAssistantId(res.assistantMessage.id)
+      }
       if (res.slideDeck) {
         const deck = res.slideDeck
         setSlideDecksByMessageId(prev => ({ ...prev, [res.assistantMessage.id]: deck }))
       }
       onUsageMutated?.()
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : String(err))
+      const errMsg = err instanceof Error ? err.message : String(err)
+      const isCancelled = /已取消/.test(errMsg)
+      setPendingUserMessage(curr => (curr?.id === reqId ? null : curr))
+      setFailedTurns(prev => [
+        ...prev,
+        {
+          id: reqId,
+          sessionKey: requestSessionKey,
+          content: pendingLabel,
+          status: isCancelled ? 'cancelled' : 'error',
+          errorMessage: errMsg,
+          retryAction: {
+            kind: 'skill',
+            skill,
+            ...(options?.customSkillName ? { customSkillName: options.customSkillName } : {}),
+            ...(options?.customPrompt ? { customPrompt: options.customPrompt } : {}),
+            ...(customInstruction !== undefined ? { customInstructionOverride: customInstruction } : {})
+          }
+        }
+      ])
+      if (usedDraft && !isCancelled) {
+        setDraft(curr => (curr.trim() ? curr : trimmedDraft))
+      }
+      setError(errMsg)
     } finally {
       activeRequestIdRef.current = null
+      setPendingUserMessage(curr => (curr?.id === reqId ? null : curr))
       setStreamingText('')
+      setStreamingCitations([])
       setRunningSkill(null)
     }
+  }
+
+  const handleRetryFailedTurn = async (turn: FailedUserChatTurn): Promise<void> => {
+    if (sending || runningSkill) return
+    setFailedTurns(prev => prev.filter(item => item.id !== turn.id))
+    if (turn.retryAction.kind === 'chat') {
+      await handleSend(turn.retryAction.question, { quoteOverride: turn.retryAction.quoteText ?? null })
+      return
+    }
+    await handleRunSkill(turn.retryAction.skill, {
+      customSkillName: turn.retryAction.customSkillName,
+      customPrompt: turn.retryAction.customPrompt,
+      customInstructionOverride: turn.retryAction.customInstructionOverride
+    })
   }
 
   const handleSaveCustomSkillTemplate = async (): Promise<void> => {
@@ -830,6 +1085,10 @@ export function AiChatWidget({
       : samplingMode === 'custom'
         ? `P.${customPageRange.trim() || '自定义'}`
         : '全篇均衡'
+
+  const visiblePendingUserMessage =
+    pendingUserMessage?.sessionKey === sessionKey ? pendingUserMessage : null
+  const visibleFailedTurns = failedTurns.filter(turn => turn.sessionKey === sessionKey)
 
   return (
     <div className="reading-stage-overlay" ref={overlayRef} data-testid="ai-chat-overlay">
@@ -1083,8 +1342,18 @@ export function AiChatWidget({
                   </div>
                 ) : null}
 
-                <div className="ai-chat-messages" data-testid="ai-chat-messages">
-                  {messages.length === 0 ? (
+                <div
+                  ref={messagesContainerRef}
+                  className="ai-chat-messages"
+                  data-testid="ai-chat-messages"
+                >
+                  {shouldShowAiChatEmptyState({
+                    messageCount: messages.length,
+                    hasPendingUserMessage: Boolean(visiblePendingUserMessage),
+                    failedTurnCount: visibleFailedTurns.length,
+                    sending,
+                    runningSkill
+                  }) ? (
                     <div className="ai-chat-empty">
                       <div className="ai-chat-empty__lead">
                         <strong>{activeDocument ? '当前文献助手' : '通用学术助手'}</strong>
@@ -1164,8 +1433,8 @@ export function AiChatWidget({
                         </button>
                       </div>
                     </div>
-                  ) : (
-                    messages.map((msg, msgIdx) => {
+                  ) : null}
+                  {messages.map((msg, msgIdx) => {
                       const slideDeck = slideDecksByMessageId[msg.id]
                       const parsedRelated =
                         msg.role === 'assistant' ? parseRelatedPapersFromContent(msg.content) : null
@@ -1174,31 +1443,49 @@ export function AiChatWidget({
                           key={msg.id}
                           className={`ai-chat-bubble ${msg.role === 'user' ? 'ai-chat-bubble--user' : 'ai-chat-bubble--assistant'}`}
                           data-testid={`ai-chat-msg-${msg.role}`}
+                          data-message-id={msg.id}
                         >
                           {msg.quoteText ? <div className="ai-chat-bubble__quote">“{msg.quoteText}”</div> : null}
                           {msg.role === 'assistant' ? (
                             parsedRelated?.payload ? (
                               <>
                                 {parsedRelated.textBefore ? (
-                                  <MarkdownMessage content={parsedRelated.textBefore} onJumpToPage={onJumpToPage} />
+                                  <MarkdownMessage
+                                    content={parsedRelated.textBefore}
+                                    citations={msg.citations}
+                                    onJumpToPage={onJumpToPage}
+                                    onJumpToCitation={onJumpToCitation}
+                                  />
                                 ) : null}
                                 <RelatedPapersCards
                                   payload={parsedRelated.payload}
                                   libraryDocuments={libraryDocuments}
                                   temporaryDocuments={temporaryDocuments}
+                                  pendingWebImports={pendingWebImports}
                                   onOpenRecommendedPaper={onOpenRecommendedPaper}
                                   onOpenLocalDocument={onOpenLocalDocument}
                                   onPromoteTemporaryDocument={onPromoteTemporaryDocument}
+                                  onVerifyPendingImport={onVerifyPendingImport}
                                 />
                                 {parsedRelated.textAfter ? (
-                                  <MarkdownMessage content={parsedRelated.textAfter} onJumpToPage={onJumpToPage} />
+                                  <MarkdownMessage
+                                    content={parsedRelated.textAfter}
+                                    citations={msg.citations}
+                                    onJumpToPage={onJumpToPage}
+                                    onJumpToCitation={onJumpToCitation}
+                                  />
                                 ) : null}
                               </>
                             ) : (
-                              <MarkdownMessage content={msg.content} onJumpToPage={onJumpToPage} />
+                              <MarkdownMessage
+                                content={msg.content}
+                                citations={msg.citations}
+                                onJumpToPage={onJumpToPage}
+                                onJumpToCitation={onJumpToCitation}
+                              />
                             )
                           ) : (
-                            <div>{msg.content}</div>
+                            <div className="ai-chat-bubble__content">{msg.content}</div>
                           )}
                           {slideDeck ? (
                             <div className="ai-chat-ppt-card" data-testid="ai-chat-ppt-card">
@@ -1224,7 +1511,7 @@ export function AiChatWidget({
                             </div>
                           ) : null}
                           <div className="ai-chat-bubble__meta">
-                            <span>{msg.contextSummary || (msg.role === 'assistant' ? 'AI 回复' : '我')}</span>
+                            <span>{formatChatBubbleMetaLabel(msg.role, msg.contextSummary)}</span>
                             {msg.role === 'assistant' ? (
                               <span className="ai-chat-bubble__actions">
                                 {activeDocument && onSaveReplyAsNote ? (
@@ -1272,8 +1559,63 @@ export function AiChatWidget({
                           </div>
                         </div>
                       )
-                    })
-                  )}
+                    })}
+                  {visibleFailedTurns.map(turn => (
+                    <div
+                      key={turn.id}
+                      className="ai-chat-bubble ai-chat-bubble--user ai-chat-bubble--user-failed"
+                      data-testid="ai-chat-msg-user"
+                      data-status={turn.status}
+                    >
+                      {turn.quoteText ? <div className="ai-chat-bubble__quote">“{turn.quoteText}”</div> : null}
+                      <div className="ai-chat-bubble__content">{turn.content}</div>
+                      <div className="ai-chat-bubble__meta">
+                        <span>
+                          {formatChatBubbleMetaLabel(
+                            'user',
+                            undefined,
+                            turn.status === 'cancelled' ? '已停止生成' : '发送失败'
+                          )}
+                        </span>
+                        <span className="ai-chat-bubble__actions">
+                          <button
+                            type="button"
+                            className="ai-chat-bubble__copy"
+                            data-testid="ai-chat-retry-failed-btn"
+                            disabled={sending || Boolean(runningSkill)}
+                            onClick={() => void handleRetryFailedTurn(turn)}
+                          >
+                            重发
+                          </button>
+                          <button
+                            type="button"
+                            className="ai-chat-bubble__copy"
+                            data-testid="ai-chat-dismiss-failed-btn"
+                            onClick={() => setFailedTurns(prev => prev.filter(item => item.id !== turn.id))}
+                          >
+                            移除
+                          </button>
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                  {visiblePendingUserMessage ? (
+                    <div
+                      key={visiblePendingUserMessage.id}
+                      className="ai-chat-bubble ai-chat-bubble--user"
+                      data-testid="ai-chat-msg-user"
+                      data-pending="true"
+                      data-pending-user-id={visiblePendingUserMessage.id}
+                    >
+                      {visiblePendingUserMessage.quoteText ? (
+                        <div className="ai-chat-bubble__quote">“{visiblePendingUserMessage.quoteText}”</div>
+                      ) : null}
+                      <div className="ai-chat-bubble__content">{visiblePendingUserMessage.content}</div>
+                      <div className="ai-chat-bubble__meta">
+                        <span>{formatChatBubbleMetaLabel('user', undefined, '发送中…')}</span>
+                      </div>
+                    </div>
+                  ) : null}
                   {sending || runningSkill ? (
                     <div
                       className="ai-chat-bubble ai-chat-bubble--assistant"
@@ -1281,7 +1623,12 @@ export function AiChatWidget({
                       data-testid={streamingText ? 'ai-chat-streaming-bubble' : undefined}
                     >
                       {streamingText ? (
-                        <MarkdownMessage content={streamingText} onJumpToPage={onJumpToPage} />
+                        <MarkdownMessage
+                          content={streamingText}
+                          citations={streamingCitations}
+                          onJumpToPage={onJumpToPage}
+                          onJumpToCitation={onJumpToCitation}
+                        />
                       ) : (
                         <div>
                           {runningSkill === 'ppt-deck'
@@ -1307,11 +1654,25 @@ export function AiChatWidget({
                     </div>
                   ) : null}
                   <div ref={messagesEndRef} />
+                  {messages.length > 0 ? <div className="ai-chat-messages__tail-spacer" aria-hidden="true" /> : null}
                 </div>
 
                 {pendingQuote ? (
                   <div className="ai-chat-quote-pill">
                     <span title={pendingQuote}>引用片段：{pendingQuote}</span>
+                    <button
+                      type="button"
+                      className="ai-chat-quote-pill__action"
+                      data-testid="ai-chat-explain-quote-btn"
+                      disabled={sending || Boolean(runningSkill)}
+                      onClick={() =>
+                        void handleSend(
+                          '请结合论文原文详细解释我选中的这句话，直接引用原文关键语句并标注引用依据。'
+                        )
+                      }
+                    >
+                      解读此句
+                    </button>
                     <button type="button" onClick={onClearPendingQuote} aria-label="移除引用片段">
                       ×
                     </button>

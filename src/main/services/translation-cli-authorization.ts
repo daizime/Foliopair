@@ -33,8 +33,30 @@ function configDigest(config: CliConfiguration): string {
 // 默认占位符参与持久化授权指纹，确认对话框使用当前展示名。
 export function cliArgumentTemplate(config: CliConfiguration, outputPath = '<Foliopair 临时输出文件>'): string[] {
   if (config.preset === 'codex') {
-    return ['exec', '--skip-git-repo-check', '--sandbox', 'read-only', '--ephemeral', '-o', outputPath,
-      ...(config.model ? ['-m', config.model] : []), ...config.extraArgs, '-']
+    // 禁用个人桌面配置中的 MCP/插件/通知钩子与高思考档，同时保留用户自定义 model_provider 等配置；
+    // 用户在 extraArgs 中显式传入同名 -c 覆盖项时，位于后方会优先覆盖默认项。
+    return [
+      'exec',
+      '--skip-git-repo-check',
+      '--sandbox',
+      'read-only',
+      '--ephemeral',
+      '-c',
+      'approval_policy=never',
+      '-c',
+      'model_reasoning_effort=low',
+      '-c',
+      'notify=[]',
+      '-c',
+      'mcp_servers={}',
+      '-c',
+      'features.plugins=false',
+      '-o',
+      outputPath,
+      ...(config.model ? ['-m', config.model] : []),
+      ...config.extraArgs,
+      '-'
+    ]
   }
   if (config.preset === 'gemini') return [...(config.model ? ['-m', config.model] : []), ...config.extraArgs]
   return [...config.extraArgs]

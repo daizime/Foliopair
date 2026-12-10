@@ -34,18 +34,13 @@ import {
   isTranslatableBlock,
   resolveMirrorDragSelection,
   resolveOverlayBlockGeometries,
-  splitTextWithInlineFormulas
+  splitTextWithInlineFormulas,
+  type TargetSentenceHover,
+  type TargetSentenceSelection
 } from './sentence-alignment'
 import './translation.css'
 
-export interface TargetSentenceSelection {
-  pageNumber: number
-  sentenceIds: string[]
-  blockKeys: string[]
-  sourceRects: PageRect[]
-  selectedText?: string
-  toggleIfSame?: boolean
-}
+export type { TargetSentenceHover, TargetSentenceSelection }
 
 export interface BatchQueueProgress {
   currentPage: number
@@ -74,10 +69,14 @@ export interface TranslationPanelProps {
   scrollRef?: (element: HTMLDivElement | null) => void
   activePageNumber: number | null
   activeSentenceIds: ReadonlySet<string>
+  hoveredPageNumber?: number | null
+  hoveredSentenceIds?: ReadonlySet<string>
   onSelectTargetSentences?(selection: TargetSentenceSelection | null): void
+  onHoverTargetSentences?(hover: TargetSentenceHover | null): void
   onChangeSplitRatio?(ratio: number | null): void
   onZoomDelta?(delta: number): void
   getSplitDragContext?: () => { leftWidth: number; rightWidth: number } | null
+  showHeaderSpacer?: boolean
   bottomPill?: React.ReactNode
   splitDropActive?: boolean
   onDragOverSplitTarget?(event: DragEvent<HTMLElement>): void
@@ -328,8 +327,11 @@ interface OverlayPageContentProps {
   retranslatingBlockKeys?: ReadonlySet<string>
   isActivePage: boolean
   activeSentenceIds: ReadonlySet<string>
+  isHoveredPage: boolean
+  hoveredSentenceIds?: ReadonlySet<string>
   suppressNextClickRef: MutableRefObject<boolean>
   onSelectTargetSentences?(selection: TargetSentenceSelection | null): void
+  onHoverTargetSentences?(hover: TargetSentenceHover | null): void
   onRetranslateBlock?(pageNumber: number, blockKey: string): void
   onEditBlockTranslation?(pageNumber: number, blockKey: string, sourceHash: string, translatedText: string): Promise<void>
 }
@@ -355,8 +357,11 @@ const OverlayPageContent = memo(function OverlayPageContent({
   retranslatingBlockKeys,
   isActivePage,
   activeSentenceIds,
+  isHoveredPage,
+  hoveredSentenceIds,
   suppressNextClickRef,
   onSelectTargetSentences,
+  onHoverTargetSentences,
   onRetranslateBlock,
   onEditBlockTranslation
 }: OverlayPageContentProps): React.JSX.Element {
@@ -368,6 +373,12 @@ const OverlayPageContent = memo(function OverlayPageContent({
     startClientY: number
     startDisplayPoint: PagePoint
     active: boolean
+    lastMatched: {
+      pageNumber: number
+      sentenceIds: string[]
+      blockKeys: string[]
+      sourceRects: PageRect[]
+    } | null
   } | null>(null)
   const [marqueeBox, setMarqueeBox] = useState<PageRect | null>(null)
   const [editingBlock, setEditingBlock] = useState<EditingBlockState | null>(null)
@@ -590,7 +601,8 @@ const OverlayPageContent = memo(function OverlayPageContent({
       startClientX: event.clientX,
       startClientY: event.clientY,
       startDisplayPoint,
-      active: false
+      active: false,
+      lastMatched: null
     }
   }
 
@@ -600,6 +612,7 @@ const OverlayPageContent = memo(function OverlayPageContent({
     if (!drag.active) {
       if (Math.hypot(event.clientX - drag.startClientX, event.clientY - drag.startClientY) < 5) return
       drag.active = true
+      onHoverTargetSentences?.(null)
       window.getSelection()?.removeAllRanges()
       if (!event.currentTarget.hasPointerCapture(event.pointerId)) {
         event.currentTarget.setPointerCapture(event.pointerId)
@@ -623,12 +636,17 @@ const OverlayPageContent = memo(function OverlayPageContent({
     }
 
     if (matched) {
-      onSelectTargetSentences?.({
+      drag.lastMatched = {
         pageNumber: matched.pageNumber,
         sentenceIds: matched.sentenceIds,
         blockKeys: matched.blockKeys,
-        sourceRects: matched.sourceRects,
-        toggleIfSame: false
+        sourceRects: matched.sourceRects
+      }
+      onSelectTargetSentences?.({
+        ...drag.lastMatched,
+        toggleIfSame: false,
+        interaction: 'selection',
+        commit: false
       })
     }
   }
@@ -637,17 +655,40 @@ const OverlayPageContent = memo(function OverlayPageContent({
     const drag = mirrorDragRef.current
     if (!drag || drag.pointerId !== event.pointerId) return
     const wasActive = drag.active
+    const lastMatched = drag.lastMatched
     mirrorDragRef.current = null
     setMarqueeBox(null)
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId)
     }
     if (wasActive) {
+      if (lastMatched) {
+        onSelectTargetSentences?.({
+          ...lastMatched,
+          toggleIfSame: false,
+          interaction: 'selection',
+          commit: true
+        })
+      }
       suppressNextClickRef.current = true
       window.setTimeout(() => {
         suppressNextClickRef.current = false
       }, 0)
     }
+  }
+
+  const emitSentenceHoverEnter = (
+    event: ReactPointerEvent<HTMLElement>,
+    hover: TargetSentenceHover
+  ): void => {
+    if (event.buttons !== 0 || mirrorDragRef.current?.active) return
+    onHoverTargetSentences?.(hover)
+  }
+
+  const handleSentenceHoverLeave = (event: ReactPointerEvent<HTMLElement>): void => {
+    const next = event.relatedTarget instanceof Element ? event.relatedTarget : null
+    if (next?.closest('.translation-overlay-sentence, .translation-mirror-sentence')) return
+    onHoverTargetSentences?.(null)
   }
 
   return (
@@ -701,6 +742,8 @@ const OverlayPageContent = memo(function OverlayPageContent({
           return block.sentences.map(sentence => {
             const rects = sentence.displayRects.length > 0 ? sentence.displayRects : [block.displayBounds]
             const isActive = isActivePage && activeSentenceIds.has(sentence.id)
+            const isHovered = isHoveredPage && Boolean(hoveredSentenceIds?.has(sentence.id))
+            const hoverRects = sentence.rects.length > 0 ? [...sentence.rects] : [block.bounds]
             const handleMirrorFormulaSelect = (event: { stopPropagation(): void }): void => {
               if (suppressNextClickRef.current) {
                 suppressNextClickRef.current = false
@@ -713,8 +756,10 @@ const OverlayPageContent = memo(function OverlayPageContent({
                 pageNumber: block.pageNumber,
                 sentenceIds: [sentence.id],
                 blockKeys: [blockKey],
-                sourceRects: sentence.rects.length > 0 ? [...sentence.rects] : [block.bounds],
-                toggleIfSame: true
+                sourceRects: hoverRects,
+                toggleIfSame: true,
+                interaction: 'click',
+                commit: true
               })
             }
             const nonTranslatableLabel =
@@ -731,7 +776,7 @@ const OverlayPageContent = memo(function OverlayPageContent({
                 tabIndex={0}
                 role="button"
                 aria-label={nonTranslatableLabel}
-                className={isActive ? 'translation-mirror-sentence is-active' : 'translation-mirror-sentence'}
+                className={`translation-mirror-sentence${isActive ? ' is-active' : ''}${isHovered ? ' is-hovered' : ''}`}
                 style={{
                   left: Math.max(0, r.x * scale - 1),
                   top: Math.max(0, r.y * scale - 1),
@@ -742,6 +787,14 @@ const OverlayPageContent = memo(function OverlayPageContent({
                 data-block-key={blockKey}
                 data-reading-order={sentence.order}
                 data-cross-column={sentence.crossColumn ? 'true' : undefined}
+                onPointerEnter={event =>
+                  emitSentenceHoverEnter(event, {
+                    pageNumber: block.pageNumber,
+                    sentenceIds: [sentence.id],
+                    sourceRects: hoverRects
+                  })
+                }
+                onPointerLeave={handleSentenceHoverLeave}
                 onClick={handleMirrorFormulaSelect}
                 onKeyDown={event => {
                   if (event.key === 'Enter' || event.key === ' ') {
@@ -803,7 +856,9 @@ const OverlayPageContent = memo(function OverlayPageContent({
             sentenceIds: block.sentences.map(s => s.id),
             blockKeys: [blockKey],
             sourceRects: allRects.length > 0 ? allRects : [block.bounds],
-            toggleIfSame: true
+            toggleIfSame: true,
+            interaction: 'click',
+            commit: true
           })
         }
 
@@ -828,6 +883,8 @@ const OverlayPageContent = memo(function OverlayPageContent({
               {block.sentences.map(sentence => {
                 const rects = sentence.displayRects.length > 0 ? sentence.displayRects : [block.displayBounds]
                 const isSentActive = isActivePage && activeSentenceIds.has(sentence.id)
+                const isSentHovered = isHoveredPage && Boolean(hoveredSentenceIds?.has(sentence.id))
+                const sentHoverRects = sentence.rects.length > 0 ? [...sentence.rects] : [block.bounds]
                 const handleMirrorClick = (event: { stopPropagation(): void }): void => {
                   if (suppressNextClickRef.current) {
                     suppressNextClickRef.current = false
@@ -840,8 +897,10 @@ const OverlayPageContent = memo(function OverlayPageContent({
                     pageNumber: block.pageNumber,
                     sentenceIds: [sentence.id],
                     blockKeys: [blockKey],
-                    sourceRects: sentence.rects.length > 0 ? [...sentence.rects] : [block.bounds],
-                    toggleIfSame: true
+                    sourceRects: sentHoverRects,
+                    toggleIfSame: true,
+                    interaction: 'click',
+                    commit: true
                   })
                 }
                 return rects.map((r, rIdx) => (
@@ -850,7 +909,7 @@ const OverlayPageContent = memo(function OverlayPageContent({
                     tabIndex={0}
                     role="button"
                     aria-label={`原文第 ${sentence.order} 句`}
-                    className={isSentActive ? 'translation-mirror-sentence is-active' : 'translation-mirror-sentence'}
+                    className={`translation-mirror-sentence${isSentActive ? ' is-active' : ''}${isSentHovered ? ' is-hovered' : ''}`}
                     style={{
                       left: Math.max(0, r.x * scale - 1),
                       top: Math.max(0, r.y * scale - 1),
@@ -861,6 +920,14 @@ const OverlayPageContent = memo(function OverlayPageContent({
                     data-block-key={blockKey}
                     data-reading-order={sentence.order}
                     data-cross-column={sentence.crossColumn ? 'true' : undefined}
+                    onPointerEnter={event =>
+                      emitSentenceHoverEnter(event, {
+                        pageNumber: block.pageNumber,
+                        sentenceIds: [sentence.id],
+                        sourceRects: sentHoverRects
+                      })
+                    }
+                    onPointerLeave={handleSentenceHoverLeave}
                     onClick={handleMirrorClick}
                     onKeyDown={event => {
                       if (event.key === 'Enter' || event.key === ' ') {
@@ -990,24 +1057,37 @@ const OverlayPageContent = memo(function OverlayPageContent({
               {alignment.segments.map(seg => {
                 const sourceIds = alignment.targetToSource.get(seg.index) ?? []
                 const isSegActive = isActivePage && sourceIds.some(id => activeSentenceIds.has(id))
+                const isSegHovered = isHoveredPage && sourceIds.some(id => hoveredSentenceIds?.has(id))
                 const mappedRects = sourceIds.flatMap(id => sentenceById.get(id)?.rects ?? [])
+                const hoverIds = sourceIds.length > 0 ? sourceIds : block.sentences.map(s => s.id)
+                const hoverRects = mappedRects.length > 0 ? mappedRects : [block.bounds]
                 return (
                   <span
                     key={seg.index}
-                    className={isSegActive ? 'translation-overlay-sentence is-active' : 'translation-overlay-sentence'}
+                    className={`translation-overlay-sentence${isSegActive ? ' is-active' : ''}${isSegHovered ? ' is-hovered' : ''}`}
                     data-sentence-index={seg.index}
                     data-source-sentence-ids={sourceIds.join(',')}
                     data-block-key={blockKey}
+                    onPointerEnter={event =>
+                      emitSentenceHoverEnter(event, {
+                        pageNumber: block.pageNumber,
+                        sentenceIds: hoverIds,
+                        sourceRects: hoverRects
+                      })
+                    }
+                    onPointerLeave={handleSentenceHoverLeave}
                     onClick={event => {
                       const sel = window.getSelection()
                       if (sel && !sel.isCollapsed) return
                       event.stopPropagation()
                       onSelectTargetSentences?.({
                         pageNumber: block.pageNumber,
-                        sentenceIds: sourceIds.length > 0 ? sourceIds : block.sentences.map(s => s.id),
+                        sentenceIds: hoverIds,
                         blockKeys: [blockKey],
-                        sourceRects: mappedRects.length > 0 ? mappedRects : [block.bounds],
-                        toggleIfSame: true
+                        sourceRects: hoverRects,
+                        toggleIfSame: true,
+                        interaction: 'click',
+                        commit: true
                       })
                     }}
                   >
@@ -1193,10 +1273,14 @@ export function TranslationPanel({
   scrollRef,
   activePageNumber,
   activeSentenceIds,
+  hoveredPageNumber = null,
+  hoveredSentenceIds,
   onSelectTargetSentences,
+  onHoverTargetSentences,
   onChangeSplitRatio,
   onZoomDelta,
   getSplitDragContext,
+  showHeaderSpacer = true,
   bottomPill,
   splitDropActive = false,
   onDragOverSplitTarget,
@@ -1207,11 +1291,14 @@ export function TranslationPanel({
   const panelRef = useRef<HTMLElement | null>(null)
   const [scrollContainerEl, setScrollContainerEl] = useState<HTMLDivElement | null>(null)
   const suppressNextClickRef = useRef(false)
+  const pointerDownInRightRef = useRef(false)
   const layoutsRef = useRef(layouts)
   const onSelectTargetRef = useRef(onSelectTargetSentences)
+  const onHoverTargetRef = useRef(onHoverTargetSentences)
   const onZoomDeltaRef = useRef(onZoomDelta)
   layoutsRef.current = layouts
   onSelectTargetRef.current = onSelectTargetSentences
+  onHoverTargetRef.current = onHoverTargetSentences
   onZoomDeltaRef.current = onZoomDelta
   const visiblePageNumbers = useTranslationViewport({
     root: scrollContainerEl,
@@ -1233,33 +1320,59 @@ export function TranslationPanel({
   useEffect(() => {
     if (!hasDocument || !scrollContainerEl) return
     let rafId: number | null = null
-    const syncFromRightSelection = (): void => {
+    const syncFromRightSelection = (commit: boolean): void => {
       const sel = window.getSelection()
       const matched = collectSelectedTranslatedSentences(scrollContainerEl, sel, layoutsRef.current)
       if (matched) {
-        onSelectTargetRef.current?.(matched)
+        onSelectTargetRef.current?.({
+          ...matched,
+          interaction: 'selection',
+          commit
+        })
       }
+    }
+    const onPointerDown = (event: PointerEvent): void => {
+      if (event.button !== 0) return
+      pointerDownInRightRef.current = true
+      onHoverTargetRef.current?.(null)
     }
     const onSelectionChange = (): void => {
       if (rafId !== null) window.cancelAnimationFrame(rafId)
       rafId = window.requestAnimationFrame(() => {
         rafId = null
-        syncFromRightSelection()
+        syncFromRightSelection(!pointerDownInRightRef.current)
       })
     }
-    const onMouseUp = (): void => {
+    const onWindowMouseUpOrCancel = (): void => {
+      const wasDown = pointerDownInRightRef.current
+      pointerDownInRightRef.current = false
+      const sel = window.getSelection()
+      const anchorIn = sel?.anchorNode ? scrollContainerEl.contains(sel.anchorNode) : false
+      const focusIn = sel?.focusNode ? scrollContainerEl.contains(sel.focusNode) : false
+      if (!wasDown && !anchorIn && !focusIn) return
       if (rafId !== null) {
         window.cancelAnimationFrame(rafId)
         rafId = null
       }
-      syncFromRightSelection()
+      syncFromRightSelection(true)
+    }
+    const onWindowBlur = (): void => {
+      pointerDownInRightRef.current = false
+      onHoverTargetRef.current?.(null)
     }
     document.addEventListener('selectionchange', onSelectionChange)
-    document.addEventListener('mouseup', onMouseUp)
+    scrollContainerEl.addEventListener('pointerdown', onPointerDown)
+    window.addEventListener('mouseup', onWindowMouseUpOrCancel)
+    window.addEventListener('pointercancel', onWindowMouseUpOrCancel)
+    window.addEventListener('blur', onWindowBlur)
     return () => {
+      pointerDownInRightRef.current = false
       if (rafId !== null) window.cancelAnimationFrame(rafId)
       document.removeEventListener('selectionchange', onSelectionChange)
-      document.removeEventListener('mouseup', onMouseUp)
+      scrollContainerEl.removeEventListener('pointerdown', onPointerDown)
+      window.removeEventListener('mouseup', onWindowMouseUpOrCancel)
+      window.removeEventListener('pointercancel', onWindowMouseUpOrCancel)
+      window.removeEventListener('blur', onWindowBlur)
     }
   }, [hasDocument, scrollContainerEl])
 
@@ -1317,6 +1430,8 @@ export function TranslationPanel({
     event.currentTarget.classList.remove('is-dragging')
   }
 
+  const effectiveHeaderOffsetPx = showHeaderSpacer ? Math.max(0, mirror.headerOffsetPx) : 0
+
   return (
     <aside
       ref={panelRef}
@@ -1340,10 +1455,10 @@ export function TranslationPanel({
           onDoubleClick={() => onChangeSplitRatio(null)}
         />
       ) : null}
-      {mirror.headerOffsetPx > 0 ? (
+      {effectiveHeaderOffsetPx > 0 ? (
         <div
           className="translation-header-spacer"
-          style={{ height: `${mirror.headerOffsetPx}px` }}
+          style={{ height: `${effectiveHeaderOffsetPx}px` }}
           aria-hidden="true"
         />
       ) : null}
@@ -1366,11 +1481,7 @@ export function TranslationPanel({
         ref={handleScrollRef}
         tabIndex={0}
         aria-label="译文结构对照区域"
-        onMouseUp={() => {
-          if (!scrollContainerEl) return
-          const matched = collectSelectedTranslatedSentences(scrollContainerEl, window.getSelection(), layouts)
-          if (matched) onSelectTargetSentences?.(matched)
-        }}
+        onPointerLeave={() => onHoverTargetRef.current?.(null)}
         onClick={() => {
           if (suppressNextClickRef.current) {
             suppressNextClickRef.current = false
@@ -1382,6 +1493,7 @@ export function TranslationPanel({
         }}
       >
         {mirror.pageCount > 0 ? (
+          <div className="translation-scroll-stage">
           <div className="translation-pages">
             {Array.from({ length: mirror.pageCount }, (_, index) => {
               const pageNumber = index + 1
@@ -1432,8 +1544,11 @@ export function TranslationPanel({
                             retranslatingBlockKeys={retranslatingBlockKeys}
                             isActivePage={activePageNumber === pageNumber}
                             activeSentenceIds={activeSentenceIds}
+                            isHoveredPage={hoveredPageNumber === pageNumber}
+                            hoveredSentenceIds={hoveredSentenceIds}
                             suppressNextClickRef={suppressNextClickRef}
                             onSelectTargetSentences={onSelectTargetSentences}
+                            onHoverTargetSentences={onHoverTargetSentences}
                             onRetranslateBlock={onRetranslateBlock}
                             onEditBlockTranslation={onEditBlockTranslation}
                           />
@@ -1449,6 +1564,7 @@ export function TranslationPanel({
               )
             })}
           </div>
+          </div>
         ) : (
           <div className="translation-empty"><h3>正在准备版面结构</h3></div>
         )}
@@ -1457,7 +1573,7 @@ export function TranslationPanel({
       {translationError ? (
         <div
           className="translation-error-layer"
-          style={{ top: `${Math.max(0, mirror.headerOffsetPx) + 12}px` }}
+          style={{ top: `${effectiveHeaderOffsetPx + 12}px` }}
         >
           <div
             role="alert"

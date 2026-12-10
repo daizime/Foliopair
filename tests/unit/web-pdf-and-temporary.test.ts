@@ -10,11 +10,19 @@ import { DocumentService, MAX_PDF_BYTES, PdfStreamHeaderError } from '../../src/
 import { LiteratureSearchService } from '../../src/main/services/literature-search-service'
 import { extractProtocolUrlFromArgv, parseFoliopairProtocolUrl } from '../../src/main/services/protocol-handler'
 import {
+  clampWebTabBounds,
   pruneWebFetchSession,
   rewriteHeadersToAttachment,
   shouldForcePdfAttachment,
   type WebFetchSessionLike
 } from '../../src/main/services/web-fetch-window'
+import {
+  derivePendingItemTitle,
+  findMatchingPendingWebImport,
+  loadPersistedPendingWebImports,
+  savePersistedPendingWebImports,
+  type PendingWebImportItem
+} from '../../src/renderer/src/features/library/pending-web-imports'
 import {
   extractHtmlPaperMetadata,
   rewriteKnownAcademicPdfUrl,
@@ -126,7 +134,7 @@ describe('网页 PDF 直开、临时阅览与流式写入隔离（合成素材�
     try {
       const inspect = new Database(legacyDbPath, { readonly: true })
       try {
-        expect(inspect.pragma('user_version', { simple: true })).toBe(8)
+        expect(inspect.pragma('user_version', { simple: true })).toBe(9)
       } finally {
         inspect.close()
       }
@@ -359,6 +367,27 @@ describe('网页 PDF 直开、临时阅览与流式写入隔离（合成素材�
     })
     db.setSetting(`${DOC_SUMMARY_SETTING_PREFIX}${temp2.document.id}`, 'temp summary')
     db.appendChatMessage({ sessionKey: `doc:${temp2.document.id}`, role: 'user', content: 'bye' })
+    db.upsertDocumentRagChunks({
+      documentId: temp2.document.id,
+      pages: [
+        {
+          pageNumber: 1,
+          chunks: [
+            {
+              chunkId: 'p1:blk-temp:0',
+              pageNumber: 1,
+              chunkOrder: 0,
+              blockKey: 'blk-temp',
+              sectionKind: 'paragraph',
+              text: 'Temporary document indexed passage for cleanup check.',
+              sentenceIds: ['p1-s001'],
+              rects: [{ x: 40, y: 700, width: 220, height: 14 }],
+              sourceHash: '0123456789abcdef'
+            }
+          ]
+        }
+      ]
+    })
     const orphanPart = join(tempLibraryDir, `.webfetch-${randomUUID()}.part`)
     await writeFile(orphanPart, 'partial')
 
@@ -368,6 +397,8 @@ describe('网页 PDF 直开、临时阅览与流式写入隔离（合成素材�
     expect(db.getDocument(temp2.document.id)).toBeNull()
     expect(db.getSetting(`${DOC_SUMMARY_SETTING_PREFIX}${temp2.document.id}`)).toBeNull()
     expect(db.listChatMessages(`doc:${temp2.document.id}`)).toEqual([])
+    expect(db.searchDocumentRagFts(temp2.document.id, '"cleanup"')).toEqual([])
+    expect(() => db.verifyIntegrity()).not.toThrow()
     expect(existsSync(join(tempLibraryDir, `${temp2.document.id}.pdf`))).toBe(false)
     expect(existsSync(orphanPart)).toBe(false)
     expect(db.getDocument(promoted.id)).not.toBeNull()
@@ -622,5 +653,226 @@ describe('网页 PDF 直开、临时阅览与流式写入隔离（合成素材�
       'Content-Type': ['application/pdf'],
       'content-disposition': ['attachment; filename="ieee-paper.pdf"']
     })
+  })
+
+  it('WebPdfService.openFromUrl 在主候选触发 403 时自动回退到 OpenAlex locations 开放仓储镜像并成功入库 (合成素材)', async () => {
+    const mirrorPdf = makeSyntheticPdf('openalex-secondary-mirror')
+    const seenUrls: string[] = []
+    const svc = new WebPdfService({
+      documents,
+      fetchImpl: async input => {
+        const url = String(input)
+        seenUrls.push(url)
+        if (url === 'https://api.openalex.org/works/https://doi.org/10.1145/999.888') {
+          return new Response(
+            JSON.stringify({
+              title: 'Mirror Fallback Paper',
+              best_oa_location: {
+                pdf_url: 'https://dl.acm.org/doi/pdf/10.1145/999.888',
+                source: { type: 'conference' }
+              },
+              locations: [
+                {
+                  pdf_url: 'https://dl.acm.org/doi/pdf/10.1145/999.888',
+                  source: { type: 'conference' }
+                },
+                {
+                  pdf_url: 'https://custom-mirror.example.org/files/paper.pdf',
+                  source: { type: 'journal' }
+                }
+              ]
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } }
+          )
+        }
+        if (url === 'https://custom-mirror.example.org/files/paper.pdf') {
+          return new Response('forbidden', { status: 403, headers: { 'content-type': 'text/html' } })
+        }
+        if (url === 'https://dl.acm.org/doi/pdf/10.1145/999.888') {
+          return new Response(toChunkedStream([mirrorPdf]), {
+            status: 200,
+            headers: { 'content-type': 'application/pdf' }
+          })
+        }
+        return new Response('not found', { status: 404 })
+      }
+    })
+
+    const res = await svc.openFromUrl({ url: '10.1145/999.888', temporary: true })
+    expect(res.status).toBe('imported')
+    if (res.status === 'requires-web-login') throw new Error('expected imported via fallback')
+    expect(res.resolvedPdfUrl).toBe('https://dl.acm.org/doi/pdf/10.1145/999.888')
+    expect(seenUrls).toEqual([
+      'https://api.openalex.org/works/https://doi.org/10.1145/999.888',
+      'https://custom-mirror.example.org/files/paper.pdf',
+      'https://dl.acm.org/doi/pdf/10.1145/999.888'
+    ])
+  })
+
+  it('WebPdfService.openFromUrl 在 403 后优先静默复用已保存 Cookie，未命中时平滑退回内嵌验证 (合成素材)', async () => {
+    const authPdf = makeSyntheticPdf('cookie-reused-pdf')
+    const cookieFetchMock = vi.fn(async (_url: URL, headers: Record<string, string>) => {
+      expect(headers['User-Agent']).toBe('Chrome/Test-Cookie-UA')
+      return new Response(toChunkedStream([authPdf]), {
+        status: 200,
+        headers: { 'content-type': 'application/pdf' }
+      })
+    })
+    const hasCookiesMock = vi.fn(async () => true)
+
+    const svc = new WebPdfService({
+      documents,
+      fetchImpl: async () => new Response('Forbidden 403', { status: 403, headers: { 'content-type': 'text/html' } }),
+      cookieFetch: {
+        hasPersistedCookies: hasCookiesMock,
+        fetchWithCookies: cookieFetchMock,
+        getUserAgent: () => 'Chrome/Test-Cookie-UA'
+      }
+    })
+
+    const res = await svc.openFromUrl({
+      url: 'https://dl.acm.org/doi/pdf/10.1145/3342195.3387522',
+      title: 'Can far memory improve job throughput?',
+      temporary: false
+    })
+    expect(hasCookiesMock).toHaveBeenCalledTimes(1)
+    expect(cookieFetchMock).toHaveBeenCalledTimes(1)
+    expect(res.status).toBe('imported')
+    if (res.status === 'requires-web-login') throw new Error('expected silent cookie import')
+    expect(res.document.isTemporary).toBeUndefined()
+
+    // 若目标站点无已保存 Cookie，则不发起额外带 Cookie 请求，直接返回 requires-web-login
+    const emptyCookieFetch = vi.fn(async () => new Response('should not run', { status: 500 }))
+    const svcNoCookie = new WebPdfService({
+      documents,
+      fetchImpl: async () => new Response('Forbidden 403', { status: 403, headers: { 'content-type': 'text/html' } }),
+      cookieFetch: {
+        hasPersistedCookies: async () => false,
+        fetchWithCookies: emptyCookieFetch
+      }
+    })
+    const blocked = await svcNoCookie.openFromUrl({
+      url: 'https://dl.acm.org/doi/10.1145/3342195.3387522',
+      temporary: false
+    })
+    expect(blocked.status).toBe('requires-web-login')
+    expect(emptyCookieFetch).not.toHaveBeenCalled()
+  })
+
+  it('静默身份认证只发往 Cookie 匹配的站点，来自其他来源的 PDF 跳转匿名获取（合成素材）', async () => {
+    const landingUrl = 'https://publisher.example.invalid/paper'
+    const pdfUrl = 'https://repository.example.invalid/paper.pdf'
+    const anonymousFetch = vi.fn<typeof fetch>(async input =>
+      String(input) === pdfUrl
+        ? new Response(toChunkedStream([makeSyntheticPdf('cross-origin-download')]), {
+            headers: { 'content-type': 'application/pdf' }
+          })
+        : new Response(null, { status: 403 })
+    )
+    const authenticatedFetch = vi.fn(async () => new Response(null, {
+      status: 302,
+      headers: { location: pdfUrl }
+    }))
+    const service = new WebPdfService({
+      documents,
+      fetchImpl: anonymousFetch,
+      cookieFetch: {
+        hasPersistedCookies: async url => url.toString() === landingUrl,
+        fetchWithCookies: authenticatedFetch
+      }
+    })
+
+    await expect(service.openFromUrl({ url: landingUrl, temporary: false }))
+      .resolves.toMatchObject({ status: 'imported', resolvedPdfUrl: pdfUrl })
+    expect(authenticatedFetch).toHaveBeenCalledExactlyOnceWith(new URL(landingUrl), expect.any(Object), expect.any(AbortSignal))
+    expect(anonymousFetch.mock.calls.map(([input]) => String(input))).toEqual([landingUrl, pdfUrl])
+  })
+
+  it('文献库清空时，正在等待网页的操作收到取消信号并退出（合成素材）', async () => {
+    const controller = new AbortController()
+    let markRequestStarted!: (signal: AbortSignal) => void
+    const requestStarted = new Promise<AbortSignal>(resolve => { markRequestStarted = resolve })
+    const service = new WebPdfService({
+      documents,
+      fetchImpl: async (_input, init) => {
+        const signal = init?.signal
+        if (!signal) throw new Error('expected request signal')
+        markRequestStarted(signal)
+        return new Promise<Response>((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+        })
+      }
+    })
+    const operation = service.openFromUrl({ url: 'https://publisher.example.invalid/paper.pdf' }, controller.signal)
+    const rejected = expect(operation).rejects.toThrow('synthetic library reset')
+    const requestSignal = await requestStarted
+    controller.abort(new Error('synthetic library reset'))
+    expect(requestSignal.aborted).toBe(true)
+    await rejected
+    expect(db.listDocuments()).toEqual([])
+  })
+
+  it('clampWebTabBounds 与左侧待验证队列持久化边界校验 (合成素材)', () => {
+    expect(clampWebTabBounds({ x: -20.4, y: 88.6, width: 1400.2, height: 900.9 }, [1280, 720])).toEqual({
+      x: 0,
+      y: 89,
+      width: 1280,
+      height: 631
+    })
+    expect(clampWebTabBounds({ x: 1500, y: 900, width: 300, height: 200 }, [1280, 720])).toEqual({
+      x: 1280,
+      y: 720,
+      width: 0,
+      height: 0
+    })
+
+    const store = new Map<string, string>()
+    const fakeStorage = {
+      get length() {
+        return store.size
+      },
+      clear: () => store.clear(),
+      getItem: (key: string) => store.get(key) ?? null,
+      key: (index: number) => [...store.keys()][index] ?? null,
+      removeItem: (key: string) => {
+        store.delete(key)
+      },
+      setItem: (key: string, value: string) => {
+        store.set(key, value)
+      }
+    } as Storage
+
+    const items: PendingWebImportItem[] = [
+      {
+        id: 'p-downloading',
+        url: 'https://arxiv.org/pdf/2006.10726.pdf',
+        title: 'AIFM',
+        status: 'downloading',
+        createdAt: 100
+      },
+      {
+        id: 'p-verifying',
+        url: 'https://dl.acm.org/doi/10.1145/3342195.3387522',
+        landingUrl: 'https://dl.acm.org/doi/10.1145/3342195.3387522',
+        title: 'Can far memory improve job throughput?',
+        meta: '2020 · EuroSys',
+        status: 'verifying',
+        webTabId: 'tab-1',
+        createdAt: 200
+      }
+    ]
+    savePersistedPendingWebImports(fakeStorage, items)
+    const restored = loadPersistedPendingWebImports(fakeStorage)
+    expect(restored).toHaveLength(1)
+    expect(restored[0].id).toBe('p-verifying')
+    expect(restored[0].status).toBe('needs-auth')
+    expect(restored[0].webTabId).toBeUndefined()
+
+    expect(
+      findMatchingPendingWebImport(restored, {
+        title: 'can far memory improve job throughput'
+      })?.id
+    ).toBe('p-verifying')
+    expect(derivePendingItemTitle(undefined, 'https://arxiv.org/pdf/2006.10726.pdf')).toBe('2006.10726')
   })
 })

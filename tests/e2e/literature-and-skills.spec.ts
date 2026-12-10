@@ -23,6 +23,8 @@ test('网页链接直开与临时阅览、403 自动转隔离认证、AI 对话�
     resolve('tests/fixtures/verification/layout-analysis', layoutManifest.file.name)
   )
   const paywallPdfBytes = Buffer.from(await makeSyntheticPdfBuffer('Paywall Authenticated Study (Synthetic)'))
+  const paywallCardPdfBytes = Buffer.from(await makeSyntheticPdfBuffer('Paywall Card Queue Study (Synthetic)'))
+  const cookieReusePdfBytes = Buffer.from(await makeSyntheticPdfBuffer('Cookie Reused Silent Import (Synthetic)'))
   const aiRecommendedOaBytes = Buffer.from(await makeSyntheticPdfBuffer('AI Recommended OA Benchmark (Synthetic)'))
 
   const skillPrompts: string[] = []
@@ -30,6 +32,8 @@ test('网页链接直开与临时阅览、403 自动转隔离认证、AI 对话�
   let paywallDirectHit403 = false
   let paywallAuthCookieIssued = false
   let paywallAuthPdfDownloaded = false
+  let paywallCardAuthDownloaded = false
+  let cookieReuseHits = 0
 
   const server = createServer((req, res) => {
     const reqUrl = new URL(req.url || '/', 'http://127.0.0.1')
@@ -100,6 +104,66 @@ test('网页链接直开与临时阅览、403 自动转隔离认证、AI 对话�
       return
     }
 
+    if (reqUrl.pathname === '/paywall/card-paper') {
+      const cookie = String(req.headers.cookie ?? '')
+      const fetchMode = String(req.headers['sec-fetch-mode'] ?? '')
+      if (!cookie.includes('foliopair_card_auth=verified') && fetchMode !== 'navigate') {
+        res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' })
+        res.end('Card paper paywall 403')
+        return
+      }
+      if (!cookie.includes('foliopair_card_auth=verified')) {
+        res.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Set-Cookie': 'foliopair_card_auth=verified; Path=/'
+        })
+        res.end(`<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Card Portal</title></head>
+<body>
+  <p>Verifying card session...</p>
+  <script>setTimeout(function(){ window.location.href = '/paywall/card-paper.pdf'; }, 180);</script>
+</body>
+</html>`)
+        return
+      }
+      res.writeHead(302, { Location: '/paywall/card-paper.pdf' })
+      res.end()
+      return
+    }
+
+    if (reqUrl.pathname === '/paywall/card-paper.pdf') {
+      const cookie = String(req.headers.cookie ?? '')
+      if (!cookie.includes('foliopair_card_auth=verified')) {
+        res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' })
+        res.end('Missing card auth cookie')
+        return
+      }
+      paywallCardAuthDownloaded = true
+      res.writeHead(200, {
+        'Content-Type': 'application/pdf',
+        'Content-Length': String(paywallCardPdfBytes.length)
+      })
+      res.end(paywallCardPdfBytes)
+      return
+    }
+
+    if (reqUrl.pathname === '/paywall/cookie-reuse.pdf') {
+      const cookie = String(req.headers.cookie ?? '')
+      if (!cookie.includes('foliopair_mock_auth=verified')) {
+        res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' })
+        res.end('Requires persisted auth cookie')
+        return
+      }
+      cookieReuseHits += 1
+      res.writeHead(200, {
+        'Content-Type': 'application/pdf',
+        'Content-Length': String(cookieReusePdfBytes.length)
+      })
+      res.end(cookieReusePdfBytes)
+      return
+    }
+
     if (reqUrl.pathname === '/openalex/works') {
       const q = (reqUrl.searchParams.get('search') ?? '').toLowerCase()
       if (q.includes('verified oa layout benchmark')) {
@@ -140,7 +204,7 @@ test('网页链接直开与临时阅览、403 自动转隔离认证、AI 对话�
                 open_access: { is_oa: false },
                 best_oa_location: null,
                 primary_location: {
-                  landing_page_url: `${serverOrigin}/paywall/paper`,
+                  landing_page_url: `${serverOrigin}/paywall/card-paper`,
                   pdf_url: null,
                   source: { display_name: 'ACM SIGMOD (Paywall)' }
                 },
@@ -318,34 +382,51 @@ test('网页链接直开与临时阅览、403 自动转隔离认证、AI 对话�
 
     await expect(page.getByTestId('web-pdf-modal')).toHaveCount(0, { timeout: 15000 })
     expect(pdfHops).toEqual(['/pdfs/oa-sample.pdf', '/pdfs/oa-sample-body.pdf'])
-    await expect(page.getByTestId('temp-doc-banner')).toBeVisible()
+    // 临时阅览操作已融入顶部标签栏工具区，不再额外占据独立大横幅高度
+    await expect(page.getByTestId('pdf-tab-strip').getByTestId('temp-doc-banner')).toBeVisible()
     await expect(page.getByTestId('current-viewing-section')).toContainText('临时阅览 (1)')
     await expect(page.locator('.pdf-page[data-page-number="1"]')).toHaveAttribute('data-rendered', 'true', {
       timeout: 20000
     })
 
-    // 收入正式文献库：保持打开不闪烁并移除临时横幅
+    // 收入正式文献库：保持打开不闪烁并移除临时操作按钮
     await page.getByTestId('temp-banner-promote-btn').click()
     await expect(page.getByTestId('temp-doc-banner')).toHaveCount(0, { timeout: 10000 })
     await expect(page.getByTestId('current-temp-subsection')).toHaveCount(0)
     await expect(page.locator('.library-folder-tree')).toContainText('1')
 
-    // 3. 粘贴遇到 HTTP 403 的付费墙链接：无需手动切换，自动转入隔离认证弹窗完成 Cookie 校验与下载
+    // 3. 粘贴遇到 HTTP 403 的付费墙链接：全程留在主窗口内嵌 WebContentsView（零多余独立弹窗），捕获后无缝切换为 PDF 阅读
     await page.getByTestId('open-web-pdf-btn').click()
     await expect(page.getByTestId('web-pdf-modal')).toBeVisible()
     await page.getByTestId('web-pdf-url-input').fill(`${serverOrigin}/paywall/paper`)
     await page.getByTestId('web-pdf-open-temp-btn').click()
 
-    await expect(page.getByTestId('web-pdf-modal')).toHaveCount(0, { timeout: 25000 })
+    await expect(page.getByTestId('web-pdf-modal')).toHaveCount(0, { timeout: 15000 })
+    expect(app.windows().length).toBe(1)
+    await expect(page.getByTestId('temp-doc-banner')).toBeVisible({ timeout: 25000 })
+    expect(app.windows().length).toBe(1)
     expect(paywallDirectHit403).toBe(true)
     expect(paywallAuthCookieIssued).toBe(true)
     expect(paywallAuthPdfDownloaded).toBe(true)
-    await expect(page.getByTestId('temp-doc-banner')).toBeVisible()
     await expect(page.locator('.pdf-page[data-page-number="1"]')).toHaveAttribute('data-rendered', 'true', {
       timeout: 20000
     })
     await page.getByTestId('temp-banner-discard-btn').click()
     await expect(page.getByTestId('temp-doc-banner')).toHaveCount(0, { timeout: 10000 })
+
+    // 3b. 同域再次点「直接入库」：直接静默复用 persist:web-fetch 登录态 Cookie 后台入库进左侧栏，不切走当前阅读页
+    const activeTabBeforeCookieReuse = await page.locator('.workspace-tab.is-primary').getAttribute('data-testid')
+    await page.getByTestId('open-web-pdf-btn').click()
+    await expect(page.getByTestId('web-pdf-modal')).toBeVisible()
+    await page.getByTestId('web-pdf-url-input').fill(`${serverOrigin}/paywall/cookie-reuse.pdf`)
+    await page.getByTestId('web-pdf-open-library-btn').click()
+    await expect(page.getByTestId('web-pdf-modal')).toHaveCount(0, { timeout: 15000 })
+    expect(cookieReuseHits).toBe(1)
+    expect(app.windows().length).toBe(1)
+    await expect(page.getByTestId('folder-filter-all')).toContainText('2', { timeout: 10000 })
+    expect(await page.locator('.workspace-tab.is-primary').getAttribute('data-testid')).toBe(
+      activeTabBeforeCookieReuse
+    )
 
     // 4. 在 AI 对话框中验证窗口伸缩逻辑未变 + 对话内「搜相关文献」AI 推荐与静默核验卡片
     await page.getByTestId('ai-chat-toggle').click()
@@ -382,16 +463,36 @@ test('网页链接直开与临时阅览、403 自动转隔离认证、AI 对话�
     await expect(page.getByTestId('ai-related-paper-status').nth(1)).toContainText('需认证页面')
     await expect(page.getByTestId('ai-related-paper-status').nth(2)).toContainText('未核验链接')
 
-    // 点击已核验 OA 论文卡片上的「临时阅览」按钮直接打开新论文，并在验证后清理回到原主文献
+    // 4a. 点击已核验 OA 论文卡片上的「直接入库」：后台静默写入左侧文献库，不切走当前主阅读页
+    const activeTabBeforeCardImport = await page.locator('.workspace-tab.is-primary').getAttribute('data-testid')
     const firstCard = page.getByTestId('ai-related-paper-card').nth(0)
     await expect(firstCard.getByTestId('ai-paper-import-btn')).toBeVisible()
-    await firstCard.getByTestId('ai-paper-temp-open-btn').click()
-    await expect(page.getByTestId('temp-doc-banner')).toBeVisible({ timeout: 15000 })
-    await expect(page.locator('.pdf-page[data-page-number="1"]')).toHaveAttribute('data-rendered', 'true', {
-      timeout: 20000
-    })
-    await page.getByTestId('temp-banner-discard-btn').click()
-    await expect(page.getByTestId('temp-doc-banner')).toHaveCount(0, { timeout: 10000 })
+    await firstCard.getByTestId('ai-paper-import-btn').click()
+    await expect(firstCard).toContainText('已在文献库', { timeout: 15000 })
+    await expect(page.getByTestId('folder-filter-all')).toContainText('3', { timeout: 10000 })
+    expect(await page.locator('.workspace-tab.is-primary').getAttribute('data-testid')).toBe(
+      activeTabBeforeCardImport
+    )
+
+    // 4b. 点击付费墙论文卡片上的「直接入库」：不弹窗打断，左侧出现「待验证获取」队列；点「去验证」在主窗口内嵌完成入库并返回原页
+    const secondCard = page.getByTestId('ai-related-paper-card').nth(1)
+    await secondCard.getByTestId('ai-paper-import-btn').click()
+    await expect(page.getByTestId('library-pending-web-imports')).toBeVisible({ timeout: 15000 })
+    await expect(page.getByTestId('library-pending-web-imports')).toContainText('待验证获取')
+    expect(app.windows().length).toBe(1)
+    expect(await page.locator('.workspace-tab.is-primary').getAttribute('data-testid')).toBe(
+      activeTabBeforeCardImport
+    )
+
+    await page.getByTestId('pending-web-import-verify-btn').first().click()
+    await expect(page.getByTestId('library-pending-web-imports')).toHaveCount(0, { timeout: 25000 })
+    expect(app.windows().length).toBe(1)
+    expect(paywallCardAuthDownloaded).toBe(true)
+    await expect(page.getByTestId('folder-filter-all')).toContainText('4', { timeout: 10000 })
+    await expect(secondCard).toContainText('已在文献库', { timeout: 10000 })
+    expect(await page.locator('.workspace-tab.is-primary').getAttribute('data-testid')).toBe(
+      activeTabBeforeCardImport
+    )
 
     // 5. 继续验证同一会话内的 FOCUS 深度总结 + 流式 Markdown 表格渲染 + 导出 .md
     await page.getByTestId('ai-skill-trigger-btn').click()
@@ -461,6 +562,87 @@ test('网页链接直开与临时阅览、403 自动转隔离认证、AI 对话�
     await running.app.close()
     await new Promise<void>(resolveClose => server.close(() => resolveClose()))
     await rm(exportDir, { recursive: true, force: true })
+    await rm(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('主窗口内嵌网页标签页防遮挡：悬浮 AI 自动停靠、打开应用设置隐藏原生层、关闭标签保留待验证条目', async () => {
+  const server = createServer((req, res) => {
+    const reqUrl = new URL(req.url || '/', 'http://127.0.0.1')
+    if (reqUrl.pathname === '/interactive-paywall') {
+      const fetchMode = String(req.headers['sec-fetch-mode'] ?? '')
+      if (fetchMode !== 'navigate') {
+        res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' })
+        res.end('Interactive verification required')
+        return
+      }
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+      res.end(`<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Interactive Paywall Portal</title></head>
+<body><h1>Please complete verification</h1></body>
+</html>`)
+      return
+    }
+    res.writeHead(404)
+    res.end()
+  })
+
+  await new Promise<void>(resolveListen => server.listen(0, '127.0.0.1', () => resolveListen()))
+  const addr = server.address() as { port: number }
+  const serverOrigin = `http://127.0.0.1:${addr.port}`
+
+  const prevTestLitEnv = process.env.PAPERFLOW_TEST_LITERATURE_BASE
+  process.env.PAPERFLOW_TEST_LITERATURE_BASE = serverOrigin
+
+  const dataDir = await createTestData()
+  const running = await launchApp(dataDir, { deviceScaleFactor: 1 })
+  const failures: string[] = []
+  running.page.on('pageerror', err => failures.push(err.message))
+
+  try {
+    const { app, page } = running
+
+    // 打开悬浮态 AI 对话框
+    await page.getByTestId('ai-chat-toggle').click()
+    const chatWidget = page.getByTestId('ai-chat-widget')
+    await expect(chatWidget).toBeVisible()
+    await expect(chatWidget).toHaveClass(/ai-chat-widget--floating/)
+
+    // 通过「+ 链接」点「直接入库」提交互动付费墙链接：不弹窗、不切换页面、左侧进入「待验证获取」队列
+    await page.getByTestId('open-web-pdf-btn').click()
+    await page.getByTestId('web-pdf-url-input').fill(`${serverOrigin}/interactive-paywall`)
+    await page.getByTestId('web-pdf-open-library-btn').click()
+    await expect(page.getByTestId('web-pdf-modal')).toHaveCount(0, { timeout: 10000 })
+    await expect(page.getByTestId('library-pending-web-imports')).toBeVisible({ timeout: 10000 })
+    expect(app.windows().length).toBe(1)
+
+    // 点击左侧「去验证」：主窗口内嵌打开网页标签页，悬浮 AI 自动停靠右侧防遮挡
+    await page.getByTestId('pending-web-import-verify-btn').first().click()
+    await expect(page.getByTestId('embedded-web-pane')).toBeVisible({ timeout: 10000 })
+    await expect(chatWidget).toHaveClass(/ai-chat-widget--dock-right/)
+    expect(app.windows().length).toBe(1)
+
+    // 点开「应用设置」弹窗：内嵌网页区立即进入防遮挡隐藏态；关闭设置弹窗后恢复
+    await page.getByRole('button', { name: '应用设置', exact: true }).click()
+    await expect(page.getByTestId('embedded-web-pane-obstructed')).toBeVisible({ timeout: 5000 })
+    await page.getByRole('button', { name: '关闭应用设置', exact: true }).click()
+    await expect(page.getByTestId('embedded-web-pane-obstructed')).toHaveCount(0, { timeout: 5000 })
+
+    // 关闭内嵌网页标签：不丢失左侧待验证条目，AI 对话框自动恢复原悬浮状态
+    await page.getByTestId('web-tab-close-inline-btn').click()
+    await expect(page.getByTestId('embedded-web-pane')).toHaveCount(0, { timeout: 5000 })
+    await expect(page.getByTestId('library-pending-web-imports')).toContainText('待验证获取')
+    await expect(chatWidget).toHaveClass(/ai-chat-widget--floating/)
+    expect(failures).toEqual([])
+  } finally {
+    if (prevTestLitEnv === undefined) {
+      delete process.env.PAPERFLOW_TEST_LITERATURE_BASE
+    } else {
+      process.env.PAPERFLOW_TEST_LITERATURE_BASE = prevTestLitEnv
+    }
+    await running.app.close()
+    await new Promise<void>(resolveClose => server.close(() => resolveClose()))
     await rm(dataDir, { recursive: true, force: true })
   }
 })

@@ -1,33 +1,45 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type {
+  AiMessageCitation,
   AnnotationRecord,
   TranslatePageResult,
   TranslatedBlockRecord
 } from '../../../../shared/contracts'
+import { executeCitationFocus } from '../study/citation-focus'
 import {
   computeStableTranslationBlockKey,
   refineDocumentHeadersFooters,
   type PageLayoutResult
 } from '../reader/layout-analysis'
-import type { LeftSourceInteractEvent, PageBackdropSnapshot, ReaderMirrorState } from '../reader/PdfViewer'
+import type { LeftSourceHoverEvent, LeftSourceInteractEvent, PageBackdropSnapshot, ReaderMirrorState } from '../reader/PdfViewer'
 import { type PageRect } from '../reader/pdf-geometry'
 import type { SplitPaneViewMode } from '../reader/split-panes'
 import {
   buildPageTranslationInputs,
   buildSingleBlockTranslationInput,
+  computeVisibleHoveredSourceSentence,
   isSamePageLayout,
   mergePageTranslationRecords,
   reduceLeftSourceInteract,
   reduceRightSentenceSelect,
-  scrollOppositePaneToActiveLink,
-  type ActiveSentenceLink
+  resolveLeftSourceHover,
+  resolveRightSentenceHover,
+  sameHoveredSentenceLink,
+  type ActiveSentenceLink,
+  type HoveredSentenceLink
 } from './pane-translation-helpers'
+import {
+  cancelActiveContainerAnimations,
+  scheduleFocusAndCenterActiveSentence
+} from './sentence-centering'
 import { formatTranslationErrorMessage } from './translation-error'
 import { buildPageTranslationContext } from './translation-context'
 import { hitTestPageSentence, matchSelectionRegionsToSentences } from './sentence-alignment'
-import { countTranslatedBlocks, type TargetSentenceSelection } from './TranslationPanel'
+import { countTranslatedBlocks, type TargetSentenceHover, type TargetSentenceSelection } from './TranslationPanel'
 import { useDualScrollSync } from './useDualScrollSync'
 import { normalizeTranslationPages, sameTranslationPages } from './translation-viewport'
+
+const EMPTY_STRING_SET = new Set<string>()
 
 export type ActivePaneSentenceLink = ActiveSentenceLink
 
@@ -41,6 +53,10 @@ export interface UsePaneTranslationOptions {
   onTranslationComplete?(docId: string, result: TranslatePageResult): void
   onTranslationError?(docId: string, message: string): void
   onRightDrivingLeft?: () => void
+  onAnalyzedPageLayout?(documentId: string, pageNumber: number, layout: PageLayoutResult): void
+  analyzePage?(pageNumber: number): Promise<PageLayoutResult | null>
+  navigateLeftToPage?(pageNumber: number): void
+  setScale?(scale: number, options?: { skipAnchor?: boolean }): void
 }
 
 export function usePaneTranslation({
@@ -52,7 +68,11 @@ export function usePaneTranslation({
   onTranslatingPageChange,
   onTranslationComplete,
   onTranslationError,
-  onRightDrivingLeft
+  onRightDrivingLeft,
+  onAnalyzedPageLayout,
+  analyzePage,
+  navigateLeftToPage,
+  setScale
 }: UsePaneTranslationOptions) {
   const [rawLayouts, setRawLayouts] = useState<Map<number, PageLayoutResult>>(() => new Map())
   const [backdrops, setBackdrops] = useState<Map<number, PageBackdropSnapshot>>(() => new Map())
@@ -65,10 +85,38 @@ export function usePaneTranslation({
   const [pdfScrollEl, setPdfScrollEl] = useState<HTMLDivElement | null>(null)
   const [translationScrollEl, setTranslationScrollEl] = useState<HTMLDivElement | null>(null)
   const [activeLink, setActiveLink] = useState<ActivePaneSentenceLink | null>(null)
+  const [hoveredLink, setHoveredLink] = useState<HoveredSentenceLink | null>(null)
   const [visiblePageNumbers, setVisiblePageNumbers] = useState<readonly number[]>([])
 
   const documentIdRef = useRef(documentId)
   documentIdRef.current = documentId
+  const viewModeRef = useRef(viewMode)
+  viewModeRef.current = viewMode
+  const scrollSyncLockedRef = useRef(scrollSyncLocked)
+  scrollSyncLockedRef.current = scrollSyncLocked
+  const onRightDrivingLeftRef = useRef(onRightDrivingLeft)
+  onRightDrivingLeftRef.current = onRightDrivingLeft
+  const onAnalyzedPageLayoutRef = useRef(onAnalyzedPageLayout)
+  onAnalyzedPageLayoutRef.current = onAnalyzedPageLayout
+  const analyzePageCallbackRef = useRef(analyzePage)
+  analyzePageCallbackRef.current = analyzePage
+  const navigateLeftCallbackRef = useRef(navigateLeftToPage)
+  navigateLeftCallbackRef.current = navigateLeftToPage
+  const mirrorScaleRef = useRef(mirror.scale)
+  mirrorScaleRef.current = mirror.scale
+  const setScaleCallbackRef = useRef(setScale)
+  setScaleCallbackRef.current = setScale
+  const focusTokenSeqRef = useRef(0)
+  const lastCenteredTokenRef = useRef<number | null>(null)
+  const citationFocusReqIdRef = useRef(0)
+  const pdfScrollElRef = useRef<HTMLDivElement | null>(null)
+  pdfScrollElRef.current = pdfScrollEl
+  const translationScrollElRef = useRef<HTMLDivElement | null>(null)
+  translationScrollElRef.current = translationScrollEl
+  const nextFocusToken = useCallback((): number => {
+    focusTokenSeqRef.current += 1
+    return focusTokenSeqRef.current
+  }, [])
   const translatingPageRef = useRef<number | null>(translatingPage)
   translatingPageRef.current = translatingPage
   const backdropMapRef = useRef<Map<number, PageBackdropSnapshot>>(new Map())
@@ -94,6 +142,9 @@ export function usePaneTranslation({
     setRetranslatingBlockKeys(new Set())
     setTranslationError(null)
     setActiveLink(null)
+    setHoveredLink(null)
+    lastCenteredTokenRef.current = null
+    citationFocusReqIdRef.current += 1
     setVisiblePageNumbers([])
 
     return () => {
@@ -157,6 +208,10 @@ export function usePaneTranslation({
 
   const handlePageLayout = useCallback((pageNumber: number, result: PageLayoutResult | null): void => {
     if (!result) return
+    const docId = documentIdRef.current
+    if (docId) {
+      onAnalyzedPageLayoutRef.current?.(docId, pageNumber, result)
+    }
     setRawLayouts(prev => {
       if (isSamePageLayout(prev.get(pageNumber), result)) {
         return prev
@@ -391,25 +446,55 @@ export function usePaneTranslation({
     setActiveLink(null)
   }, [])
 
-  const handleLeftSourceInteract = useCallback((event: LeftSourceInteractEvent): void => {
-    setActiveLink(prev => {
-      const step = reduceLeftSourceInteract(prev, event, layoutsRef.current)
-      if (step.kind === 'clear') return null
-      if (step.kind === 'set') return step.link
-      return prev
+  const handleLeftSourceInteract = useCallback(
+    (event: LeftSourceInteractEvent): void => {
+      setActiveLink(prev => {
+        const step = reduceLeftSourceInteract(prev, event, layoutsRef.current, nextFocusToken)
+        if (step.kind === 'clear') return null
+        if (step.kind === 'set') return step.link
+        return prev
+      })
+    },
+    [nextFocusToken]
+  )
+
+  const handleRightSentenceSelect = useCallback(
+    (selection: TargetSentenceSelection | null): void => {
+      setActiveLink(prev => {
+        const step = reduceRightSentenceSelect(prev, selection, nextFocusToken)
+        if (step.kind === 'clear') return null
+        if (step.kind === 'set') return step.link
+        return prev
+      })
+    },
+    [nextFocusToken]
+  )
+
+  const handleLeftSourceHover = useCallback((event: LeftSourceHoverEvent | null): void => {
+    if (!event) {
+      setHoveredLink(prev => (prev?.origin === 'left' ? null : prev))
+      return
+    }
+    const next = resolveLeftSourceHover(event, layoutsRef.current)
+    setHoveredLink(prev => {
+      if (!next) return prev?.origin === 'left' ? null : prev
+      return sameHoveredSentenceLink(prev, next) ? prev : next
     })
   }, [])
 
-  const handleRightSentenceSelect = useCallback((selection: TargetSentenceSelection | null): void => {
-    setActiveLink(prev => {
-      const step = reduceRightSentenceSelect(prev, selection)
-      if (step.kind === 'clear') return null
-      if (step.kind === 'set') return step.link
-      return prev
+  const handleRightSentenceHover = useCallback((hover: TargetSentenceHover | null): void => {
+    if (!hover) {
+      setHoveredLink(prev => (prev?.origin === 'right' ? null : prev))
+      return
+    }
+    const next = resolveRightSentenceHover(hover)
+    setHoveredLink(prev => {
+      if (!next) return prev?.origin === 'right' ? null : prev
+      return sameHoveredSentenceLink(prev, next) ? prev : next
     })
   }, [])
 
-  const { syncRightToLeft } = useDualScrollSync({
+  const { syncRightToLeft, suppressSync } = useDualScrollSync({
     leftEl: pdfScrollEl,
     rightEl: viewMode === 'dual' ? translationScrollEl : null,
     locked: scrollSyncLocked && viewMode === 'dual',
@@ -418,6 +503,10 @@ export function usePaneTranslation({
 
   const pageSizeCount = Object.keys(mirror.pageSizes).length
   const pageInsetCount = Object.keys(mirror.pageInsets).length
+
+  useLayoutEffect(() => {
+    cancelActiveContainerAnimations(pdfScrollEl, translationScrollEl)
+  }, [viewMode, pdfScrollEl, translationScrollEl])
 
   useLayoutEffect(() => {
     if (!scrollSyncLocked || viewMode !== 'dual' || !pdfScrollEl || !translationScrollEl || mirror.pageCount <= 0) {
@@ -448,6 +537,15 @@ export function usePaneTranslation({
     currentProgress.total > 0 && currentProgress.translated === currentProgress.total
 
   const activeSentenceIds = useMemo(() => new Set(activeLink?.sentenceIds ?? []), [activeLink])
+  const activeTranslationPageNumber =
+    activeLink && !activeLink.suppressRightOverlay ? activeLink.pageNumber : null
+  const activeTranslationSentenceIds =
+    activeLink && !activeLink.suppressRightOverlay ? activeSentenceIds : EMPTY_STRING_SET
+  const hoveredSentenceIds = useMemo(() => new Set(hoveredLink?.sentenceIds ?? []), [hoveredLink])
+  const hoveredSourceSentence = useMemo(
+    () => computeVisibleHoveredSourceSentence(hoveredLink, activeLink, layouts),
+    [hoveredLink, activeLink, layouts]
+  )
   const activeSourceSentence = useMemo(
     () =>
       activeLink && !activeLink.suppressLeftOverlay
@@ -463,12 +561,52 @@ export function usePaneTranslation({
   )
 
   useEffect(() => {
-    if (!activeLink || scrollSyncLocked || viewMode !== 'dual') return
-    const rafId = window.requestAnimationFrame(() => {
-      scrollOppositePaneToActiveLink(activeLink, pdfScrollEl, translationScrollEl)
+    const token = activeLink?.focusToken
+    if (!activeLink || activeLink.committed === false || activeLink.interaction === 'programmatic' || token === undefined) return
+    if (lastCenteredTokenRef.current === token) return
+    lastCenteredTokenRef.current = token
+    return scheduleFocusAndCenterActiveSentence({
+      activeLink,
+      viewMode: viewModeRef.current,
+      scrollSyncLocked: scrollSyncLockedRef.current,
+      pdfScrollEl,
+      translationScrollEl,
+      layouts: layoutsRef.current,
+      getScale: () => mirrorScaleRef.current,
+      setScale: (next, opts) => setScaleCallbackRef.current?.(next, opts),
+      onBeforeLeftScroll: () => onRightDrivingLeftRef.current?.(),
+      onSuppressDualSync: suppressSync
     })
-    return () => window.cancelAnimationFrame(rafId)
-  }, [activeLink, scrollSyncLocked, viewMode, pdfScrollEl, translationScrollEl])
+  }, [activeLink, pdfScrollEl, translationScrollEl, suppressSync, viewMode])
+
+  const focusCitation = useCallback(
+    async (citation: AiMessageCitation, matchedQuoteText?: string): Promise<void> => {
+      const reqId = ++citationFocusReqIdRef.current
+      await executeCitationFocus({
+        citation,
+        matchedQuoteText,
+        getDocumentId: () => documentIdRef.current,
+        getViewMode: () => viewModeRef.current,
+        getScrollSyncLocked: () => scrollSyncLockedRef.current,
+        getLayouts: () => layoutsRef.current,
+        getScrollElements: () => ({
+          pdf: pdfScrollElRef.current,
+          translation: translationScrollElRef.current
+        }),
+        analyzePage: page => analyzePageCallbackRef.current?.(page) ?? Promise.resolve(null),
+        applyAnalyzedLayout: (page, layout) => handlePageLayout(page, layout),
+        navigateLeftToPage: page => navigateLeftCallbackRef.current?.(page),
+        getScale: () => mirrorScaleRef.current,
+        setScale: (next, opts) => setScaleCallbackRef.current?.(next, opts),
+        onBeforeLeftScroll: () => onRightDrivingLeftRef.current?.(),
+        onSuppressDualSync: suppressSync,
+        nextFocusToken,
+        onSetActiveLink: link => setActiveLink(link),
+        isStale: () => citationFocusReqIdRef.current !== reqId
+      })
+    },
+    [handlePageLayout, nextFocusToken, suppressSync]
+  )
 
   return {
     visiblePageNumbers,
@@ -487,8 +625,13 @@ export function usePaneTranslation({
     setTranslationScrollEl,
     setTranslationError,
     activeLink,
+    hoveredLink,
     activeSentenceIds,
+    activeTranslationPageNumber,
+    activeTranslationSentenceIds,
+    hoveredSentenceIds,
     activeSourceSentence,
+    hoveredSourceSentence,
     currentLayout,
     currentProgress,
     isCurrentNoText,
@@ -501,9 +644,12 @@ export function usePaneTranslation({
     handleCancelTranslation,
     handleLeftSourceInteract,
     handleRightSentenceSelect,
+    handleLeftSourceHover,
+    handleRightSentenceHover,
     highlightOutlineBlock,
     highlightAnnotation,
     syncPostHighlightSentence,
-    clearSelection
+    clearSelection,
+    focusCitation
   }
 }

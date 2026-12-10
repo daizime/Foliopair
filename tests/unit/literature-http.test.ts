@@ -1,10 +1,15 @@
 import type { LookupAddress, LookupOptions } from 'node:dns'
 import { describe, expect, it, vi } from 'vitest'
 import {
+  configureLiteratureProxyTransport,
   createPublicLookup,
+  isDirectProxyRule,
   requestLiteratureResponse,
+  validateChromiumLiteratureDestination,
   validateExternalBrowserUrl,
   validateExternalHttpsUrl,
+  type LiteratureProxyTransport,
+  type LocalInterfacesProvider,
   type PublicAddressResolver
 } from '../../src/main/services/literature-http'
 
@@ -17,9 +22,13 @@ const publicAddresses: LookupAddress[] = [
   { address: '2606:4700::1111', family: 6 }
 ]
 
-function resolveForConnection(resolve: PublicAddressResolver, options: LookupOptions) {
+function resolveForConnection(
+  resolve: PublicAddressResolver,
+  options: LookupOptions,
+  getInterfaces?: LocalInterfacesProvider
+) {
   return new Promise<{ addresses: string | LookupAddress[]; family?: number }>((done, reject) => {
-    createPublicLookup(resolve)(syntheticHost, options, (error, addresses, family) => {
+    createPublicLookup(resolve, getInterfaces)(syntheticHost, options, (error, addresses, family) => {
       if (error) reject(error)
       else done({ addresses, family })
     })
@@ -82,5 +91,203 @@ describe('学术链接的公网访问边界（合成 DNS）', () => {
       new URL('https://' + syntheticHost + '/document.pdf'), {}, AbortSignal.timeout(2000)
     )).rejects.toThrow(/拒绝访问/)
     expect(resolveDns).toHaveBeenCalledExactlyOnceWith(syntheticHost, { all: true })
+  })
+
+  it('本机 TUN Fake-IP (198.18.0.0/15) 仅在存在活跃 TUN 虚拟网卡且目标为域名时放行，且仍拒绝字面 IP、本机 TUN IP 与私网', async () => {
+    const noTun: LocalInterfacesProvider = () => ({})
+    const activeTun: LocalInterfacesProvider = () => ({
+      Meta: [{
+        address: '198.18.0.1',
+        netmask: '255.255.255.252',
+        family: 'IPv4',
+        mac: '00:00:00:00:00:00',
+        internal: false,
+        cidr: '198.18.0.1/30'
+      }]
+    })
+    const fakeIpResolver = vi.fn<PublicAddressResolver>().mockResolvedValue([{ address: '198.18.1.9', family: 4 }])
+
+    // 字面 198.18.x.x URL 始终拒绝
+    expect(() => validateExternalHttpsUrl('https://198.18.0.1/doc.pdf')).toThrow(/拒绝访问/)
+    expect(() => validateExternalHttpsUrl('https://198.18.1.9/doc.pdf')).toThrow(/拒绝访问/)
+
+    // 无本机 TUN 网卡时，198.18.1.9 作为 RFC2544 保留段继续拒绝
+    await expect(resolveForConnection(fakeIpResolver, { family: 4 }, noTun)).rejects.toThrow(/拒绝访问/)
+    await expect(validateExternalBrowserUrl('https://' + syntheticHost, fakeIpResolver, noTun)).rejects.toThrow(/拒绝访问/)
+
+    // 存在活跃 TUN 网卡且请求为域名时，放行代理分配的 Fake-IP
+    await expect(resolveForConnection(fakeIpResolver, { family: 4 }, activeTun)).resolves.toEqual({
+      addresses: '198.18.1.9',
+      family: 4
+    })
+    await expect(validateExternalBrowserUrl('https://' + syntheticHost, fakeIpResolver, activeTun)).resolves.toBeInstanceOf(URL)
+
+    // 仍拒绝解析为本机 TUN 网卡自身 IP、网络/广播地址、私网/回环或混合污染响应
+    for (const badAddr of ['198.18.0.1', '198.18.0.0', '198.19.255.255', '10.0.0.8', '127.0.0.1', '192.168.1.2']) {
+      const badResolver: PublicAddressResolver = async () => [{ address: badAddr, family: 4 }]
+      await expect(resolveForConnection(badResolver, { family: 4 }, activeTun)).rejects.toThrow(/拒绝访问/)
+      await expect(validateExternalBrowserUrl('https://' + syntheticHost, badResolver, activeTun)).rejects.toThrow(/拒绝访问/)
+    }
+    const mixedResolver: PublicAddressResolver = async () => [
+      { address: '198.18.1.9', family: 4 },
+      { address: '192.168.1.2', family: 4 }
+    ]
+    await expect(resolveForConnection(mixedResolver, { family: 4 }, activeTun)).rejects.toThrow(/拒绝访问/)
+
+    // 直接传入字面 IP 主机名给 lookup 时也拒绝
+    await new Promise<void>((done, reject) => {
+      createPublicLookup(fakeIpResolver, activeTun)('198.18.1.9', { family: 4 }, error => {
+        try {
+          expect(error?.message).toMatch(/拒绝访问/)
+          done()
+        } catch (err) {
+          reject(err)
+        }
+      })
+    })
+  })
+
+  it('兼容虚拟网卡 IP 处于 172.19.x.x 且 Fake-IP 为 198.18.x.x 的 sing-box/v2rayN TUN，同时普通物理网卡主机仍拒绝 198.18.x.x', async () => {
+    const singBoxTun: LocalInterfacesProvider = () => ({
+      singbox_tun: [{
+        address: '172.19.0.1',
+        netmask: '255.255.255.252',
+        family: 'IPv4',
+        mac: '00:00:00:00:00:00',
+        internal: false,
+        cidr: '172.19.0.1/30'
+      }],
+      WLAN: [{
+        address: '10.61.149.185',
+        netmask: '255.255.0.0',
+        family: 'IPv4',
+        mac: '00:00:00:00:00:01',
+        internal: false,
+        cidr: '10.61.149.185/16'
+      }]
+    })
+    const regularHost: LocalInterfacesProvider = () => ({
+      WLAN: [{
+        address: '10.61.149.185',
+        netmask: '255.255.0.0',
+        family: 'IPv4',
+        mac: '00:00:00:00:00:01',
+        internal: false,
+        cidr: '10.61.149.185/16'
+      }],
+      'VMware Network Adapter VMnet1': [{
+        address: '192.168.147.1',
+        netmask: '255.255.255.0',
+        family: 'IPv4',
+        mac: '00:00:00:00:00:02',
+        internal: false,
+        cidr: '192.168.147.1/24'
+      }]
+    })
+
+    const fakeIpResolver: PublicAddressResolver = async () => [{ address: '198.18.1.9', family: 4 }]
+    await expect(resolveForConnection(fakeIpResolver, { family: 4 }, singBoxTun)).resolves.toEqual({
+      addresses: '198.18.1.9',
+      family: 4
+    })
+    await expect(validateExternalBrowserUrl('https://' + syntheticHost, fakeIpResolver, singBoxTun)).resolves.toBeInstanceOf(URL)
+
+    for (const badAddr of ['172.19.0.1', '192.168.1.2', '10.0.0.8', '127.0.0.1']) {
+      const badResolver: PublicAddressResolver = async () => [{ address: badAddr, family: 4 }]
+      await expect(resolveForConnection(badResolver, { family: 4 }, singBoxTun)).rejects.toThrow(/拒绝访问/)
+      await expect(validateExternalBrowserUrl('https://' + syntheticHost, badResolver, singBoxTun)).rejects.toThrow(/拒绝访问/)
+    }
+    expect(() => validateExternalHttpsUrl('https://198.18.1.9/paper.pdf')).toThrow(/拒绝访问/)
+
+    await expect(resolveForConnection(fakeIpResolver, { family: 4 }, regularHost)).rejects.toThrow(/拒绝访问/)
+    await expect(validateExternalBrowserUrl('https://' + syntheticHost, fakeIpResolver, regularHost)).rejects.toThrow(/拒绝访问/)
+  })
+
+  it('Chromium 抓取拒绝非公网 DNS 结果，只对无直连回退的代理保留独立解析', async () => {
+    const destination = new URL('https://' + syntheticHost + '/paper.pdf')
+    resolveDns.mockResolvedValueOnce([{ address: '10.0.0.8', family: 4 }])
+    await expect(validateChromiumLiteratureDestination(destination, 'PROXY proxy.example.invalid:8080'))
+      .rejects.toThrow(/拒绝访问/)
+
+    resolveDns.mockResolvedValueOnce(publicAddresses)
+    await expect(validateChromiumLiteratureDestination(destination, 'DIRECT')).resolves.toBeUndefined()
+
+    resolveDns.mockRejectedValueOnce(new Error('synthetic DNS unavailable'))
+    await expect(validateChromiumLiteratureDestination(destination, 'PROXY proxy.example.invalid:8080; DIRECT'))
+      .rejects.toThrow(/未能解析/)
+
+    resolveDns.mockRejectedValueOnce(new Error('synthetic DNS unavailable'))
+    await expect(validateChromiumLiteratureDestination(destination, 'PROXY proxy.example.invalid:8080'))
+      .resolves.toBeUndefined()
+  })
+
+  it('isDirectProxyRule 与系统代理传输器在保障 SSRF 边界的同时支持无本地直连 DNS 的代理环境', async () => {
+    expect(isDirectProxyRule(undefined)).toBe(true)
+    expect(isDirectProxyRule('')).toBe(true)
+    expect(isDirectProxyRule('DIRECT')).toBe(true)
+    expect(isDirectProxyRule('DIRECT; PROXY 127.0.0.1:7897')).toBe(true)
+    expect(isDirectProxyRule('PROXY 127.0.0.1:7897; DIRECT')).toBe(false)
+    expect(isDirectProxyRule('SOCKS5 127.0.0.1:1080')).toBe(false)
+
+    const fetchThroughProxy = vi.fn<LiteratureProxyTransport['fetchThroughProxy']>(
+      async () => new Response('proxied-ok', { status: 200 })
+    )
+    const hasSystemProxy = vi.fn<LiteratureProxyTransport['hasSystemProxy']>(async () => true)
+    configureLiteratureProxyTransport({ hasSystemProxy, fetchThroughProxy })
+
+    try {
+      resolveDns.mockClear()
+      // 字面内网 IP 与非 HTTPS 在进入代理前就会被拒绝
+      await expect(
+        requestLiteratureResponse(new URL('http://' + syntheticHost + '/a.pdf'), {}, AbortSignal.timeout(2000))
+      ).rejects.toThrow(/HTTPS/)
+      await expect(
+        requestLiteratureResponse(new URL('https://127.0.0.1/a.pdf'), {}, AbortSignal.timeout(2000))
+      ).rejects.toThrow(/拒绝访问/)
+      expect(fetchThroughProxy).not.toHaveBeenCalled()
+
+      // 合法外部 HTTPS 域名：经代理传输器直接返回，无需本地 DNS
+      const res = await requestLiteratureResponse(
+        new URL('https://' + syntheticHost + '/paper.pdf'),
+        { Accept: 'application/json' },
+        AbortSignal.timeout(2000)
+      )
+      expect(await res.text()).toBe('proxied-ok')
+      expect(fetchThroughProxy).toHaveBeenCalledTimes(1)
+      expect(resolveDns).not.toHaveBeenCalled()
+
+      // 本地 loopback 测试豁免跳过代理通道（直连本地测试服务器，不触发系统代理）
+      fetchThroughProxy.mockClear()
+      await requestLiteratureResponse(
+        new URL('http://127.0.0.1:65534/mock'),
+        {},
+        AbortSignal.timeout(500),
+        'http://127.0.0.1:65534'
+      ).catch(() => {})
+      expect(fetchThroughProxy).not.toHaveBeenCalled()
+
+      // 当代理判定为直连 (返回 null) 时，回退至本地 socket DNS 校验并拦下内网地址
+      fetchThroughProxy.mockResolvedValueOnce(null)
+      resolveDns.mockResolvedValueOnce([{ address: '192.168.1.2', family: 4 }])
+      await expect(
+        requestLiteratureResponse(new URL('https://' + syntheticHost + '/paper.pdf'), {}, AbortSignal.timeout(2000))
+      ).rejects.toThrow(/拒绝访问/)
+      expect(resolveDns).toHaveBeenCalledTimes(1)
+
+      // 外部浏览器校验：本地 ENOTFOUND + 存在系统代理时放行合法外部域名；但 DENIED_ADDRESS 永不绕过
+      const enotfoundResolver: PublicAddressResolver = async () => {
+        throw Object.assign(new Error('getaddrinfo ENOTFOUND ' + syntheticHost), { code: 'ENOTFOUND' })
+      }
+      await expect(
+        validateExternalBrowserUrl('https://' + syntheticHost, enotfoundResolver, () => ({}))
+      ).resolves.toBeInstanceOf(URL)
+
+      const internalResolver: PublicAddressResolver = async () => [{ address: '10.0.0.8', family: 4 }]
+      await expect(
+        validateExternalBrowserUrl('https://' + syntheticHost, internalResolver, () => ({}))
+      ).rejects.toThrow(/拒绝访问/)
+    } finally {
+      configureLiteratureProxyTransport(null)
+    }
   })
 })

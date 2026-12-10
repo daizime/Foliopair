@@ -116,7 +116,7 @@ describe('Zotero 分类文件夹数据库迁移、层级 CRUD 与跨学科词库
     db = new LibraryDatabase(dbPath)
     const inspect = new Database(dbPath, { readonly: true })
     try {
-      expect(inspect.pragma('user_version', { simple: true })).toBe(8)
+      expect(inspect.pragma('user_version', { simple: true })).toBe(9)
     } finally {
       inspect.close()
     }

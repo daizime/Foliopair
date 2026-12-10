@@ -14,6 +14,30 @@ import {
 } from '../../../../shared/contracts'
 
 const LAST_DOCUMENT_KEY = 'paperflow:last-document'
+export const CLOSED_ALL_SENTINEL = '__none__'
+
+/**
+ * 根据当前选中 ID 与文献列表解析实际应展示的文献；
+ * 若处于明确关闭全部文献的 `__none__` 哨兵状态，即使库非空也返回 `null` 以保持工作台空白。
+ */
+export function resolveSelectedLibraryDocument(
+  selectedId: string | null,
+  documents: readonly DocumentRecord[],
+  temporaryDocuments: readonly DocumentRecord[]
+): DocumentRecord | null {
+  if (selectedId === CLOSED_ALL_SENTINEL) {
+    return null
+  }
+  if (selectedId) {
+    const matched =
+      documents.find(item => item.id === selectedId) ??
+      temporaryDocuments.find(item => item.id === selectedId)
+    if (matched) {
+      return matched
+    }
+  }
+  return documents[0] ?? null
+}
 
 export interface ImportFailureDetail {
   filename: string
@@ -148,8 +172,13 @@ export function useLibrary(): {
   }, [])
 
   const clearSelection = useCallback(() => {
-    selectedIdRef.current = null
-    setSelectedId(null)
+    selectedIdRef.current = CLOSED_ALL_SENTINEL
+    setSelectedId(CLOSED_ALL_SENTINEL)
+    try {
+      localStorage.setItem(LAST_DOCUMENT_KEY, CLOSED_ALL_SENTINEL)
+    } catch {
+      // 忽略存储配额限制
+    }
   }, [])
 
   const upsertDocumentRecord = useCallback((doc: DocumentRecord) => {
@@ -330,7 +359,7 @@ export function useLibrary(): {
         parentFolderId ? { parentFolderId } : undefined
       )
       if (!result.canceled) {
-        if (!selectedIdRef.current && result.documentIds[0]) {
+        if ((!selectedIdRef.current || selectedIdRef.current === CLOSED_ALL_SENTINEL) && result.documentIds[0]) {
           select(result.documentIds[0])
         }
         await refresh()
@@ -564,7 +593,7 @@ export function useLibrary(): {
         const remainingTemp = temporaryDocumentsRef.current.filter(item => item.id !== documentId)
         temporaryDocumentsRef.current = remainingTemp
         setTemporaryDocuments(remainingTemp)
-        if (selectedIdRef.current === documentId) {
+        if (selectedIdRef.current === documentId && selectedIdRef.current !== CLOSED_ALL_SENTINEL) {
           const nextDoc = documentsRef.current[0] ?? remainingTemp[0] ?? null
           if (nextDoc) {
             selectedIdRef.current = nextDoc.id
@@ -579,10 +608,13 @@ export function useLibrary(): {
         const currentDocs = documentsRef.current
         const index = currentDocs.findIndex(item => item.id === documentId)
         const remaining = currentDocs.filter(item => item.id !== documentId)
-        const effectiveSelected = currentDocs.find(item => item.id === selectedIdRef.current) ?? currentDocs[0] ?? null
+        const wasExplicitlyClosed = selectedIdRef.current === CLOSED_ALL_SENTINEL
+        const effectiveSelected = wasExplicitlyClosed
+          ? null
+          : (currentDocs.find(item => item.id === selectedIdRef.current) ?? currentDocs[0] ?? null)
         documentsRef.current = remaining
         setDocuments(remaining)
-        if (selectedIdRef.current === documentId || effectiveSelected?.id === documentId) {
+        if (!wasExplicitlyClosed && (selectedIdRef.current === documentId || effectiveSelected?.id === documentId)) {
           const next = index >= 0 ? (remaining[index] ?? remaining[index - 1] ?? remaining[0] ?? null) : (remaining[0] ?? null)
           if (next) {
             selectedIdRef.current = next.id
@@ -634,13 +666,7 @@ export function useLibrary(): {
     allDocuments,
     folders,
     readerProgress,
-    selected:
-      (selectedId
-        ? (documents.find(item => item.id === selectedId) ??
-          temporaryDocuments.find(item => item.id === selectedId))
-        : null) ??
-      documents[0] ??
-      null,
+    selected: resolveSelectedLibraryDocument(selectedId, documents, temporaryDocuments),
     importing,
     error,
     errorDetails,

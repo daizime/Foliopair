@@ -240,7 +240,7 @@ describe('Database v3 migration, annotations CRUD, and Markdown export', () => {
     db.deleteDocument(docId)
     const inspect = new Database(dbPath, { readonly: true })
     try {
-      expect(inspect.pragma('user_version', { simple: true })).toBe(8)
+      expect(inspect.pragma('user_version', { simple: true })).toBe(9)
       expect(inspect.prepare('SELECT COUNT(*) AS cnt FROM annotations').get()).toEqual({ cnt: 0 })
     } finally {
       inspect.close()

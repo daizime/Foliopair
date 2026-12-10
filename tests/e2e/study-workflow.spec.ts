@@ -58,8 +58,13 @@ test('方案三固定顶栏防抖动、连续译、单段重译、术语表、�
       }
 
       if (userMsg.includes('对下方选中的论文片段做精要解读')) {
+        const selectedPart =
+          userMsg
+            .split('\n选中文本：\n')[1]
+            ?.split('\n所在段落上下文')[0]
+            ?.split('\n已检索的可核验原文证据片段')[0] ?? userMsg
         const answer =
-          userMsg.includes('Fig. 1') || userMsg.includes('scale factor')
+          selectedPart.includes('Fig. 1') || selectedPart.includes('scale factor')
             ? '公式与变量精解：scale factor 对应比例因子 3.14，用于缩放对齐。'
             : 'AI精读：该句说明每个句子均保持未缩放坐标框，用于确定性版面流水线对齐。'
         writeJson(res, 200, {

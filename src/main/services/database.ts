@@ -6,24 +6,29 @@ import { z } from 'zod'
 import type {
   AiChatMessageRecord,
   AiChatRole,
+  AiMessageCitation,
   AnnotationColor,
   AnnotationRecord,
   AnnotationRect,
   CreateAnnotationInput,
   CreateFolderInput,
   DocumentPageTranslations,
+  DocumentRagStatus,
   DocumentRecord,
   GlossaryEntry,
   LibraryFolder,
   LibrarySearchHit,
+  RagChunkRect,
   ReaderState,
   ReadingStatus,
   ResetLibraryResult,
   TranslatedBlockRecord,
   UpdateAnnotationInput,
   UpdateDocumentMetaInput,
-  UpdateFolderInput
+  UpdateFolderInput,
+  UpsertDocumentRagChunksInput
 } from '../../shared/contracts'
+import { buildRagSearchTokens } from '../../shared/rag-tokens'
 import {
   annotationIdSchema,
   chatSessionKeySchema,
@@ -39,10 +44,27 @@ import {
   readingStatusSchema,
   updateAnnotationInputSchema,
   updateDocumentMetaInputSchema,
-  updateFolderInputSchema
+  updateFolderInputSchema,
+  upsertDocumentRagChunksInputSchema
 } from '../../shared/schemas'
 
 export const DOC_SUMMARY_SETTING_PREFIX = 'doc.summary.v1:'
+
+export interface StoredRagChunk {
+  chunkId: string
+  documentId: string
+  pageNumber: number
+  chunkOrder: number
+  blockKey: string
+  sectionKind: string
+  sectionHeading: string
+  text: string
+  searchTokens: string
+  sentenceIds: string[]
+  rects: RagChunkRect[]
+  sourceHash: string
+  updatedAt: string
+}
 
 export interface StoredDocumentRecord extends DocumentRecord {
   sha256: string
@@ -234,6 +256,104 @@ function toLibraryFolder(row: FolderRow): LibraryFolder {
   }
 }
 
+interface RagChunkRow {
+  chunk_id: string
+  document_id: string
+  page_number: number
+  chunk_order: number
+  block_key: string
+  section_kind: string
+  section_heading: string
+  text: string
+  search_tokens: string
+  sentence_ids_json: string
+  rects_json: string
+  source_hash: string
+  updated_at: string
+}
+
+function parseCitationsJson(raw: string | undefined): AiMessageCitation[] {
+  if (!raw) return []
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    if (!Array.isArray(parsed)) return []
+    const out: AiMessageCitation[] = []
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object') continue
+      const obj = item as Record<string, unknown>
+      if (
+        typeof obj.refId !== 'string' ||
+        typeof obj.documentId !== 'string' ||
+        typeof obj.pageNumber !== 'number' ||
+        typeof obj.quoteText !== 'string'
+      ) {
+        continue
+      }
+      out.push({
+        refId: obj.refId,
+        index: typeof obj.index === 'number' && Number.isFinite(obj.index) ? Math.trunc(obj.index) : 0,
+        documentId: obj.documentId,
+        documentTitle: typeof obj.documentTitle === 'string' ? obj.documentTitle : '',
+        ...(typeof obj.paneLabel === 'string' && obj.paneLabel ? { paneLabel: obj.paneLabel } : {}),
+        pageNumber: Math.max(1, Math.trunc(obj.pageNumber)),
+        blockKey: typeof obj.blockKey === 'string' ? obj.blockKey : '',
+        ...(typeof obj.sectionHeading === 'string' && obj.sectionHeading ? { sectionHeading: obj.sectionHeading } : {}),
+        quoteText: obj.quoteText,
+        ...(Array.isArray(obj.matchedQuotes)
+          ? {
+              matchedQuotes: obj.matchedQuotes.filter(
+                (v): v is string => typeof v === 'string' && v.trim().length > 0
+              )
+            }
+          : {}),
+        sentenceIds: Array.isArray(obj.sentenceIds)
+          ? obj.sentenceIds.filter((v): v is string => typeof v === 'string')
+          : [],
+        rects: Array.isArray(obj.rects) ? (obj.rects as RagChunkRect[]) : []
+      })
+    }
+    return out
+  } catch {
+    return []
+  }
+}
+
+function toStoredRagChunk(row: RagChunkRow): StoredRagChunk {
+  let sentenceIds: string[] = []
+  let rects: RagChunkRect[] = []
+  try {
+    const parsed = JSON.parse(row.sentence_ids_json) as unknown
+    if (Array.isArray(parsed)) {
+      sentenceIds = parsed.filter((v): v is string => typeof v === 'string')
+    }
+  } catch {
+    sentenceIds = []
+  }
+  try {
+    const parsed = JSON.parse(row.rects_json) as unknown
+    if (Array.isArray(parsed)) {
+      rects = parsed as RagChunkRect[]
+    }
+  } catch {
+    rects = []
+  }
+  return {
+    chunkId: row.chunk_id,
+    documentId: row.document_id,
+    pageNumber: row.page_number,
+    chunkOrder: row.chunk_order,
+    blockKey: row.block_key,
+    sectionKind: row.section_kind,
+    sectionHeading: row.section_heading,
+    text: row.text,
+    searchTokens: row.search_tokens,
+    sentenceIds,
+    rects,
+    sourceHash: row.source_hash,
+    updatedAt: row.updated_at
+  }
+}
+
 function escapeLikePattern(query: string): string {
   return query.replace(/[\\%_]/g, ch => `\\${ch}`)
 }
@@ -309,8 +429,8 @@ export class LibraryDatabase {
 
   private migrate(): void {
     const version = this.database.pragma('user_version', { simple: true }) as number
-    if (version > 8) throw new Error('文献数据库版本较新，请使用更新版本的 Foliopair。')
-    if (version === 8) return
+    if (version > 9) throw new Error('文献数据库版本较新，请使用更新版本的 Foliopair。')
+    if (version === 9) return
     this.database.transaction(() => {
       if (version < 1) {
         this.database.exec(`
@@ -446,6 +566,53 @@ export class LibraryDatabase {
           CREATE INDEX IF NOT EXISTS idx_documents_temporary
             ON documents (is_temporary, imported_at DESC);
           PRAGMA user_version = 8;
+        `)
+      }
+      if (version < 9) {
+        const chatCols = this.database.prepare('PRAGMA table_info(chat_messages)').all() as Array<{ name: string }>
+        const chatColNames = new Set(chatCols.map(col => col.name))
+        if (!chatColNames.has('citations_json')) {
+          this.database.exec("ALTER TABLE chat_messages ADD COLUMN citations_json TEXT NOT NULL DEFAULT '[]';")
+        }
+        this.database.exec(`
+          CREATE TABLE IF NOT EXISTS document_rag_chunks (
+            chunk_id TEXT NOT NULL,
+            document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+            page_number INTEGER NOT NULL CHECK(page_number >= 1),
+            chunk_order INTEGER NOT NULL CHECK(chunk_order >= 0),
+            block_key TEXT NOT NULL,
+            section_kind TEXT NOT NULL,
+            section_heading TEXT NOT NULL DEFAULT '',
+            text TEXT NOT NULL,
+            search_tokens TEXT NOT NULL DEFAULT '',
+            sentence_ids_json TEXT NOT NULL DEFAULT '[]',
+            rects_json TEXT NOT NULL DEFAULT '[]',
+            source_hash TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (document_id, chunk_id)
+          );
+          CREATE INDEX IF NOT EXISTS idx_rag_chunks_doc_page
+            ON document_rag_chunks (document_id, page_number, chunk_order);
+          CREATE VIRTUAL TABLE IF NOT EXISTS document_rag_fts USING fts5(
+            chunk_id UNINDEXED,
+            document_id UNINDEXED,
+            text,
+            search_tokens,
+            tokenize = 'unicode61 remove_diacritics 2'
+          );
+          CREATE TABLE IF NOT EXISTS document_rag_embeddings (
+            chunk_id TEXT NOT NULL,
+            document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+            embedding_model TEXT NOT NULL,
+            source_hash TEXT NOT NULL,
+            vector_json TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (document_id, chunk_id, embedding_model),
+            FOREIGN KEY (document_id, chunk_id) REFERENCES document_rag_chunks(document_id, chunk_id) ON DELETE CASCADE
+          );
+          CREATE INDEX IF NOT EXISTS idx_rag_embeddings_doc_model
+            ON document_rag_embeddings (document_id, embedding_model);
+          PRAGMA user_version = 9;
         `)
       }
     })()
@@ -594,9 +761,11 @@ export class LibraryDatabase {
       if (records.length === 0) return []
       const deleteSummary = this.database.prepare('DELETE FROM app_settings WHERE key = ?')
       const deleteChat = this.database.prepare('DELETE FROM chat_messages WHERE session_key = ?')
+      const deleteRagFts = this.database.prepare('DELETE FROM document_rag_fts WHERE document_id = ?')
       for (const doc of records) {
         deleteSummary.run(`${DOC_SUMMARY_SETTING_PREFIX}${doc.id}`)
         deleteChat.run(`doc:${doc.id}`)
+        deleteRagFts.run(doc.id)
       }
       this.database.prepare('DELETE FROM documents WHERE is_temporary = 1').run()
       return records
@@ -630,6 +799,7 @@ export class LibraryDatabase {
   deleteDocument(id: string): StoredDocumentRecord {
     const document = this.requireDocument(id)
     const tx = this.database.transaction((): StoredDocumentRecord => {
+      this.database.prepare('DELETE FROM document_rag_fts WHERE document_id = ?').run(document.id)
       const result = this.database.prepare('DELETE FROM documents WHERE id = ?').run(document.id)
       if (result.changes !== 1) throw new Error('文献不存在，请重新选择文献。')
       this.database.prepare('DELETE FROM app_settings WHERE key = ?').run(`${DOC_SUMMARY_SETTING_PREFIX}${document.id}`)
@@ -1290,7 +1460,7 @@ export class LibraryDatabase {
     const validatedKey = chatSessionKeySchema.parse(sessionKey)
     const rows = this.database
       .prepare(`
-        SELECT id, session_key, role, content, quote_text, context_summary, created_at
+        SELECT id, session_key, role, content, quote_text, context_summary, citations_json, created_at
         FROM chat_messages
         WHERE session_key = ?
         ORDER BY created_at ASC, rowid ASC
@@ -1302,17 +1472,22 @@ export class LibraryDatabase {
       content: string
       quote_text: string
       context_summary: string
+      citations_json?: string
       created_at: string
     }>
-    return rows.map(row => ({
-      id: row.id,
-      sessionKey: row.session_key,
-      role: row.role,
-      content: row.content,
-      quoteText: row.quote_text,
-      contextSummary: row.context_summary,
-      createdAt: row.created_at
-    }))
+    return rows.map(row => {
+      const citations = parseCitationsJson(row.citations_json)
+      return {
+        id: row.id,
+        sessionKey: row.session_key,
+        role: row.role,
+        content: row.content,
+        quoteText: row.quote_text,
+        contextSummary: row.context_summary,
+        createdAt: row.created_at,
+        ...(citations.length > 0 ? { citations } : {})
+      }
+    })
   }
 
   appendChatMessage(input: {
@@ -1321,9 +1496,11 @@ export class LibraryDatabase {
     content: string
     quoteText?: string
     contextSummary?: string
+    citations?: AiMessageCitation[]
     createdAt?: string
   }): AiChatMessageRecord {
     const sessionKey = chatSessionKeySchema.parse(input.sessionKey)
+    const citations = input.citations && input.citations.length > 0 ? [...input.citations] : []
     const record: AiChatMessageRecord = {
       id: randomUUID(),
       sessionKey,
@@ -1331,14 +1508,24 @@ export class LibraryDatabase {
       content: input.content,
       quoteText: input.quoteText ?? '',
       contextSummary: input.contextSummary ?? '',
-      createdAt: input.createdAt ?? new Date().toISOString()
+      createdAt: input.createdAt ?? new Date().toISOString(),
+      ...(citations.length > 0 ? { citations } : {})
     }
     this.database
       .prepare(`
-        INSERT INTO chat_messages (id, session_key, role, content, quote_text, context_summary, created_at)
-        VALUES (@id, @sessionKey, @role, @content, @quoteText, @contextSummary, @createdAt)
+        INSERT INTO chat_messages (id, session_key, role, content, quote_text, context_summary, citations_json, created_at)
+        VALUES (@id, @sessionKey, @role, @content, @quoteText, @contextSummary, @citationsJson, @createdAt)
       `)
-      .run(record)
+      .run({
+        id: record.id,
+        sessionKey: record.sessionKey,
+        role: record.role,
+        content: record.content,
+        quoteText: record.quoteText,
+        contextSummary: record.contextSummary,
+        citationsJson: JSON.stringify(citations),
+        createdAt: record.createdAt
+      })
     return record
   }
 
@@ -1347,7 +1534,227 @@ export class LibraryDatabase {
     this.database.prepare('DELETE FROM chat_messages WHERE session_key = ?').run(validatedKey)
   }
 
-  /** 清空文献、分类文件夹、批注、译文缓存、AI 对话与阅读状态，保留 app_settings 中的翻译服务与科研配置。 */
+  upsertDocumentRagChunks(
+    input: UpsertDocumentRagChunksInput,
+    activeEmbeddingModel?: string | null
+  ): DocumentRagStatus {
+    const validated = upsertDocumentRagChunksInputSchema.parse(input)
+    const document = this.requireDocument(validated.documentId)
+    const now = new Date().toISOString()
+
+    const listExistingPageStmt = this.database.prepare(
+      'SELECT chunk_id, source_hash FROM document_rag_chunks WHERE document_id = ? AND page_number = ?'
+    )
+    const deleteFtsStmt = this.database.prepare(
+      'DELETE FROM document_rag_fts WHERE document_id = ? AND chunk_id = ?'
+    )
+    const deleteChunkStmt = this.database.prepare(
+      'DELETE FROM document_rag_chunks WHERE document_id = ? AND chunk_id = ?'
+    )
+    const deleteStaleEmbStmt = this.database.prepare(
+      'DELETE FROM document_rag_embeddings WHERE document_id = ? AND chunk_id = ? AND source_hash != ?'
+    )
+    const upsertChunkStmt = this.database.prepare(`
+      INSERT INTO document_rag_chunks (
+        chunk_id, document_id, page_number, chunk_order, block_key, section_kind, section_heading,
+        text, search_tokens, sentence_ids_json, rects_json, source_hash, updated_at
+      )
+      VALUES (
+        @chunkId, @documentId, @pageNumber, @chunkOrder, @blockKey, @sectionKind, @sectionHeading,
+        @text, @searchTokens, @sentenceIdsJson, @rectsJson, @sourceHash, @updatedAt
+      )
+      ON CONFLICT(document_id, chunk_id) DO UPDATE SET
+        page_number = excluded.page_number,
+        chunk_order = excluded.chunk_order,
+        block_key = excluded.block_key,
+        section_kind = excluded.section_kind,
+        section_heading = excluded.section_heading,
+        text = excluded.text,
+        search_tokens = excluded.search_tokens,
+        sentence_ids_json = excluded.sentence_ids_json,
+        rects_json = excluded.rects_json,
+        source_hash = excluded.source_hash,
+        updated_at = excluded.updated_at
+    `)
+    const insertFtsStmt = this.database.prepare(
+      'INSERT INTO document_rag_fts (chunk_id, document_id, text, search_tokens) VALUES (?, ?, ?, ?)'
+    )
+
+    this.database.transaction(() => {
+      for (const pageEntry of validated.pages) {
+        const existingRows = listExistingPageStmt.all(document.id, pageEntry.pageNumber) as Array<{
+          chunk_id: string
+          source_hash: string
+        }>
+        const incomingIds = new Set(pageEntry.chunks.map(c => c.chunkId))
+        for (const oldRow of existingRows) {
+          deleteFtsStmt.run(document.id, oldRow.chunk_id)
+          if (!incomingIds.has(oldRow.chunk_id)) {
+            deleteChunkStmt.run(document.id, oldRow.chunk_id)
+          }
+        }
+        for (const chunk of pageEntry.chunks) {
+          const searchTokens = buildRagSearchTokens(`${chunk.sectionHeading ?? ''} ${chunk.text}`)
+          upsertChunkStmt.run({
+            chunkId: chunk.chunkId,
+            documentId: document.id,
+            pageNumber: pageEntry.pageNumber,
+            chunkOrder: chunk.chunkOrder,
+            blockKey: chunk.blockKey,
+            sectionKind: chunk.sectionKind,
+            sectionHeading: chunk.sectionHeading ?? '',
+            text: chunk.text,
+            searchTokens,
+            sentenceIdsJson: JSON.stringify(chunk.sentenceIds),
+            rectsJson: JSON.stringify(chunk.rects),
+            sourceHash: chunk.sourceHash,
+            updatedAt: now
+          })
+          deleteStaleEmbStmt.run(document.id, chunk.chunkId, chunk.sourceHash)
+          deleteFtsStmt.run(document.id, chunk.chunkId)
+          insertFtsStmt.run(chunk.chunkId, document.id, chunk.text, searchTokens)
+        }
+      }
+    })()
+
+    return this.getDocumentRagStatus(document.id, activeEmbeddingModel)
+  }
+
+  getDocumentRagStatus(documentId: string, embeddingModel?: string | null): DocumentRagStatus {
+    const document = this.requireDocument(documentId)
+    const pageRows = this.database
+      .prepare('SELECT DISTINCT page_number FROM document_rag_chunks WHERE document_id = ? ORDER BY page_number ASC')
+      .all(document.id) as Array<{ page_number: number }>
+    const countRow = this.database
+      .prepare('SELECT COUNT(*) AS count FROM document_rag_chunks WHERE document_id = ?')
+      .get(document.id) as { count: number }
+    const model = embeddingModel?.trim() || null
+    let embeddedChunkCount = 0
+    if (model) {
+      const embRow = this.database
+        .prepare(
+          'SELECT COUNT(*) AS count FROM document_rag_embeddings WHERE document_id = ? AND embedding_model = ?'
+        )
+        .get(document.id, model) as { count: number }
+      embeddedChunkCount = embRow.count
+    }
+    return {
+      documentId: document.id,
+      indexedPages: pageRows.map(r => r.page_number),
+      chunkCount: countRow.count,
+      embeddingModel: model,
+      embeddedChunkCount
+    }
+  }
+
+  listDocumentRagChunks(documentId: string): StoredRagChunk[] {
+    const document = this.requireDocument(documentId)
+    const rows = this.database
+      .prepare(`
+        SELECT chunk_id, document_id, page_number, chunk_order, block_key, section_kind, section_heading,
+               text, search_tokens, sentence_ids_json, rects_json, source_hash, updated_at
+        FROM document_rag_chunks
+        WHERE document_id = ?
+        ORDER BY page_number ASC, chunk_order ASC
+      `)
+      .all(document.id) as RagChunkRow[]
+    return rows.map(toStoredRagChunk)
+  }
+
+  searchDocumentRagFts(
+    documentId: string,
+    ftsQuery: string,
+    limit = 30
+  ): Array<{ chunkId: string; bm25Score: number }> {
+    const id = documentIdSchema.parse(documentId)
+    if (!ftsQuery.trim()) return []
+    try {
+      const rows = this.database
+        .prepare(`
+          SELECT chunk_id, bm25(document_rag_fts) AS score
+          FROM document_rag_fts
+          WHERE document_id = ? AND document_rag_fts MATCH ?
+          ORDER BY score ASC
+          LIMIT ?
+        `)
+        .all(id, ftsQuery, Math.max(1, Math.min(100, Math.trunc(limit)))) as Array<{
+        chunk_id: string
+        score: number
+      }>
+      return rows.map(r => ({ chunkId: r.chunk_id, bm25Score: r.score }))
+    } catch {
+      return []
+    }
+  }
+
+  listDocumentRagEmbeddings(
+    documentId: string,
+    embeddingModel: string
+  ): Map<string, { sourceHash: string; vector: number[] }> {
+    const id = documentIdSchema.parse(documentId)
+    const model = embeddingModel.trim()
+    if (!model) return new Map()
+    const rows = this.database
+      .prepare(`
+        SELECT chunk_id, source_hash, vector_json
+        FROM document_rag_embeddings
+        WHERE document_id = ? AND embedding_model = ?
+      `)
+      .all(id, model) as Array<{ chunk_id: string; source_hash: string; vector_json: string }>
+    const map = new Map<string, { sourceHash: string; vector: number[] }>()
+    for (const row of rows) {
+      try {
+        const parsed = JSON.parse(row.vector_json) as unknown
+        if (Array.isArray(parsed) && parsed.every(v => typeof v === 'number' && Number.isFinite(v))) {
+          map.set(row.chunk_id, { sourceHash: row.source_hash, vector: parsed })
+        }
+      } catch {
+        // ignore corrupted vector json
+      }
+    }
+    return map
+  }
+
+  upsertDocumentRagEmbeddings(
+    documentId: string,
+    embeddingModel: string,
+    items: ReadonlyArray<{ chunkId: string; sourceHash: string; vector: number[] }>
+  ): void {
+    const model = embeddingModel.trim()
+    if (!model || items.length === 0) return
+    const document = this.requireDocument(documentId)
+    const now = new Date().toISOString()
+    const stmt = this.database.prepare(`
+      INSERT INTO document_rag_embeddings (
+        chunk_id, document_id, embedding_model, source_hash, vector_json, updated_at
+      )
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(document_id, chunk_id, embedding_model) DO UPDATE SET
+        source_hash = excluded.source_hash,
+        vector_json = excluded.vector_json,
+        updated_at = excluded.updated_at
+    `)
+    const existsStmt = this.database.prepare(
+      'SELECT 1 FROM document_rag_chunks WHERE document_id = ? AND chunk_id = ?'
+    )
+    this.database.transaction(() => {
+      for (const item of items) {
+        if (!existsStmt.get(document.id, item.chunkId)) continue
+        stmt.run(item.chunkId, document.id, model, item.sourceHash, JSON.stringify(item.vector), now)
+      }
+    })()
+  }
+
+  deleteDocumentRagIndex(documentId: string): void {
+    const document = this.requireDocument(documentId)
+    this.database.transaction(() => {
+      this.database.prepare('DELETE FROM document_rag_fts WHERE document_id = ?').run(document.id)
+      this.database.prepare('DELETE FROM document_rag_embeddings WHERE document_id = ?').run(document.id)
+      this.database.prepare('DELETE FROM document_rag_chunks WHERE document_id = ?').run(document.id)
+    })()
+  }
+
+  /** 清空文献、分类文件夹、批注、译文缓存、RAG 索引、AI 对话与阅读状态，保留 app_settings 中的翻译服务与科研配置。 */
   resetLibrary(): ResetLibraryResult {
     const tx = this.database.transaction((): ResetLibraryResult => {
       const docCountRow = this.database
@@ -1356,6 +1763,9 @@ export class LibraryDatabase {
       const folderCountRow = this.database.prepare('SELECT COUNT(*) AS count FROM folders').get() as { count: number }
       this.database.prepare('DELETE FROM annotations').run()
       this.database.prepare('DELETE FROM translation_cache').run()
+      this.database.prepare('DELETE FROM document_rag_fts').run()
+      this.database.prepare('DELETE FROM document_rag_embeddings').run()
+      this.database.prepare('DELETE FROM document_rag_chunks').run()
       this.database.prepare('DELETE FROM reader_state').run()
       this.database.prepare('DELETE FROM chat_messages').run()
       this.database.prepare('DELETE FROM documents').run()

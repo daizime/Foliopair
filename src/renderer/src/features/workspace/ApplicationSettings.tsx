@@ -57,7 +57,11 @@ function WebPdfStorageSettings({
     try {
       const updated = await window.paperflow.saveWebPdfSettings({ persistWebSession })
       setSettings(updated)
-      setNotice(persistWebSession ? '已开启持久认证登录态（关闭弹窗仍自动清理 HTTP 缓存）。' : '已关闭持久登录态并立即清空旧认证 Cookie 与缓存。')
+      setNotice(
+        persistWebSession
+          ? '已开启持久认证登录态（后续「直接入库」将优先静默复用登录态，关闭验证页仍自动清理 HTTP 缓存）。'
+          : '已关闭持久登录态并立即清空旧认证 Cookie 与缓存。'
+      )
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : '保存网页抓取配置失败。')
     } finally {
@@ -72,7 +76,7 @@ function WebPdfStorageSettings({
     setNotice('')
     try {
       await window.paperflow.clearWebFetchSession()
-      setNotice('已清空隔离网页弹窗的所有登录 Cookie 与缓存数据。')
+      setNotice('已清空主窗口内嵌验证分区的所有登录 Cookie 与缓存数据。')
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : '清空网页登录态失败。')
     } finally {
@@ -104,7 +108,7 @@ function WebPdfStorageSettings({
   return (
     <div className="app-settings__body">
       <div className="app-settings__card">
-        <strong>撞付费墙 / 校网认证隔离弹窗 (`persist:web-fetch`)</strong>
+        <strong>撞付费墙 / 校网认证内嵌标签页 (`persist:web-fetch`)</strong>
         <label className="app-settings__toggle-row">
           <input
             type="checkbox"
@@ -113,7 +117,7 @@ function WebPdfStorageSettings({
             disabled={!settings || busy}
             onChange={event => void togglePersist(event.target.checked)}
           />
-          <span>保留大学图书馆 / IEEE / ACM 登录 Cookie（关闭弹窗始终清理 HTTP 与代码缓存，仅留数 MB 内 Cookie）</span>
+          <span>保留大学图书馆 / IEEE / ACM 登录 Cookie（后续「直接入库」自动复用登录态静默下载；关闭验证页仍清理 HTTP 与代码缓存）</span>
         </label>
         <div className="app-settings__row">
           <button

@@ -45,9 +45,23 @@
     outline-offset: 2px;
   }
 
+  .translation-overlay-sentence.is-hovered:not(.is-active),
+  .translation-mirror-sentence.is-hovered:not(.is-active) {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+  }
+
   .translation-overlay-sentence.is-active,
   .translation-mirror-sentence.is-active {
     forced-color-adjust: auto;
+  }
+
+  .pdf-page .pdf-highlight-layer .pdf-sentence-hover {
+    forced-color-adjust: none;
+    fill: Highlight;
+    fill-opacity: 0.22;
+    stroke: none;
   }
 
   .pdf-page .pdf-highlight-layer .pdf-sentence-highlight,
