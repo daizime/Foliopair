@@ -6,6 +6,7 @@ import { DEFAULT_SHORTCUTS, matchesShortcutEvent, type ShortcutMap } from '../st
 import { analyzePageLayout, sampleBlockBackgroundColors, type PageLayoutResult } from './layout-analysis'
 import { extractPageGraphicHints, type PdfOperatorListLike } from './pdf-graphics'
 import { type CropInsets } from './margin-crop'
+import { computeHeaderOffsetPx } from './header-offset'
 import { PdfOutline } from './PdfOutline'
 import { PdfPage, type PdfPageData } from './PdfPage'
 import { PdfSearchBar } from './PdfSearchBar'
@@ -16,8 +17,9 @@ import {
   hitTestPageAnnotation,
   pdfRectToViewport,
   selectionToPdfRects,
+  type LeftSourceHoverEvent,
+  type LeftSourceInteractEvent,
   type PageGeometry,
-  type PagePoint,
   type PageRect,
   type PdfSelectionRegion
 } from './pdf-geometry'
@@ -52,16 +54,13 @@ export interface ReaderMirrorState {
 export interface ReaderToolbarActions {
   toggleOutline(): void
   toggleSearch(): void
-  setScale(scale: number): void
+  setScale(scale: number, options?: { skipAnchor?: boolean }): void
   adjustScale(delta: number): void
   fitWidth(): void
   toggleCropMargins(): void
 }
 
-export type LeftSourceInteractEvent =
-  | { type: 'point'; pageNumber: number; pdfPoint: PagePoint }
-  | { type: 'selection'; regions: PdfSelectionRegion[]; selectedText?: string }
-  | { type: 'clear' }
+export type { LeftSourceHoverEvent, LeftSourceInteractEvent }
 
 export interface PdfViewerProps {
   document: DocumentRecord; onPageCount(): Promise<void>
@@ -92,9 +91,11 @@ export interface PdfViewerProps {
   annotationsByPage?: ReadonlyMap<number, readonly AnnotationRecord[]>
   editingAnnotationId?: string | null
   activeSentence?: { pageNumber: number; rects: readonly PageRect[] } | null
+  hoveredSentence?: { pageNumber: number; rects: readonly PageRect[] } | null
   isActivePane?: boolean
   shortcuts?: ShortcutMap
   onSourceSentenceInteract?(event: LeftSourceInteractEvent): void
+  onSourceSentenceHover?(event: LeftSourceHoverEvent | null): void
   onAnnotationClick?(annotation: AnnotationRecord): void
   onOutlineNavigate?(item: PdfOutlineItem): void
 }
@@ -139,9 +140,11 @@ export function PdfViewer({
   annotationsByPage,
   editingAnnotationId = null,
   activeSentence,
+  hoveredSentence,
   isActivePane = true,
   shortcuts = DEFAULT_SHORTCUTS,
   onSourceSentenceInteract,
+  onSourceSentenceHover,
   onAnnotationClick,
   onOutlineNavigate
 }: PdfViewerProps): React.JSX.Element {
@@ -240,9 +243,11 @@ export function PdfViewer({
   const onScrollRootChangeRef = useRef(onScrollRootChange)
   const onMirrorStateChangeRef = useRef(onMirrorStateChange)
   const onSourceSentenceInteractRef = useRef(onSourceSentenceInteract)
+  const onSourceSentenceHoverRef = useRef(onSourceSentenceHover)
   const onAnnotationClickRef = useRef(onAnnotationClick)
   const annotationsByPageRef = useRef(annotationsByPage)
   const onOutlineNavigateRef = useRef(onOutlineNavigate)
+  const pointerDownInRootRef = useRef(false)
   const searchOpenRef = useRef(searchOpen)
   const shortcutsRef = useRef(shortcuts)
   const backdropTokensRef = useRef<Map<number, number>>(new Map())
@@ -257,6 +262,7 @@ export function PdfViewer({
     onScrollRootChangeRef.current = onScrollRootChange
     onMirrorStateChangeRef.current = onMirrorStateChange
     onSourceSentenceInteractRef.current = onSourceSentenceInteract
+    onSourceSentenceHoverRef.current = onSourceSentenceHover
     onAnnotationClickRef.current = onAnnotationClick
     annotationsByPageRef.current = annotationsByPage
     onOutlineNavigateRef.current = onOutlineNavigate
@@ -267,7 +273,7 @@ export function PdfViewer({
     shortcutsRef.current = shortcuts
     sizeRef.current = size
     pageSizesRef.current = pageSizes
-  }, [scrollRoot, onPageCount, onPageData, onPageLayout, onPageBackdrop, onScrollRootChange, onMirrorStateChange, onSourceSentenceInteract, onAnnotationClick, annotationsByPage, onOutlineNavigate, scale, loading, cropMargins, searchOpen, shortcuts, size, pageSizes])
+  }, [scrollRoot, onPageCount, onPageData, onPageLayout, onPageBackdrop, onScrollRootChange, onMirrorStateChange, onSourceSentenceInteract, onSourceSentenceHover, onAnnotationClick, annotationsByPage, onOutlineNavigate, scale, loading, cropMargins, searchOpen, shortcuts, size, pageSizes])
 
   useLayoutEffect(() => {
     if (!cancelNavigationRef) return
@@ -310,7 +316,18 @@ export function PdfViewer({
   useEffect(() => {
     if (!scrollRoot) return
     let rafId: number | null = null
-    const emitSelection = (): void => {
+    let hoverRafId: number | null = null
+    let pendingHoverPoint: { clientX: number; clientY: number; target: EventTarget | null } | null = null
+
+    const clearPendingHover = (): void => {
+      pendingHoverPoint = null
+      if (hoverRafId !== null) {
+        window.cancelAnimationFrame(hoverRafId)
+        hoverRafId = null
+      }
+    }
+
+    const emitSelection = (commit: boolean): void => {
       const interact = onSourceSentenceInteractRef.current
       if (!interact) return
       const sel = window.getSelection()
@@ -325,7 +342,7 @@ export function PdfViewer({
         regions.push(...selectionToPdfRects(sel, entry.surface, entry.geometry))
       }
       if (regions.length > 0) {
-        interact({ type: 'selection', regions, selectedText: sel.toString() })
+        interact({ type: 'selection', regions, selectedText: sel.toString(), commit })
       }
     }
 
@@ -333,26 +350,96 @@ export function PdfViewer({
       if (rafId !== null) window.cancelAnimationFrame(rafId)
       rafId = window.requestAnimationFrame(() => {
         rafId = null
-        emitSelection()
+        emitSelection(!pointerDownInRootRef.current)
       })
     }
 
-    const onMouseUp = (): void => {
+    const onPointerDown = (event: PointerEvent): void => {
+      if (event.button !== 0) return
+      pointerDownInRootRef.current = true
+      clearPendingHover()
+      onSourceSentenceHoverRef.current?.(null)
+    }
+
+    const onWindowMouseUpOrCancel = (): void => {
+      const wasDown = pointerDownInRootRef.current
+      pointerDownInRootRef.current = false
+      const sel = window.getSelection()
+      const anchorIn = sel?.anchorNode ? scrollRoot.contains(sel.anchorNode) : false
+      const focusIn = sel?.focusNode ? scrollRoot.contains(sel.focusNode) : false
+      if (!wasDown && !anchorIn && !focusIn) return
       if (rafId !== null) {
         window.cancelAnimationFrame(rafId)
         rafId = null
       }
-      emitSelection()
+      emitSelection(true)
+    }
+
+    const onWindowBlur = (): void => {
+      pointerDownInRootRef.current = false
+      clearPendingHover()
+      onSourceSentenceHoverRef.current?.(null)
+    }
+
+    const onPointerMove = (event: PointerEvent): void => {
+      if (event.buttons !== 0 || pointerDownInRootRef.current) {
+        clearPendingHover()
+        onSourceSentenceHoverRef.current?.(null)
+        return
+      }
+      pendingHoverPoint = { clientX: event.clientX, clientY: event.clientY, target: event.target }
+      if (hoverRafId !== null) return
+      hoverRafId = window.requestAnimationFrame(() => {
+        hoverRafId = null
+        const latest = pendingHoverPoint
+        pendingHoverPoint = null
+        if (!latest || pointerDownInRootRef.current) return
+        const pageEl =
+          latest.target instanceof Element ? latest.target.closest<HTMLElement>('.pdf-page[data-page-number]') : null
+        const targetPage = pageEl ? Number.parseInt(pageEl.dataset.pageNumber ?? '', 10) : Number.NaN
+        const entry = Number.isInteger(targetPage) ? renderedPagesRef.current.get(targetPage) : undefined
+        if (!entry || !entry.surface.isConnected) {
+          onSourceSentenceHoverRef.current?.(null)
+          return
+        }
+        try {
+          const pdfPoint = clientPointToPdf(entry.geometry, entry.surface.getBoundingClientRect(), {
+            x: latest.clientX,
+            y: latest.clientY
+          })
+          onSourceSentenceHoverRef.current?.({ pageNumber: targetPage, pdfPoint })
+        } catch {
+          onSourceSentenceHoverRef.current?.(null)
+        }
+      })
+    }
+
+    const onPointerLeave = (): void => {
+      clearPendingHover()
+      onSourceSentenceHoverRef.current?.(null)
     }
 
     document.addEventListener('selectionchange', onSelectionChange)
-    scrollRoot.addEventListener('mouseup', onMouseUp)
+    scrollRoot.addEventListener('pointerdown', onPointerDown)
+    scrollRoot.addEventListener('pointermove', onPointerMove, { passive: true })
+    scrollRoot.addEventListener('pointerleave', onPointerLeave)
+    window.addEventListener('mouseup', onWindowMouseUpOrCancel)
+    window.addEventListener('pointercancel', onWindowMouseUpOrCancel)
+    window.addEventListener('blur', onWindowBlur)
     return () => {
+      pointerDownInRootRef.current = false
       if (rafId !== null) window.cancelAnimationFrame(rafId)
+      clearPendingHover()
+      onSourceSentenceHoverRef.current?.(null)
       document.removeEventListener('selectionchange', onSelectionChange)
-      scrollRoot.removeEventListener('mouseup', onMouseUp)
+      scrollRoot.removeEventListener('pointerdown', onPointerDown)
+      scrollRoot.removeEventListener('pointermove', onPointerMove)
+      scrollRoot.removeEventListener('pointerleave', onPointerLeave)
+      window.removeEventListener('mouseup', onWindowMouseUpOrCancel)
+      window.removeEventListener('pointercancel', onWindowMouseUpOrCancel)
+      window.removeEventListener('blur', onWindowBlur)
     }
-  }, [scrollRoot])
+  }, [scrollRoot, record.id])
 
   useEffect(() => {
     let cancelled = false
@@ -470,15 +557,20 @@ export function PdfViewer({
     alignAnchor()
   }, [alignAnchor, cancelAnchor])
 
-  const applyScale = useCallback((value: number): void => {
+  const applyScale = useCallback((value: number, options?: { skipAnchor?: boolean }): void => {
     const next = clampScale(value)
     cancelNavigation()
     autoFitWidthRef.current = false
     if (next === scaleRef.current) return
     scaleRef.current = next
-    anchorIntent.current = { request: fitRequest.current, pageNumber: current.current, resetHorizontal: false }
+    if (options?.skipAnchor) {
+      cancelAnchor()
+      anchorIntent.current = null
+    } else {
+      anchorIntent.current = { request: fitRequest.current, pageNumber: current.current, resetHorizontal: false }
+    }
     setScale(next)
-  }, [cancelNavigation])
+  }, [cancelNavigation, cancelAnchor])
 
   const fitWidth = useCallback(async (): Promise<void> => {
     const root = rootRef.current
@@ -973,6 +1065,7 @@ export function PdfViewer({
   const onScroll = useCallback((): void => {
     const root = rootRef.current
     if (!root || !activePdf.current) return
+    if (root.dataset.focusZoomAnimating === 'true') return
     const anchor = navigationAnchor.current
     if (anchor) {
       if (Math.abs(root.scrollTop - anchor.scrollTop) <= 0.5 && Math.abs(root.scrollLeft - anchor.scrollLeft) <= 0.5) return
@@ -1101,7 +1194,11 @@ export function PdfViewer({
     const container =
       body?.closest<HTMLElement>('.split-pane-source-slot') ?? body?.closest<HTMLElement>('.reader-panel') ?? null
     if (!body || !container) return
-    const offset = Math.max(0, Math.round(body.getBoundingClientRect().top - container.getBoundingClientRect().top))
+    const offset = computeHeaderOffsetPx(
+      container.getBoundingClientRect(),
+      body.getBoundingClientRect().top,
+      window.getComputedStyle(container)
+    )
     setHeaderOffsetPx(prev => (prev === offset ? prev : offset))
   }, [])
 
@@ -1159,7 +1256,7 @@ export function PdfViewer({
     }
   }, [toolbarActionsRef, applyScale, fitWidth, cancelNavigation, closeSearch, openAndFocusSearch])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     onMirrorStateChangeRef.current?.(mirrorState)
   }, [mirrorState])
 
@@ -1187,7 +1284,7 @@ export function PdfViewer({
 
   useLayoutEffect(() => {
     measureHeaderOffset()
-  }, [measureHeaderOffset, searchOpen, saveError, textStatus, pageNumber, loading, error, cropMargins, scale])
+  }, [measureHeaderOffset, layoutKey, searchOpen, saveError, textStatus, pageNumber, loading, error, cropMargins, scale])
 
   return <>
     {searchOpen && (
@@ -1261,7 +1358,7 @@ export function PdfViewer({
         onTouchStartCapture={cancelNavigation} onPointerDownCapture={cancelNavigation}
         onKeyDownCapture={event => { if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) cancelNavigation() }}
         aria-label="PDF 阅读区域" tabIndex={0}>
-        {pdf && !loading && !error && <div className="pdf-pages">{Array.from({ length: pdf.numPages }, (_, index) => {
+        {pdf && !loading && !error && <div className="pdf-scroll-stage"><div className="pdf-pages">{Array.from({ length: pdf.numPages }, (_, index) => {
           const number = index + 1
           return <PdfPage
             key={number}
@@ -1275,6 +1372,7 @@ export function PdfViewer({
             searchMatches={matchesByPage.get(number)}
             activeMatchId={activeMatch?.pageNumber === number ? activeMatch.id : null}
             activeSentenceRects={activeSentence?.pageNumber === number ? activeSentence.rects : undefined}
+            hoveredSentenceRects={hoveredSentence?.pageNumber === number ? hoveredSentence.rects : undefined}
             annotations={annotationsByPage?.get(number)}
             editingAnnotationId={editingAnnotationId}
             isFallbackActive={Math.abs(number - pageNumber) <= 1}
@@ -1284,7 +1382,7 @@ export function PdfViewer({
             onPageInsets={insetsCallback}
             onActiveMatchRendered={handleActiveMatchRendered}
           />
-        })}</div>}
+        })}</div></div>}
         </div>
         {!hideFloatingPill ? (
           <div className="reader-pill-dock">

@@ -5,15 +5,21 @@ import {
   hashTranslationBlockSource,
   type PageLayoutResult
 } from '../reader/layout-analysis'
-import type { LeftSourceInteractEvent } from '../reader/PdfViewer'
-import { cleanSelectedQuoteText, samePageRects, type PageRect } from '../reader/pdf-geometry'
+import {
+  cleanSelectedQuoteText,
+  samePageRects,
+  type LeftSourceHoverEvent,
+  type LeftSourceInteractEvent,
+  type PageRect
+} from '../reader/pdf-geometry'
 import {
   getBlockTranslationSourceText,
   hitTestPageSentence,
   isTranslatableBlock,
-  matchSelectionRegionsToSentences
+  matchSelectionRegionsToSentences,
+  type TargetSentenceHover,
+  type TargetSentenceSelection
 } from './sentence-alignment'
-import type { TargetSentenceSelection } from './TranslationPanel'
 
 export interface ActiveSentenceLink {
   pageNumber: number
@@ -24,6 +30,17 @@ export interface ActiveSentenceLink {
   selectedText?: string
   origin: 'left' | 'right'
   suppressLeftOverlay: boolean
+  suppressRightOverlay?: boolean
+  interaction?: 'click' | 'selection' | 'programmatic'
+  committed?: boolean
+  focusToken?: number
+}
+
+export interface HoveredSentenceLink {
+  pageNumber: number
+  sentenceIds: string[]
+  sourceRects: PageRect[]
+  origin: 'left' | 'right'
 }
 
 export type SentenceLinkStep =
@@ -34,6 +51,17 @@ export type SentenceLinkStep =
 
 export function sameStringList(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((v, idx) => v === b[idx])
+}
+
+export function sameHoveredSentenceLink(a: HoveredSentenceLink | null, b: HoveredSentenceLink | null): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  if (a.pageNumber !== b.pageNumber || a.origin !== b.origin) return false
+  if (!sameStringList(a.sentenceIds, b.sentenceIds)) return false
+  if (a.sentenceIds.length === 0) {
+    return samePageRects(a.sourceRects, b.sourceRects)
+  }
+  return true
 }
 
 export function isSamePageLayout(existing: PageLayoutResult | undefined, next: PageLayoutResult): boolean {
@@ -105,10 +133,82 @@ export function buildSingleBlockTranslationInput(
   }
 }
 
+/** 解析原文侧鼠标悬浮点命中的句子悬停联动信息。 */
+export function resolveLeftSourceHover(
+  event: LeftSourceHoverEvent | null,
+  layouts: ReadonlyMap<number, PageLayoutResult>
+): HoveredSentenceLink | null {
+  if (!event) return null
+  const hit = hitTestPageSentence(layouts.get(event.pageNumber), event.pdfPoint)
+  if (!hit) return null
+  const rects = hit.sentence.rects.length > 0 ? [...hit.sentence.rects] : [hit.block.bounds]
+  return {
+    pageNumber: event.pageNumber,
+    sentenceIds: [hit.sentence.id],
+    sourceRects: rects,
+    origin: 'left'
+  }
+}
+
+/** 解析译文侧鼠标悬浮热区发出的句子悬停联动信息。 */
+export function resolveRightSentenceHover(hover: TargetSentenceHover | null): HoveredSentenceLink | null {
+  if (!hover || hover.sentenceIds.length === 0) return null
+  return {
+    pageNumber: hover.pageNumber,
+    sentenceIds: [...hover.sentenceIds],
+    sourceRects: [...hover.sourceRects],
+    origin: 'right'
+  }
+}
+
+/** 过滤已处于点击框选状态的句子，避免原文侧悬停底色与框选底色在同一句上双重叠加。 */
+export function computeVisibleHoveredSourceSentence(
+  hoveredLink: HoveredSentenceLink | null,
+  activeLink: ActiveSentenceLink | null,
+  layouts?: ReadonlyMap<number, PageLayoutResult>
+): { pageNumber: number; rects: PageRect[] } | null {
+  if (!hoveredLink) return null
+  const activeSet =
+    activeLink &&
+    !activeLink.suppressLeftOverlay &&
+    activeLink.pageNumber === hoveredLink.pageNumber &&
+    activeLink.sentenceIds.length > 0
+      ? new Set(activeLink.sentenceIds)
+      : null
+
+  if (!activeSet) {
+    return hoveredLink.sourceRects.length > 0
+      ? { pageNumber: hoveredLink.pageNumber, rects: [...hoveredLink.sourceRects] }
+      : null
+  }
+
+  const remainingIds = hoveredLink.sentenceIds.filter(id => !activeSet.has(id))
+  if (remainingIds.length === 0) return null
+  if (remainingIds.length === hoveredLink.sentenceIds.length) {
+    return hoveredLink.sourceRects.length > 0
+      ? { pageNumber: hoveredLink.pageNumber, rects: [...hoveredLink.sourceRects] }
+      : null
+  }
+
+  const layout = layouts?.get(hoveredLink.pageNumber)
+  if (layout) {
+    const remainingSet = new Set(remainingIds)
+    const rects = layout.sentences.filter(s => remainingSet.has(s.id)).flatMap(s => s.rects)
+    if (rects.length > 0) {
+      return { pageNumber: hoveredLink.pageNumber, rects }
+    }
+  }
+
+  return hoveredLink.sourceRects.length > 0
+    ? { pageNumber: hoveredLink.pageNumber, rects: [...hoveredLink.sourceRects] }
+    : null
+}
+
 export function reduceLeftSourceInteract(
   prev: ActiveSentenceLink | null,
   event: LeftSourceInteractEvent,
-  layouts: ReadonlyMap<number, PageLayoutResult>
+  layouts: ReadonlyMap<number, PageLayoutResult>,
+  nextFocusToken?: () => number
 ): SentenceLinkStep {
   if (event.type === 'clear') {
     return { kind: 'clear' }
@@ -139,10 +239,14 @@ export function reduceLeftSourceInteract(
         sourceRects: nextRects,
         sentenceRects: nextRects,
         origin: 'left',
-        suppressLeftOverlay: false
+        suppressLeftOverlay: false,
+        interaction: 'click',
+        committed: true,
+        focusToken: nextFocusToken?.()
       }
     }
   }
+  const commit = event.commit ?? true
   const cleanedQuote = cleanSelectedQuoteText(event.selectedText) ?? undefined
   const matched = matchSelectionRegionsToSentences(layouts, event.regions, event.selectedText)
   const targetPageNumber = matched?.pageNumber ?? event.regions[0]?.pageNumber
@@ -159,16 +263,17 @@ export function reduceLeftSourceInteract(
   const nextSentenceRects = matched?.sentenceRects ?? []
   const nextSuppressLeftOverlay = nextSentenceRects.length === 0
 
-  if (
+  const sameAsPrev = Boolean(
     prev &&
-    prev.origin === 'left' &&
-    prev.suppressLeftOverlay === nextSuppressLeftOverlay &&
-    prev.pageNumber === targetPageNumber &&
-    sameStringList(prev.sentenceIds, nextSentenceIds) &&
-    prev.selectedText === cleanedQuote &&
-    samePageRects(prev.sourceRects, nextRects) &&
-    samePageRects(prev.sentenceRects ?? [], nextSentenceRects)
-  ) {
+      prev.origin === 'left' &&
+      prev.suppressLeftOverlay === nextSuppressLeftOverlay &&
+      prev.pageNumber === targetPageNumber &&
+      sameStringList(prev.sentenceIds, nextSentenceIds) &&
+      prev.selectedText === cleanedQuote &&
+      samePageRects(prev.sourceRects, nextRects) &&
+      samePageRects(prev.sentenceRects ?? [], nextSentenceRects)
+  )
+  if (sameAsPrev && (!commit || prev?.committed === true)) {
     return { kind: 'unchanged', fromSelection: true }
   }
   return {
@@ -181,14 +286,18 @@ export function reduceLeftSourceInteract(
       sentenceRects: nextSentenceRects,
       selectedText: cleanedQuote,
       origin: 'left',
-      suppressLeftOverlay: nextSuppressLeftOverlay
+      suppressLeftOverlay: nextSuppressLeftOverlay,
+      interaction: 'selection',
+      committed: commit,
+      focusToken: commit ? nextFocusToken?.() : prev?.focusToken
     }
   }
 }
 
 export function reduceRightSentenceSelect(
   prev: ActiveSentenceLink | null,
-  selection: TargetSentenceSelection | null
+  selection: TargetSentenceSelection | null,
+  nextFocusToken?: () => number
 ): SentenceLinkStep {
   if (!selection) {
     return { kind: 'clear' }
@@ -202,14 +311,17 @@ export function reduceRightSentenceSelect(
   ) {
     return { kind: 'clear' }
   }
-  if (
+  const interaction: 'click' | 'selection' = selection.interaction ?? (selection.toggleIfSame ? 'click' : 'selection')
+  const commit = selection.commit ?? true
+  const sameAsPrev = Boolean(
     !selection.toggleIfSame &&
-    prev &&
-    prev.origin === 'right' &&
-    !prev.suppressLeftOverlay &&
-    prev.pageNumber === selection.pageNumber &&
-    sameStringList(prev.sentenceIds, selection.sentenceIds)
-  ) {
+      prev &&
+      prev.origin === 'right' &&
+      !prev.suppressLeftOverlay &&
+      prev.pageNumber === selection.pageNumber &&
+      sameStringList(prev.sentenceIds, selection.sentenceIds)
+  )
+  if (sameAsPrev && (!commit || prev?.committed === true)) {
     return { kind: 'unchanged', fromSelection: true }
   }
   return {
@@ -221,41 +333,10 @@ export function reduceRightSentenceSelect(
       sourceRects: selection.sourceRects,
       sentenceRects: selection.sourceRects,
       origin: 'right',
-      suppressLeftOverlay: false
-    }
-  }
-}
-
-export function scrollOppositePaneToActiveLink(
-  activeLink: ActiveSentenceLink,
-  pdfScrollEl: HTMLElement | null,
-  translationScrollEl: HTMLElement | null
-): void {
-  if (activeLink.origin === 'left' && translationScrollEl) {
-    const target =
-      translationScrollEl.querySelector<HTMLElement>(
-        `.translation-page[data-page-number="${activeLink.pageNumber}"] .translation-overlay-sentence.is-active`
-      ) ??
-      translationScrollEl.querySelector<HTMLElement>(
-        `.translation-page[data-page-number="${activeLink.pageNumber}"] .translation-mirror-sentence.is-active`
-      )
-    if (target) {
-      const rootRect = translationScrollEl.getBoundingClientRect()
-      const targetRect = target.getBoundingClientRect()
-      if (targetRect.bottom <= rootRect.top || targetRect.top >= rootRect.bottom) {
-        target.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-      }
-    }
-  } else if (activeLink.origin === 'right' && pdfScrollEl) {
-    const source = pdfScrollEl.querySelector<HTMLElement>(
-      `.pdf-page[data-page-number="${activeLink.pageNumber}"] .pdf-sentence-highlight`
-    )
-    if (source) {
-      const rootRect = pdfScrollEl.getBoundingClientRect()
-      const sourceRect = source.getBoundingClientRect()
-      if (sourceRect.bottom <= rootRect.top || sourceRect.top >= rootRect.bottom) {
-        source.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-      }
+      suppressLeftOverlay: false,
+      interaction,
+      committed: commit,
+      focusToken: commit ? nextFocusToken?.() : prev?.focusToken
     }
   }
 }

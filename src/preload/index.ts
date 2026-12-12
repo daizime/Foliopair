@@ -1,5 +1,12 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import { CHANNELS, type AiChatStreamEvent, type PaperFlowAPI, type TranslationProgressEvent } from '../shared/contracts'
+import {
+  CHANNELS,
+  type AiChatStreamEvent,
+  type EmbeddedWebTabEvent,
+  type PaperFlowAPI,
+  type ProtocolOpenUrlEvent,
+  type TranslationProgressEvent
+} from '../shared/contracts'
 const api: PaperFlowAPI = {
   importPdf: () => ipcRenderer.invoke(CHANNELS.importPdf),
   importPdfBytes: input => ipcRenderer.invoke(CHANNELS.importPdfBytes, input),
@@ -8,7 +15,7 @@ const api: PaperFlowAPI = {
   updatePageCount: (id, count) => ipcRenderer.invoke(CHANNELS.updatePageCount, id, count),
   renameDocument: (id, displayTitle) => ipcRenderer.invoke(CHANNELS.renameDocument, id, displayTitle),
   updateDocumentMeta: input => ipcRenderer.invoke(CHANNELS.updateDocumentMeta, input),
-  deleteDocument: id => ipcRenderer.invoke(CHANNELS.deleteDocument, id),
+  deleteDocument: (id, temporaryOnly = false) => ipcRenderer.invoke(CHANNELS.deleteDocument, id, temporaryOnly),
   resetLibrary: () => ipcRenderer.invoke(CHANNELS.resetLibrary),
   listFolders: () => ipcRenderer.invoke(CHANNELS.listFolders),
   createFolder: input => ipcRenderer.invoke(CHANNELS.createFolder, input),
@@ -51,6 +58,8 @@ const api: PaperFlowAPI = {
   explainSelection: input => ipcRenderer.invoke(CHANNELS.explainSelection, input),
   listChatMessages: sessionKey => ipcRenderer.invoke(CHANNELS.listChatMessages, sessionKey),
   sendChatMessage: input => ipcRenderer.invoke(CHANNELS.sendChatMessage, input),
+  upsertDocumentRagChunks: input => ipcRenderer.invoke(CHANNELS.upsertDocumentRagChunks, input),
+  getDocumentRagStatus: documentId => ipcRenderer.invoke(CHANNELS.getDocumentRagStatus, documentId),
   runAiSkill: input => ipcRenderer.invoke(CHANNELS.runAiSkill, input),
   listCustomAiSkills: () => ipcRenderer.invoke(CHANNELS.listCustomAiSkills),
   saveCustomAiSkill: input => ipcRenderer.invoke(CHANNELS.saveCustomAiSkill, input),
@@ -71,6 +80,37 @@ const api: PaperFlowAPI = {
     ipcRenderer.invoke(CHANNELS.exportMarkdownContent, suggestedName, markdown),
   searchLiterature: input => ipcRenderer.invoke(CHANNELS.searchLiterature, input),
   importLiteraturePdf: input => ipcRenderer.invoke(CHANNELS.importLiteraturePdf, input),
+  openWebPdf: input => ipcRenderer.invoke(CHANNELS.openWebPdf, input),
+  openWebFetchWindow: input => ipcRenderer.invoke(CHANNELS.openWebFetchWindow, input),
+  openWebTab: input => ipcRenderer.invoke(CHANNELS.openWebTab, input),
+  setWebTabBounds: input => ipcRenderer.invoke(CHANNELS.setWebTabBounds, input),
+  navigateWebTab: input => ipcRenderer.invoke(CHANNELS.navigateWebTab, input),
+  closeWebTab: tabId => ipcRenderer.invoke(CHANNELS.closeWebTab, tabId),
+  onWebTabEvent: listener => {
+    const handler = (_event: unknown, payload: EmbeddedWebTabEvent): void => {
+      listener(payload)
+    }
+    ipcRenderer.on(CHANNELS.webTabEvent, handler)
+    return () => {
+      ipcRenderer.removeListener(CHANNELS.webTabEvent, handler)
+    }
+  },
+  listTemporaryDocuments: () => ipcRenderer.invoke(CHANNELS.listTemporaryDocuments),
+  promoteTemporaryDocument: input => ipcRenderer.invoke(CHANNELS.promoteTemporaryDocument, input),
+  clearTemporaryDocuments: () => ipcRenderer.invoke(CHANNELS.clearTemporaryDocuments),
+  getWebPdfSettings: () => ipcRenderer.invoke(CHANNELS.getWebPdfSettings),
+  saveWebPdfSettings: input => ipcRenderer.invoke(CHANNELS.saveWebPdfSettings, input),
+  clearWebFetchSession: () => ipcRenderer.invoke(CHANNELS.clearWebFetchSession),
+  consumePendingProtocolOpen: () => ipcRenderer.invoke(CHANNELS.consumePendingProtocolOpen),
+  onProtocolOpenUrl: listener => {
+    const handler = (_event: unknown, payload: ProtocolOpenUrlEvent): void => {
+      listener(payload)
+    }
+    ipcRenderer.on(CHANNELS.protocolOpenUrl, handler)
+    return () => {
+      ipcRenderer.removeListener(CHANNELS.protocolOpenUrl, handler)
+    }
+  },
   summarizeLiteratureAbstract: input => ipcRenderer.invoke(CHANNELS.summarizeLiteratureAbstract, input),
   enrichCitationMetadata: input => ipcRenderer.invoke(CHANNELS.enrichCitationMetadata, input),
   exportFolderBibtex: input => ipcRenderer.invoke(CHANNELS.exportFolderBibtex, input),
@@ -87,6 +127,12 @@ const api: PaperFlowAPI = {
   copyImageDataUrl: dataUrl => ipcRenderer.invoke(CHANNELS.copyImageDataUrl, dataUrl),
   getResearchProfile: () => ipcRenderer.invoke(CHANNELS.getResearchProfile),
   saveResearchProfile: input => ipcRenderer.invoke(CHANNELS.saveResearchProfile, input),
-  setWindowTheme: theme => ipcRenderer.invoke(CHANNELS.setWindowTheme, theme)
+  setWindowTheme: theme => ipcRenderer.invoke(CHANNELS.setWindowTheme, theme),
+  getApplicationStorage: () => ipcRenderer.invoke(CHANNELS.getApplicationStorage),
+  openApplicationStorage: () => ipcRenderer.invoke(CHANNELS.openApplicationStorage),
+  moveApplicationStorage: () => ipcRenderer.invoke(CHANNELS.moveApplicationStorage),
+  confirmLibraryLoaded: () => ipcRenderer.invoke(CHANNELS.confirmLibraryLoaded),
+  checkApplicationUpdate: () => ipcRenderer.invoke(CHANNELS.checkApplicationUpdate),
+  applyApplicationUpdate: () => ipcRenderer.invoke(CHANNELS.applyApplicationUpdate)
 }
 contextBridge.exposeInMainWorld('paperflow', Object.freeze(api))

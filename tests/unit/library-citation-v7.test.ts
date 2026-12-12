@@ -112,7 +112,7 @@ describe('轨道三：DB v6->v7 阅读状态迁移、OpenAlex 引用精准校对
     try {
       const inspect = new Database(dbPath, { readonly: true })
       try {
-        expect(inspect.pragma('user_version', { simple: true })).toBe(7)
+        expect(inspect.pragma('user_version', { simple: true })).toBe(9)
       } finally {
         inspect.close()
       }

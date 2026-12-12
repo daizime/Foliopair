@@ -1,15 +1,18 @@
 import {
   MAX_PDF_BYTES,
+  type AiRecommendedPaperCandidate,
   type EnrichCitationInput,
   type EnrichCitationResult,
   type ImportLiteraturePdfInput,
   type ImportResult,
   type LiteratureSearchItem,
+  type RecommendedRelatedPaper,
   type SearchLiteratureInput,
   type SearchLiteratureResult,
   type SummarizeLiteratureAbstractInput,
   type SummarizeLiteratureAbstractResult
 } from '../../shared/contracts'
+import { sanitizeHttpUrl } from '../../shared/related-papers'
 import {
   enrichCitationInputSchema,
   importLiteraturePdfInputSchema,
@@ -17,9 +20,14 @@ import {
   summarizeLiteratureAbstractInputSchema
 } from '../../shared/schemas'
 import type { LibraryDatabase } from './database'
-import type { DocumentService } from './document-service'
+import { PdfStreamHeaderError, type DocumentService } from './document-service'
 import { requestLiteratureResponse, validateExternalHttpsUrl } from './literature-http'
 import type { TranslationService } from './translation-service'
+import {
+  rewriteKnownAcademicPdfUrl,
+  selectPreferredOpenAlexPdfUrls,
+  type OpenAlexLocationLike
+} from './openalex-locations'
 
 const DEFAULT_OPENALEX_BASE = 'https://api.openalex.org'
 const DEFAULT_ARXIV_BASE = 'https://export.arxiv.org'
@@ -162,16 +170,9 @@ interface OpenAlexWork {
   cited_by_count?: number | null
   abstract_inverted_index?: Record<string, number[]> | null
   open_access?: { is_oa?: boolean; oa_url?: string | null } | null
-  best_oa_location?: {
-    pdf_url?: string | null
-    landing_page_url?: string | null
-    source?: { display_name?: string | null } | null
-  } | null
-  primary_location?: {
-    landing_page_url?: string | null
-    pdf_url?: string | null
-    source?: { display_name?: string | null } | null
-  } | null
+  best_oa_location?: OpenAlexLocationLike | null
+  primary_location?: OpenAlexLocationLike | null
+  locations?: OpenAlexLocationLike[] | null
   authorships?: Array<{ author?: { display_name?: string | null } | null }> | null
   topics?: Array<{ display_name?: string | null }> | null
   concepts?: Array<{ display_name?: string | null }> | null
@@ -187,7 +188,7 @@ function parseOpenAlexWorks(works: readonly OpenAlexWork[]): LiteratureSearchIte
       .filter(Boolean)
       .slice(0, 6)
     const doi = w.doi ? w.doi.replace(/^https?:\/\/(?:dx\.)?doi\.org\//i, '') : null
-    const pdfUrl = w.best_oa_location?.pdf_url || w.primary_location?.pdf_url || null
+    const pdfUrl = selectPreferredOpenAlexPdfUrls(w)[0] ?? null
     const landingUrl =
       w.primary_location?.landing_page_url ||
       w.best_oa_location?.landing_page_url ||
@@ -231,7 +232,7 @@ function safePdfFilenameFromTitle(title: string): string {
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 80)
-  return `${cleaned || 'Foliopair-article'}.pdf`
+  return `${cleaned || 'foliopair-article'}.pdf`
 }
 
 function parseExpandedKeywords(rawOutput: string): string[] {
@@ -545,56 +546,28 @@ export class LiteratureSearchService {
       throw new Error('远端 PDF 超过 100 MiB 大小限制。')
     }
 
-    const reader = response.body?.getReader()
-    let bytes: Buffer
-    if (reader) {
-      const chunks: Uint8Array[] = []
-      let total = 0
-      while (true) {
-        const { done, value } = await reader.read()
-        if (done) break
-        if (value) {
-          total += value.byteLength
-          if (total > MAX_PDF_BYTES) {
-            await reader.cancel().catch(() => {})
-            throw new Error('远端 PDF 超过 100 MiB 大小限制。')
-          }
-          chunks.push(value)
-        }
-      }
-      bytes = Buffer.concat(chunks, total)
-    } else {
-      const arr = new Uint8Array(await response.arrayBuffer())
-      if (arr.byteLength > MAX_PDF_BYTES) {
-        throw new Error('远端 PDF 超过 100 MiB 大小限制。')
-      }
-      bytes = Buffer.from(arr)
-    }
+    const stream =
+      response.body ??
+      new Response(new Uint8Array(await response.arrayBuffer())).body!
+    const mergedTags = (validated.tags ?? []).map(t => t.trim()).filter(Boolean)
 
-    if (bytes.length < 8 || !bytes.subarray(0, 5).equals(Buffer.from('%PDF-'))) {
-      throw new Error('该链接返回的是网页而非直接 PDF 文件（可能受出版商页面跳转限制），请点击“浏览器打开”手动下载。')
-    }
-
-    const imported = await this.documents.importBuffer(safePdfFilenameFromTitle(validated.title), bytes)
-    let finalDoc = imported.document
-    if (imported.status === 'imported' && validated.title.trim()) {
-      finalDoc = this.database.renameDocument(finalDoc.id, validated.title.trim().slice(0, 200))
-    }
-
-    const incomingTags = (validated.tags ?? []).map(t => t.trim()).filter(Boolean)
-    const mergedTags = Array.from(new Set([...(finalDoc.tags ?? []), ...incomingTags])).slice(0, 16)
-    const needsMetaUpdate =
-      mergedTags.length !== (finalDoc.tags ?? []).length ||
-      (validated.folderId !== undefined && validated.folderId !== finalDoc.folderId)
-    if (needsMetaUpdate) {
-      finalDoc = this.database.updateDocumentMeta({
-        documentId: finalDoc.id,
+    try {
+      return await this.documents.importStream({
+        originalFilename: safePdfFilenameFromTitle(validated.title),
+        stream,
+        expectedContentLength: Number.isFinite(contentLength) ? contentLength : undefined,
+        temporary: validated.temporary ?? false,
+        sourceUrl: validated.pdfUrl,
+        title: validated.title,
         tags: mergedTags,
-        ...(validated.folderId !== undefined ? { folderId: validated.folderId } : {})
+        folderId: validated.folderId
       })
+    } catch (error: unknown) {
+      if (error instanceof PdfStreamHeaderError) {
+        throw new Error('该链接返回的是网页而非直接 PDF 文件（可能受出版商页面跳转限制），请点击“浏览器打开”手动下载。')
+      }
+      throw error
     }
-
-    return { status: imported.status, document: finalDoc }
   }
 
   async summarizeAbstract(input: SummarizeLiteratureAbstractInput): Promise<SummarizeLiteratureAbstractResult> {
@@ -611,6 +584,250 @@ export class LiteratureSearchService {
     return {
       summary: raw.replace(/\s+/g, ' ').trim()
     }
+  }
+
+  private findBestTitleMatch(rawTitle: string, candidates: readonly LiteratureSearchItem[]): {
+    item: LiteratureSearchItem
+    exact: boolean
+    jaccard: number
+    overlap: number
+    tokenCountA: number
+  } | null {
+    const queryTokens = new Set(
+      rawTitle
+        .toLowerCase()
+        .replace(/[^a-z0-9\u4e00-\u9fff]+/g, ' ')
+        .split(/\s+/)
+        .filter(t => t.length >= 2)
+    )
+    const normalizedQuery = normalizeTitleKey(rawTitle)
+
+    let best: {
+      item: LiteratureSearchItem
+      exact: boolean
+      jaccard: number
+      overlap: number
+      tokenCountA: number
+    } | null = null
+
+    for (const item of candidates) {
+      const normCand = normalizeTitleKey(item.title)
+      const minLen = Math.min(normalizedQuery.length, normCand.length)
+      if (
+        normalizedQuery &&
+        normCand &&
+        (normCand === normalizedQuery || (minLen >= 12 && (normCand.includes(normalizedQuery) || normalizedQuery.includes(normCand))))
+      ) {
+        return { item, exact: true, jaccard: 1, overlap: Math.max(1, queryTokens.size), tokenCountA: queryTokens.size }
+      }
+      const candTokens = new Set(
+        item.title
+          .toLowerCase()
+          .replace(/[^a-z0-9\u4e00-\u9fff]+/g, ' ')
+          .split(/\s+/)
+          .filter(t => t.length >= 2)
+      )
+      if (queryTokens.size === 0 || candTokens.size === 0) continue
+      let overlap = 0
+      for (const tok of queryTokens) {
+        if (candTokens.has(tok)) overlap += 1
+      }
+      const union = queryTokens.size + candTokens.size - overlap
+      const jaccard = union > 0 ? overlap / union : 0
+      if (!best || jaccard > best.jaccard || (jaccard === best.jaccard && item.pdfUrl && !best.item.pdfUrl)) {
+        best = { item, exact: false, jaccard, overlap, tokenCountA: queryTokens.size }
+      }
+    }
+    return best
+  }
+
+  private async verifySingleRecommendedPaper(
+    candidate: AiRecommendedPaperCandidate,
+    index: number
+  ): Promise<RecommendedRelatedPaper> {
+    const headers = { 'User-Agent': LITERATURE_USER_AGENT }
+    const directFromUrl = candidate.url ? detectDirectPaperIdentifier(candidate.url) : null
+    const candidateDoi = candidate.doi ?? (directFromUrl?.kind === 'doi' ? directFromUrl.value : null)
+    const candidateArxivId = candidate.arxivId ?? (directFromUrl?.kind === 'arxiv' ? directFromUrl.value : null)
+    const candidateLandingFallback =
+      sanitizeHttpUrl(candidate.url) ?? (candidateDoi ? sanitizeHttpUrl(`https://doi.org/${candidateDoi}`) : null)
+
+    const idLookupTasks: Array<Promise<LiteratureSearchItem[]>> = []
+    if (candidateDoi) {
+      const encodedDoiPath = candidateDoi.split('/').map(encodeURIComponent).join('/')
+      idLookupTasks.push(
+        this.getLiteratureResponse(`${this.openAlexBaseUrl}/works/https://doi.org/${encodedDoiPath}`, headers, SEARCH_TIMEOUT_MS)
+          .then(async res => {
+            if (!res.ok) {
+              await res.body?.cancel().catch(() => {})
+              return []
+            }
+            const data = (await res.json()) as { results?: OpenAlexWork[] } & OpenAlexWork
+            return Array.isArray(data.results) ? parseOpenAlexWorks(data.results) : parseOpenAlexWorks([data])
+          })
+          .catch(() => [])
+      )
+    }
+    if (candidateArxivId) {
+      const arxivUrl = new URL(`${this.arxivBaseUrl}/api/query`)
+      arxivUrl.searchParams.set('id_list', candidateArxivId)
+      idLookupTasks.push(
+        this.getLiteratureResponse(arxivUrl.toString(), headers, SEARCH_TIMEOUT_MS)
+          .then(async res => {
+            if (!res.ok) {
+              await res.body?.cancel().catch(() => {})
+              return []
+            }
+            return parseArxivAtomFeed(await res.text())
+          })
+          .catch(() => [])
+      )
+      if (!candidateDoi) {
+        const bareArxiv = candidateArxivId.replace(/v\d+$/i, '')
+        const arxivDoiUrl = `${this.openAlexBaseUrl}/works/https://doi.org/${encodeURIComponent(`10.48550/arXiv.${bareArxiv}`)}`
+        idLookupTasks.push(
+          this.getLiteratureResponse(arxivDoiUrl, headers, SEARCH_TIMEOUT_MS)
+            .then(async res => {
+              if (!res.ok) {
+                await res.body?.cancel().catch(() => {})
+                return []
+              }
+              const data = (await res.json()) as { results?: OpenAlexWork[] } & OpenAlexWork
+              return Array.isArray(data.results) ? parseOpenAlexWorks(data.results) : parseOpenAlexWorks([data])
+            })
+            .catch(() => [])
+        )
+      }
+    }
+
+    let matchedItem: LiteratureSearchItem | null = null
+    if (idLookupTasks.length > 0) {
+      const idResults = (await Promise.all(idLookupTasks)).flat()
+      const bestById = this.findBestTitleMatch(candidate.title, idResults)
+      if (bestById && (bestById.exact || (bestById.jaccard >= 0.45 && (bestById.overlap >= 2 || (bestById.tokenCountA <= 2 && bestById.overlap >= 1))))) {
+        matchedItem = bestById.item
+      }
+    }
+
+    if (!matchedItem) {
+      const oaUrl = new URL(`${this.openAlexBaseUrl}/works`)
+      oaUrl.searchParams.set('search', candidate.title)
+      oaUrl.searchParams.set('per-page', '5')
+
+      const arxivUrl = new URL(`${this.arxivBaseUrl}/api/query`)
+      const sanitizedTi = candidate.title.replace(/"/g, ' ').replace(/\s+/g, ' ').trim()
+      arxivUrl.searchParams.set('search_query', `ti:"${sanitizedTi}"`)
+      arxivUrl.searchParams.set('max_results', '5')
+
+      const [oaSettled, arxivSettled] = await Promise.allSettled([
+        this.getLiteratureResponse(oaUrl.toString(), headers, SEARCH_TIMEOUT_MS).then(async res => {
+          if (!res.ok) {
+            await res.body?.cancel().catch(() => {})
+            return [] as LiteratureSearchItem[]
+          }
+          const data = (await res.json()) as { results?: OpenAlexWork[] }
+          return parseOpenAlexWorks(Array.isArray(data.results) ? data.results : [])
+        }),
+        this.getLiteratureResponse(arxivUrl.toString(), headers, SEARCH_TIMEOUT_MS).then(async res => {
+          if (!res.ok) {
+            await res.body?.cancel().catch(() => {})
+            return [] as LiteratureSearchItem[]
+          }
+          return parseArxivAtomFeed(await res.text())
+        })
+      ])
+
+      const titleCandidates: LiteratureSearchItem[] = [
+        ...(oaSettled.status === 'fulfilled' ? oaSettled.value : []),
+        ...(arxivSettled.status === 'fulfilled' ? arxivSettled.value : [])
+      ]
+      const bestByTitle = this.findBestTitleMatch(candidate.title, titleCandidates)
+      if (
+        bestByTitle &&
+        (bestByTitle.exact ||
+          (bestByTitle.jaccard >= 0.65 && (bestByTitle.overlap >= 3 || (bestByTitle.tokenCountA <= 3 && bestByTitle.overlap >= 2))))
+      ) {
+        matchedItem = bestByTitle.item
+      }
+    }
+
+    if (!matchedItem) {
+      return {
+        id: `rec-unverified-${index + 1}`,
+        title: candidate.title,
+        authors: candidate.authors,
+        year: candidate.year,
+        venue: candidate.venue,
+        doi: candidateDoi,
+        arxivId: candidateArxivId,
+        reason: candidate.reason,
+        verificationStatus: 'unverified',
+        verificationNote: '未在 OpenAlex / arXiv 核验到匹配条目，请谨防幻觉条目或自行核对后再打开',
+        pdfUrl: null,
+        landingUrl: candidateLandingFallback,
+        citationCount: null,
+        source: 'ai-only'
+      }
+    }
+
+    const landingUrl =
+      sanitizeHttpUrl(matchedItem.landingUrl) ??
+      (matchedItem.doi ? sanitizeHttpUrl(`https://doi.org/${matchedItem.doi}`) : null) ??
+      candidateLandingFallback
+    const knownOaRewrite = landingUrl ? rewriteKnownAcademicPdfUrl(landingUrl) : null
+    const resolvedPdfUrl = sanitizeHttpUrl(matchedItem.pdfUrl) ?? sanitizeHttpUrl(knownOaRewrite?.pdfUrl)
+    const arxivFromMatched = matchedItem.landingUrl
+      ? detectDirectPaperIdentifier(matchedItem.landingUrl)
+      : matchedItem.pdfUrl
+        ? detectDirectPaperIdentifier(matchedItem.pdfUrl)
+        : null
+
+    if (resolvedPdfUrl) {
+      return {
+        id: matchedItem.id || `rec-oa-${index + 1}`,
+        title: matchedItem.title,
+        authors: matchedItem.authors.length > 0 ? matchedItem.authors : candidate.authors,
+        year: matchedItem.year ?? candidate.year,
+        venue: matchedItem.venue || candidate.venue,
+        doi: matchedItem.doi ?? candidateDoi,
+        arxivId: arxivFromMatched?.kind === 'arxiv' ? arxivFromMatched.value : candidateArxivId,
+        reason: candidate.reason,
+        verificationStatus: 'verified-oa',
+        verificationNote: `已通过 ${matchedItem.source === 'arxiv' ? 'arXiv' : 'OpenAlex'} 核验真实条目与开放获取 PDF`,
+        pdfUrl: resolvedPdfUrl,
+        landingUrl,
+        citationCount: matchedItem.citationCount,
+        source: matchedItem.source
+      }
+    }
+
+    return {
+      id: matchedItem.id || `rec-paywall-${index + 1}`,
+      title: matchedItem.title,
+      authors: matchedItem.authors.length > 0 ? matchedItem.authors : candidate.authors,
+      year: matchedItem.year ?? candidate.year,
+      venue: matchedItem.venue || candidate.venue,
+      doi: matchedItem.doi ?? candidateDoi,
+      arxivId: arxivFromMatched?.kind === 'arxiv' ? arxivFromMatched.value : candidateArxivId,
+      reason: candidate.reason,
+      verificationStatus: 'verified-paywall',
+      verificationNote: '已核验真实论文条目，暂无开放直链 PDF（打开时将先尝试直连，受限自动切隔离认证窗口）',
+      pdfUrl: null,
+      landingUrl,
+      citationCount: matchedItem.citationCount,
+      source: matchedItem.source
+    }
+  }
+
+  /**
+   * 后台静默核验 AI 推荐的相关论文候选：
+   * 精确/高置信匹配 OpenAlex 与 arXiv，标出 OA 直链、需认证页面或未核验条目，防止 AI 幻觉链接直接入库。
+   */
+  async verifyRecommendedPapers(
+    candidates: readonly AiRecommendedPaperCandidate[]
+  ): Promise<RecommendedRelatedPaper[]> {
+    const slice = candidates.slice(0, 6)
+    return Promise.all(slice.map((cand, idx) => this.verifySingleRecommendedPaper(cand, idx)))
   }
 
   /**
@@ -671,45 +888,9 @@ export class LiteratureSearchService {
         if (res.ok) {
           const data = (await res.json()) as { results?: OpenAlexWork[] }
           const candidates = parseOpenAlexWorks(Array.isArray(data.results) ? data.results : [])
-          const queryTokens = new Set(
-            rawTitle
-              .toLowerCase()
-              .replace(/[^a-z0-9\u4e00-\u9fff]+/g, ' ')
-              .split(/\s+/)
-              .filter(t => t.length >= 2)
-          )
-          const normalizedQuery = normalizeTitleKey(rawTitle)
-
-          let bestItem: LiteratureSearchItem | null = null
-          let bestScore = 0
-          for (const item of candidates) {
-            const normCand = normalizeTitleKey(item.title)
-            if (normalizedQuery && normCand && (normCand === normalizedQuery || normCand.includes(normalizedQuery) || normalizedQuery.includes(normCand))) {
-              bestItem = item
-              bestScore = 1
-              break
-            }
-            const candTokens = new Set(
-              item.title
-                .toLowerCase()
-                .replace(/[^a-z0-9\u4e00-\u9fff]+/g, ' ')
-                .split(/\s+/)
-                .filter(t => t.length >= 2)
-            )
-            if (queryTokens.size === 0 || candTokens.size === 0) continue
-            let overlap = 0
-            for (const tok of queryTokens) {
-              if (candTokens.has(tok)) overlap += 1
-            }
-            const union = queryTokens.size + candTokens.size - overlap
-            const jaccard = union > 0 ? overlap / union : 0
-            if (jaccard > bestScore) {
-              bestScore = jaccard
-              bestItem = item
-            }
-          }
-
-          if (bestItem && bestScore >= 0.55) {
+          const bestMatch = this.findBestTitleMatch(rawTitle, candidates)
+          if (bestMatch && (bestMatch.exact || bestMatch.jaccard >= 0.55)) {
+            const bestItem = bestMatch.item
             return {
               matched: true,
               source: 'openalex',

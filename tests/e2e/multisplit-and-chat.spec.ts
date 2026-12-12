@@ -433,13 +433,29 @@ test('多选批量导入、用户自由拖拽多开与换位、悬浮+抽屉混�
     await expect(chatWidget).toHaveAttribute('data-drawer-expanded', 'true')
     await expect(page.getByTestId('ai-chat-body')).toBeVisible()
 
-    // 停靠到阅读区右侧抽屉，测试边缘抽屉把手展开/收起
+    // 停靠到阅读区右侧抽屉，测试边缘抽屉把手展开/收起时按键保持垂直固定、不跳动
     await page.getByTestId('ai-chat-dock-toggle').click()
     await expect(chatWidget).toHaveAttribute('data-dock-mode', 'dock-right')
-    await page.getByTestId('ai-chat-drawer-toggle').click()
+    const drawerToggle = page.getByTestId('ai-chat-drawer-toggle')
+    const expandedTabBox = (await drawerToggle.boundingBox())!
+    await page.mouse.move(
+      expandedTabBox.x + expandedTabBox.width / 2,
+      expandedTabBox.y + expandedTabBox.height / 2
+    )
+    await page.mouse.down()
+    const activeTabBox = (await drawerToggle.boundingBox())!
+    expect(Math.abs(activeTabBox.y - expandedTabBox.y)).toBeLessThanOrEqual(1)
+    expect(Math.abs(activeTabBox.height - expandedTabBox.height)).toBeLessThanOrEqual(1)
+    await page.mouse.up()
     await expect(chatWidget).toHaveAttribute('data-drawer-expanded', 'false')
-    await page.getByTestId('ai-chat-drawer-toggle').click()
+    const collapsedTabBox = (await drawerToggle.boundingBox())!
+    expect(Math.abs(collapsedTabBox.y - expandedTabBox.y)).toBeLessThanOrEqual(1)
+    expect(Math.abs(collapsedTabBox.height - expandedTabBox.height)).toBeLessThanOrEqual(1)
+    await drawerToggle.click()
     await expect(chatWidget).toHaveAttribute('data-drawer-expanded', 'true')
+    const reExpandedTabBox = (await drawerToggle.boundingBox())!
+    expect(Math.abs(reExpandedTabBox.y - expandedTabBox.y)).toBeLessThanOrEqual(1)
+    expect(Math.abs(reExpandedTabBox.height - expandedTabBox.height)).toBeLessThanOrEqual(1)
 
     // 选中左栏上下文并选择「同屏 3 篇」发送对比提问，校验持久保存
     await page.getByTestId('ai-chat-context-indicator').click()

@@ -106,11 +106,12 @@ describe('合成文献的备份往返、旧包兼容和恢复幂等', () => {
 
   async function legacyArchive(zip: Uint8Array): Promise<Buffer> {
     const entries = readZipBuffer(zip)
-    const manifest = JSON.parse(entries.get('paperflow-backup.json')!.toString('utf8')) as BackupManifest
+    const manifest = JSON.parse(entries.get('foliopair-backup.json')!.toString('utf8')) as BackupManifest
     // 旧版 schemaVersion=1 批注不含 UUID，其余载荷保持真实生成的 PDF。
     manifest.app = 'PaperFlow'
     for (const annotation of manifest.annotations) delete annotation.id
-    entries.set('paperflow-backup.json', Buffer.from(JSON.stringify(manifest), 'utf8'))
+    entries.delete('foliopair-backup.json')
+    entries.set('paperflow-backup.json', Buffer.from(JSON.stringify({ ...manifest, app: 'PaperFlow' }), 'utf8'))
     return createZipBuffer([...entries].map(([name, data]) => ({ name, data })))
   }
 
@@ -151,7 +152,7 @@ describe('合成文献的备份往返、旧包兼容和恢复幂等', () => {
     const archive = await new BackupService(source, sourceDocuments, { maxEntries: 5 }).exportBackupArchive()
     const entries = readZipBuffer(archive.zipBuffer, { maxEntries: 5 })
     expect(entries.size).toBe(5)
-    expect(JSON.parse(entries.get('paperflow-backup.json')!.toString('utf8'))).toMatchObject({ app: 'Foliopair' })
+    expect(JSON.parse(entries.get('foliopair-backup.json')!.toString('utf8'))).toMatchObject({ app: 'Foliopair' })
     expect(entries.get('README-BACKUP.txt')?.toString('utf8')).toContain('Foliopair 便携备份包说明')
     expect((await new BackupService(target, targetDocuments, { maxEntries: 5 }).importBackupArchive(archive.zipBuffer)).importedDocuments).toBe(1)
   })
@@ -248,7 +249,7 @@ describe('合成文献的备份往返、旧包兼容和恢复幂等', () => {
     await addDocument('second')
     source.createFolder({ name: '合成分类', contextSummary: '合成语境' })
     const entries = readZipBuffer((await sourceBackup.exportBackupArchive()).zipBuffer)
-    const manifest = JSON.parse(entries.get('paperflow-backup.json')!.toString('utf8')) as BackupManifest
+    const manifest = JSON.parse(entries.get('foliopair-backup.json')!.toString('utf8')) as BackupManifest
     const secondPdfPath = manifest.documents[1].pdfPath
     const secondPdf = entries.get(secondPdfPath)!
     const rebuild = () => createZipBuffer([...entries].map(([name, data]) => ({ name, data })))

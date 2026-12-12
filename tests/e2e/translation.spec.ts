@@ -21,6 +21,41 @@ async function waitForPageReady(page: Page, pageNumber: number): Promise<void> {
   })
 }
 
+async function waitForScrollSettled(page: Page, selector: string): Promise<void> {
+  await page.evaluate(
+    sel =>
+      new Promise<void>(resolve => {
+        const el = document.querySelector<HTMLElement>(sel)
+        if (!el) {
+          resolve()
+          return
+        }
+        let lastTop = el.scrollTop
+        let lastLeft = el.scrollLeft
+        let stableFrames = 0
+        let frames = 0
+        const tick = (): void => {
+          frames += 1
+          if (el.dataset.focusZoomAnimating !== 'true' && el.dataset.sentenceCentering !== 'true' &&
+              Math.abs(el.scrollTop - lastTop) <= 0.5 && Math.abs(el.scrollLeft - lastLeft) <= 0.5) {
+            stableFrames += 1
+          } else {
+            stableFrames = 0
+            lastTop = el.scrollTop
+            lastLeft = el.scrollLeft
+          }
+          if (stableFrames >= 6 || frames >= 45) {
+            resolve()
+            return
+          }
+          window.requestAnimationFrame(tick)
+        }
+        window.requestAnimationFrame(tick)
+      }),
+    selector
+  )
+}
+
 test('1:1 双栏对照、文献库收起、原页底图覆写译文、OpenAI 兼容 API 与 CLI 切换、SQLite 缓存持久恢复', async () => {
   const info = test.info()
   let httpRequests = 0
@@ -295,6 +330,8 @@ test('1:1 双栏对照、文献库收起、原页底图覆写译文、OpenAI 兼
       .locator('.pdf-page[data-page-number="1"] .textLayer span')
       .filter({ hasText: 'Every sentence keeps unscaled boxes.' })
       .first()
+    await waitForScrollSettled(page, '.pdf-scroll')
+    await dragLeftSpan.scrollIntoViewIfNeeded()
     const dragLeftBox = (await dragLeftSpan.boundingBox())!
     await page.mouse.move(dragLeftBox.x + 2, dragLeftBox.y + dragLeftBox.height / 2)
     await page.mouse.down()
@@ -311,7 +348,9 @@ test('1:1 双栏对照、文献库收起、原页底图覆写译文、OpenAI 兼
       .locator('.pdf-page[data-page-number="1"] .textLayer span')
       .filter({ hasText: 'As shown in' })
       .first()
+    await waitForScrollSettled(page, '.pdf-scroll')
     await startSpan.scrollIntoViewIfNeeded()
+    await waitForScrollSettled(page, '.pdf-scroll')
     const dragCoords = await page.evaluate(() => {
       const spans = Array.from(document.querySelectorAll<HTMLElement>('.pdf-page[data-page-number="1"] .textLayer span'))
       const firstSpan = spans.find(el => el.textContent?.includes('As shown in'))
@@ -344,6 +383,7 @@ test('1:1 双栏对照、文献库收起、原页底图覆写译文、OpenAI 兼
     await page.mouse.down()
     await page.mouse.move(dragCoords!.endX, dragCoords!.endY, { steps: 10 })
     await page.mouse.up()
+    expect(await page.evaluate(() => window.getSelection()?.toString().trim())).toBe('As shown in')
     await expect(page.locator('.pdf-page[data-page-number="1"] .pdf-highlight-layer .pdf-sentence-highlight')).toHaveCount(1)
     await expect(page.locator('.translation-page[data-page-number="1"] .translation-sentence-polygon')).toHaveCount(1)
     const activeTargetAfterMidLineDrag = page.locator(
@@ -354,11 +394,15 @@ test('1:1 双栏对照、文献库收起、原页底图覆写译文、OpenAI 兼
     await expect(activeTargetAfterMidLineDrag.first()).not.toContainText('现代阅读器')
 
     // (2c) 左侧仅框选/划选整句中的单个词 ("scale") -> 左侧保留单词原生选区且整句蓝框，右栏精确高亮对应的整句译文
-    const wordSpanBox = (await page
+    await waitForScrollSettled(page, '.pdf-scroll')
+    const wordSpan = page
       .locator('.pdf-page[data-page-number="1"] .textLayer span')
       .filter({ hasText: 'scale factor' })
       .first()
-      .boundingBox())!
+    await waitForScrollSettled(page, '.pdf-scroll')
+    await wordSpan.scrollIntoViewIfNeeded()
+    await waitForScrollSettled(page, '.pdf-scroll')
+    const wordSpanBox = (await wordSpan.boundingBox())!
     const wordDragCoords = await page.evaluate(() => {
       const spans = Array.from(document.querySelectorAll<HTMLElement>('.pdf-page[data-page-number="1"] .textLayer span'))
       const targetSpan = spans.find(el => el.textContent?.includes('scale factor'))
@@ -431,8 +475,28 @@ test('1:1 双栏对照、文献库收起、原页底图覆写译文、OpenAI 兼
     await expect(rightFirstSentenceSpan).toHaveClass(/is-active/)
     await expect(page.locator('.translation-page[data-page-number="1"] .translation-sentence-polygon')).toHaveCount(1)
     await expect(page.locator('.pdf-page[data-page-number="1"] .pdf-highlight-layer .pdf-sentence-highlight')).toHaveCount(1)
+    const stackingCheck = await page.evaluate(() => {
+      const svg = document.querySelector<SVGSVGElement>('.translation-page[data-page-number="1"] .translation-highlight-svg')
+      const activeSentence = document.querySelector<HTMLElement>(
+        '.translation-page[data-page-number="1"] .translation-overlay-sentence.is-active'
+      )
+      const activeBlock = activeSentence?.closest<HTMLElement>('.translation-overlay-block')
+      const polygon = document.querySelector<SVGPolygonElement>(
+        '.translation-page[data-page-number="1"] .translation-sentence-polygon'
+      )
+      if (!svg || !activeBlock || !polygon) return null
+      const svgZ = Number(getComputedStyle(svg).zIndex)
+      const blockZ = Number(getComputedStyle(activeBlock).zIndex)
+      const polyRect = polygon.getBoundingClientRect()
+      return { svgZ, blockZ, width: polyRect.width, height: polyRect.height }
+    })
+    expect(stackingCheck).not.toBeNull()
+    expect(stackingCheck!.svgZ).toBeGreaterThan(stackingCheck!.blockZ)
+    expect(stackingCheck!.width).toBeGreaterThan(10)
+    expect(stackingCheck!.height).toBeGreaterThan(8)
 
     // (4) 右侧拖选译文标题片段 -> 左侧高亮对应标题原句单多边形
+    await waitForScrollSettled(page, '.translation-scroll')
     const rightTitleSpan = page
       .locator('.translation-page[data-page-number="1"] .translation-overlay-sentence')
       .filter({ hasText: '面向本地科研阅读器的确定性版面流水线' })
@@ -452,6 +516,7 @@ test('1:1 双栏对照、文献库收起、原页底图覆写译文、OpenAI 兼
       .filter({ hasText: '如图 1 所示' })
       .first()
     await rightSecondSpan.scrollIntoViewIfNeeded()
+    await waitForScrollSettled(page, '.translation-scroll')
     const rightDragPts = await page.evaluate(() => {
       const spans = Array.from(
         document.querySelectorAll<HTMLElement>('.translation-page[data-page-number="1"] .translation-overlay-sentence')
@@ -555,10 +620,29 @@ test('1:1 双栏对照、文献库收起、原页底图覆写译文、OpenAI 兼
     await expect(p2.locator('.translation-overlay-block.is-translated').first()).toContainText('面向本地科研阅读器的确定性版面流水线')
     expect(httpRequests).toBe(callsAfterFirstTranslate)
 
-    // 5. 切换为本机 AI CLI / 客户端模式：验证生效状态横幅、无副作用试连（不改生效引擎）、与具名切换按钮
+    // 5. 切换为本机 AI CLI / 客户端模式：验证叠层卡片入口、全遮罩滚动选择卡片、Escape 只退回配置、无副作用试连与具名切换按钮
     await p2.getByRole('button', { name: '翻译设置', exact: true }).click()
     await expect(p2.getByTestId('active-engine-banner')).toContainText('OpenAI 兼容 API')
-    await p2.getByRole('button', { name: /本机 AI CLI/ }).click()
+    const deckTrigger = p2.getByTestId('engine-deck-trigger')
+    await expect(deckTrigger).toBeVisible()
+    await expect(p2.locator('.engine-deck__layer')).toHaveCount(3)
+
+    // 打开滚动卡片选择器并验证 Escape 仅关闭浮层、保持设置弹窗开启
+    await deckTrigger.click()
+    const pickerOverlay = p2.getByTestId('engine-picker-overlay')
+    await expect(pickerOverlay).toBeVisible()
+    await expect(pickerOverlay.locator('.engine-picker-card')).toHaveCount(7)
+    await p2.keyboard.press('Escape')
+    await expect(pickerOverlay).toHaveCount(0)
+    await expect(p2.getByRole('dialog', { name: '翻译与 AI 引擎设置', exact: true })).toBeVisible()
+
+    // 展开卡片选择器 -> 选中 Codex CLI，验证切入 CLI 配置与本机自动发现列表
+    await deckTrigger.click()
+    const codexOption = p2.getByTestId('engine-picker-card-cli-codex')
+    await codexOption.scrollIntoViewIfNeeded()
+    await codexOption.click()
+    await expect(pickerOverlay).toHaveCount(0)
+    await expect(deckTrigger).toHaveAttribute('data-engine-id', 'cli-codex')
     await expect(p2.getByTestId('engine-draft-preview-badge')).toBeVisible()
     const clientsPanel = p2.getByTestId('local-ai-clients-panel')
     await expect(clientsPanel).toBeVisible()
@@ -568,12 +652,18 @@ test('1:1 双栏对照、文献库收起、原页底图覆写译文、OpenAI 兼
     await clientsPanel.getByRole('button', { name: '重新扫描', exact: true }).click()
     await expect(clientsPanel.getByRole('button', { name: '重新扫描', exact: true })).toBeEnabled({ timeout: 15000 })
 
-    // 切回 API 再切回 CLI，确认无残留提示串台
-    await p2.getByRole('button', { name: /OpenAI 兼容 API/ }).click()
+    // 切回自定义 API 再切至自定义 CLI，确认无残留提示串台
+    await deckTrigger.click()
+    const customApiOption = p2.getByTestId('engine-picker-card-api-custom')
+    await customApiOption.scrollIntoViewIfNeeded()
+    await customApiOption.click()
     await expect(p2.getByTestId('engine-draft-preview-badge')).toHaveCount(0)
-    await p2.getByRole('button', { name: /本机 AI CLI/ }).click()
 
-    await p2.getByRole('button', { name: '自定义 CLI', exact: true }).click()
+    await deckTrigger.click()
+    const customCliOption = p2.getByTestId('engine-picker-card-cli-custom')
+    await customCliOption.scrollIntoViewIfNeeded()
+    await customCliOption.click()
+    await expect(deckTrigger).toHaveAttribute('data-engine-id', 'cli-custom')
     await running.app.evaluate(({ dialog }, exePath) => {
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [exePath] })
     }, process.execPath)
@@ -808,24 +898,40 @@ test('支持余额接口时翻译后自动刷新顶栏与 5 秒完成浮窗、�
     currentBalance = '25.00'
     await page.getByTestId('refresh-balance-btn').click()
     await expect(page.getByTestId('usage-balance-value')).toContainText('¥ 25.00')
+    const deckTrigger = page.getByTestId('engine-deck-trigger')
+    await expect(deckTrigger).toHaveAttribute('data-engine-id', 'api-deepseek')
+    await expect(deckTrigger).toContainText('¥ 25.00')
 
-    // 切到「本机 AI CLI」页签时实时跟随切换且隐藏 API 计价输入框；切回「OpenAI 兼容 API」不再串台残留 CLI 文案
-    await page.getByRole('button', { name: /本机 AI CLI/ }).click()
+    // 展开堆叠卡片并切换至「Codex CLI」：余额卡片实时跟随切换且隐藏 API 计价输入框；切回「DeepSeek」恢复真实余额并清零 CLI 文案
+    await deckTrigger.click()
+    await page.getByTestId('engine-picker-card-cli-codex').click()
     await expect(page.getByTestId('usage-balance-value')).toHaveText('CLI 订阅配额')
     await expect(page.getByTestId('refresh-balance-btn')).toHaveCount(0)
     await expect(page.getByLabel('低余额预警线', { exact: true })).toHaveCount(0)
 
-    await page.getByRole('button', { name: /OpenAI 兼容 API/ }).click()
+    await deckTrigger.click()
+    const deepseekOption = page.getByTestId('engine-picker-card-api-deepseek')
+    await deepseekOption.scrollIntoViewIfNeeded()
+    await deepseekOption.click()
     await expect(page.getByTestId('usage-balance-value')).toContainText('¥ 25.00')
     await expect(page.getByTestId('refresh-balance-btn')).toBeVisible()
     await expect(page.getByLabel('低余额预警线', { exact: true })).toBeVisible()
     await expect(usageCard).not.toContainText('CLI 订阅配额')
     await expect(usageCard).not.toContainText('本机 AI CLI')
 
-    // 点击 OpenAI / Ollama 预设时，余额卡片状态同步切换而不沿用旧服务商余额
-    await page.getByRole('button', { name: 'OpenAI', exact: true }).click()
+    // 通过滚动卡片切换 OpenAI / Ollama 预设时，回到配置表单并同步更新余额卡片状态而不沿用旧服务商余额
+    await deckTrigger.click()
+    const openaiOption = page.getByTestId('engine-picker-card-api-openai')
+    await openaiOption.scrollIntoViewIfNeeded()
+    await openaiOption.click()
+    await expect(deckTrigger).toHaveAttribute('data-engine-id', 'api-openai')
     await expect(page.getByTestId('usage-balance-value')).toHaveText('服务商未开放')
-    await page.getByRole('button', { name: 'Ollama（本机离线）', exact: true }).click()
+
+    await deckTrigger.click()
+    const ollamaOption = page.getByTestId('engine-picker-card-api-ollama')
+    await ollamaOption.scrollIntoViewIfNeeded()
+    await ollamaOption.click()
+    await expect(deckTrigger).toHaveAttribute('data-engine-id', 'api-ollama')
     await expect(page.getByTestId('usage-balance-value')).toHaveText('本机离线免费')
 
     await page.getByRole('button', { name: '关闭设置', exact: true }).click()
@@ -1040,5 +1146,101 @@ test('主动开启双栏后预译前两页，普通打开及恢复视图不发�
     await running.app.close()
     await new Promise<void>(resolveClose => server.close(() => resolveClose()))
     await rm(workDir, { recursive: true, force: true })
+  }
+})
+
+test('翻译不可用时以悬浮窗显示错误提示，不占固定版面空间且不自动消失', async () => {
+  const server = createServer(async (req, res) => {
+    for await (const chunk of req) {
+      void chunk
+    }
+    res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8' })
+    res.end('upstream gateway unavailable')
+  })
+
+  await new Promise<void>(resolveListen => server.listen(0, '127.0.0.1', () => resolveListen()))
+  const apiBaseUrl = `http://127.0.0.1:${(server.address() as { port: number }).port}/v1`
+
+  const dataDir = await createTestData()
+  const running = await launchApp(dataDir, { deviceScaleFactor: 1 })
+  const failures: string[] = []
+  running.page.on('pageerror', error => failures.push(error.message))
+
+  try {
+    const { app, page } = running
+
+    await importFixture(app, page, 'verification/layout-analysis/' + layoutManifest.file.name)
+    await expect(page.locator('.pdf-page[data-page-number="1"]')).toHaveAttribute('data-rendered', 'true', {
+      timeout: 30000
+    })
+
+    await page.getByRole('group', { name: '视图模式', exact: true }).getByRole('button', { name: '双栏', exact: true }).click()
+    await waitForPageReady(page, 1)
+
+    const beforeError = await page.evaluate(() => {
+      const pdf = document.querySelector('.pdf-scroll')!.getBoundingClientRect()
+      const trans = document.querySelector('.translation-scroll')!.getBoundingClientRect()
+      return { pdfTop: pdf.top, transTop: trans.top }
+    })
+    expect(Math.abs(beforeError.pdfTop - beforeError.transTop)).toBeLessThanOrEqual(2)
+
+    const unconfiguredClose = page.getByRole('button', { name: '关闭未配置提示', exact: true })
+    if (await unconfiguredClose.isVisible().catch(() => false)) {
+      await unconfiguredClose.click()
+    }
+
+    await page.getByRole('button', { name: '翻译设置', exact: true }).click()
+    const settingsDialog = page.getByRole('dialog', { name: '翻译与 AI 引擎设置', exact: true })
+    await expect(settingsDialog).toBeVisible()
+    await page.getByLabel('API Base URL', { exact: true }).fill(apiBaseUrl)
+    await page.getByLabel('API 模型名称', { exact: true }).fill('mock-503-v1')
+    await page.getByLabel('API Key', { exact: true }).fill('sk-e2e-503-9999')
+    await page.getByRole('button', { name: '保存设置', exact: true }).click()
+    await expect(settingsDialog).toHaveCount(0)
+
+    const floatingError = page.getByTestId('translation-error-floating')
+    await page.waitForTimeout(400)
+    const translateBtn = page.getByRole('button', { name: '翻译本页', exact: true })
+    if ((await floatingError.count()) === 0 && (await translateBtn.isVisible().catch(() => false))) {
+      await translateBtn.click()
+    }
+
+    await expect(floatingError).toBeVisible({ timeout: 15000 })
+    await expect(floatingError).toHaveAttribute('role', 'alert')
+    await expect(floatingError).toContainText('翻译暂时不可用')
+    await expect(floatingError).toContainText('HTTP 503')
+    await expect(floatingError).not.toContainText('Error invoking remote method')
+    await expect(floatingError.locator('.translation-usage-toast__progress')).toHaveCount(0)
+
+    const layoutMetrics = await page.evaluate(() => {
+      const layer = document.querySelector('.translation-error-layer')!
+      const layerPosition = window.getComputedStyle(layer).position
+      const pdf = document.querySelector('.pdf-scroll')!.getBoundingClientRect()
+      const trans = document.querySelector('.translation-scroll')!.getBoundingClientRect()
+      return { layerPosition, pdfTop: pdf.top, transTop: trans.top }
+    })
+    expect(layoutMetrics.layerPosition).toBe('absolute')
+    expect(Math.abs(layoutMetrics.transTop - beforeError.transTop)).toBeLessThanOrEqual(1)
+    expect(Math.abs(layoutMetrics.pdfTop - layoutMetrics.transTop)).toBeLessThanOrEqual(2)
+
+    // 停顿超过一般 Toast 时长确认不会自动消失
+    await page.waitForTimeout(2200)
+    await expect(floatingError).toBeVisible()
+
+    // 手动关闭后，再点击「翻译本页」复现错误并测试「打开设置」入口
+    await floatingError.getByRole('button', { name: '关闭', exact: true }).click()
+    await expect(floatingError).toHaveCount(0)
+
+    await translateBtn.click()
+    await expect(floatingError).toBeVisible({ timeout: 15000 })
+    await floatingError.getByRole('button', { name: '打开设置', exact: true }).click()
+    await expect(floatingError).toHaveCount(0)
+    await expect(settingsDialog).toBeVisible()
+    await page.getByRole('button', { name: '关闭设置', exact: true }).click()
+
+    expect(failures).toEqual([])
+  } finally {
+    await running.app.close()
+    await new Promise<void>(resolveClose => server.close(() => resolveClose()))
   }
 })

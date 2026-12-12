@@ -226,7 +226,7 @@ export function buildTranslationExportHtml(
 }
 
 // Electron 不回收已创建的 session 分区；固定分区并串行导出，避免每次导出常驻一份浏览器上下文。
-const PDF_EXPORT_PARTITION = 'paperflow-pdf-export'
+const PDF_EXPORT_PARTITION = 'foliopair-pdf-export'
 let exportQueue: Promise<unknown> = Promise.resolve()
 
 /**
@@ -239,7 +239,7 @@ export function renderTranslationHtmlToPdfBuffer(html: string): Promise<Buffer> 
 }
 
 async function renderHtmlToPdf(html: string): Promise<Buffer> {
-  const tempDir = mkdtempSync(join(tmpdir(), 'paperflow-pdf-export-'))
+  const tempDir = mkdtempSync(join(tmpdir(), 'foliopair-pdf-export-'))
   const htmlPath = join(tempDir, 'export.html')
   const allowedUrl = pathToFileURL(htmlPath).href
   const exportSession = session.fromPartition(PDF_EXPORT_PARTITION)

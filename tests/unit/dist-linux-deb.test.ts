@@ -51,9 +51,9 @@ describe('scripts/dist-linux-deb 辅助逻辑', () => {
       expect(content.endsWith('\n')).toBe(true)
     }
 
-    expect(buildWrapperScript()).toBe('#!/bin/sh\nexec /opt/PaperFlow/paperflow "$@"\n')
+    expect(buildWrapperScript()).toBe('#!/bin/sh\nexec /opt/Foliopair/foliopair "$@"\n')
     expect(buildDesktopEntry()).toContain('Name=Foliopair\n')
-    expect(buildDesktopEntry()).toContain('Exec=/opt/PaperFlow/paperflow %U\n')
+    expect(buildDesktopEntry()).toContain('Exec=/opt/Foliopair/foliopair %U\n')
     expect(buildDesktopEntry()).toContain('MimeType=application/pdf;\n')
 
     const control = buildControlFile('0.1.0', 349032)
@@ -63,8 +63,8 @@ describe('scripts/dist-linux-deb 辅助逻辑', () => {
     expect(control).toContain('Installed-Size: 349032\n')
     expect(control).toContain(`Depends: ${LINUX_DEB_DEPENDS}\n`)
 
-    expect(buildPostinstScript()).toContain('chown root:root /opt/PaperFlow/chrome-sandbox')
-    expect(buildPostinstScript()).toContain('chmod 4755 /opt/PaperFlow/chrome-sandbox')
+    expect(buildPostinstScript()).toContain('chown root:root /opt/Foliopair/chrome-sandbox')
+    expect(buildPostinstScript()).toContain('chmod 4755 /opt/Foliopair/chrome-sandbox')
     expect(buildPostrmScript()).toContain('update-desktop-database -q /usr/share/applications')
   })
 

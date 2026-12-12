@@ -460,7 +460,7 @@ export class BackupService {
       compress: true
     })
     entries.push({
-      name: 'paperflow-backup.json',
+      name: 'foliopair-backup.json',
       data: Buffer.from(JSON.stringify(manifest, null, 2), 'utf8'),
       compress: true
     })
@@ -510,16 +510,16 @@ export class BackupService {
 
   async importBackupArchive(zipBytes: Uint8Array): Promise<ImportBackupArchiveOutput> {
     const entries = readZipBuffer(zipBytes, this.zipOptions)
-    const manifestRaw = entries.get('paperflow-backup.json')
+    const manifestRaw = entries.get('foliopair-backup.json') ?? entries.get('paperflow-backup.json')
     if (!manifestRaw) {
-      throw new Error('所选压缩包不是有效的 Foliopair 备份包（缺少 paperflow-backup.json）。')
+      throw new Error('所选压缩包缺少 Foliopair 备份清单。')
     }
 
     let parsedJson: unknown
     try {
       parsedJson = JSON.parse(manifestRaw.toString('utf8')) as unknown
     } catch {
-      throw new Error('备份清单 paperflow-backup.json 解析失败。')
+      throw new Error('Foliopair 备份清单解析失败。')
     }
     const manifest = backupManifestSchema.parse(parsedJson)
     // 写入任何文献或分类前先核对清单引用的全部 PDF，避免中途失败留下半恢复状态。

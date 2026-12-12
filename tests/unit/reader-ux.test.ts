@@ -2,6 +2,11 @@ import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { describe, expect, test, vi } from 'vitest'
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs'
+import type { DocumentRecord } from '../../src/shared/contracts'
+import {
+  CLOSED_ALL_SENTINEL,
+  resolveSelectedLibraryDocument
+} from '../../src/renderer/src/features/library/useLibrary'
 import { ZERO_CROP_INSETS, measureCanvasCropInsets } from '../../src/renderer/src/features/reader/margin-crop'
 import { extractPdfOutline, type OutlineDocumentLike } from '../../src/renderer/src/features/reader/pdf-outline'
 import {
@@ -11,6 +16,10 @@ import {
   findTextRangesForMatch,
   type SearchDocumentLike
 } from '../../src/renderer/src/features/reader/pdf-search'
+import {
+  EMPTY_STAGE_ENCOURAGEMENTS,
+  pickEmptyStageEncouragement
+} from '../../src/renderer/src/features/workspace/empty-stage'
 
 function createCanvasPixels(width: number, height: number, fill = [255, 255, 255, 255]): Uint8ClampedArray {
   const data = new Uint8ClampedArray(width * height * 4)
@@ -253,5 +262,53 @@ describe('pdf-outline extraction and reader-ux fixture audit', () => {
     } finally {
       await task.destroy()
     }
+  })
+})
+
+describe('空工作台鼓励语与关闭全部 PDF 状态解析', () => {
+  const makeDoc = (id: string, isTemporary = false): DocumentRecord => ({
+    id,
+    originalFilename: `${id}.pdf`,
+    displayTitle: id,
+    byteSize: 1024,
+    pageCount: 3,
+    importedAt: '2026-12-03T00:00:00.000Z',
+    starred: false,
+    tags: [],
+    folderId: null,
+    readingStatus: 'unread',
+    ...(isTemporary ? { isTemporary: true } : {})
+  })
+
+  test('resolveSelectedLibraryDocument 尊重 __none__ 关闭哨兵并兼容初始空值与失效 ID 回退', () => {
+    const perm1 = makeDoc('perm-1')
+    const perm2 = makeDoc('perm-2')
+    const temp1 = makeDoc('temp-1', true)
+
+    // 关闭全部 PDF 后即使库中仍有文献也不应强制弹回第一篇
+    expect(resolveSelectedLibraryDocument(CLOSED_ALL_SENTINEL, [perm1, perm2], [temp1])).toBeNull()
+    // 未设置或首次打开且库非空时保持回退到首篇正式文献
+    expect(resolveSelectedLibraryDocument(null, [perm1, perm2], [temp1])?.id).toBe('perm-1')
+    expect(resolveSelectedLibraryDocument(null, [], [temp1])).toBeNull()
+    // 明确选中文献（正式或临时）时精准命中
+    expect(resolveSelectedLibraryDocument('perm-2', [perm1, perm2], [temp1])?.id).toBe('perm-2')
+    expect(resolveSelectedLibraryDocument('temp-1', [perm1], [temp1])?.id).toBe('temp-1')
+    // 失效 ID 安全回退到首篇正式文献
+    expect(resolveSelectedLibraryDocument('deleted-doc', [perm1], [temp1])?.id).toBe('perm-1')
+  })
+
+  test('pickEmptyStageEncouragement 安全循环索引且每条鼓励语均有完整主副文案', () => {
+    expect(EMPTY_STAGE_ENCOURAGEMENTS.length).toBeGreaterThanOrEqual(3)
+    for (const item of EMPTY_STAGE_ENCOURAGEMENTS) {
+      expect(item.id.trim().length).toBeGreaterThan(0)
+      expect(item.headline.trim().length).toBeGreaterThan(5)
+      expect(item.subline.trim().length).toBeGreaterThan(5)
+    }
+
+    const first = pickEmptyStageEncouragement(0)
+    expect(pickEmptyStageEncouragement(EMPTY_STAGE_ENCOURAGEMENTS.length)).toEqual(first)
+    expect(pickEmptyStageEncouragement(-EMPTY_STAGE_ENCOURAGEMENTS.length)).toEqual(first)
+    expect(pickEmptyStageEncouragement(Number.NaN)).toEqual(first)
+    expect(pickEmptyStageEncouragement(1)).toEqual(EMPTY_STAGE_ENCOURAGEMENTS[1])
   })
 })

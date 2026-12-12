@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react'
 import {
   hasControlCharacters,
+  type AiMessageCitation,
   type AnnotationColor,
   type AnnotationRecord,
   type ExplainMode
 } from '../../../../shared/contracts'
+import { MarkdownMessage } from './MarkdownMessage'
 import type { ReferencePeekMatch, ReferenceTarget } from './reference-peek'
 import './study.css'
 
@@ -21,6 +23,7 @@ export interface ExplainCardState {
   quoteText: string
   pageNumber: number
   answer: string | null
+  citations?: AiMessageCitation[]
   error: string | null
 }
 
@@ -51,6 +54,7 @@ export interface SelectionCompanionBarProps {
   onClosePeek?(): void
   onTogglePeekPin?(): void
   onJumpToPage?(pageNumber: number, fromPage?: number): void
+  onJumpToCitation?(citation: AiMessageCitation, matchedQuoteText?: string): void
   onReturnToPage?(): void
   glossaryScopeLabel?: string | null
   sourcePaneLabel?: string | null
@@ -92,6 +96,7 @@ export function SelectionCompanionBar({
   onClosePeek,
   onTogglePeekPin,
   onJumpToPage,
+  onJumpToCitation,
   onReturnToPage,
   glossaryScopeLabel,
   sourcePaneLabel,
@@ -324,7 +329,14 @@ export function SelectionCompanionBar({
             ) : explainState.error ? (
               <div role="alert" className="error-banner">{explainState.error}</div>
             ) : (
-              <p className="study-explain-card__answer">{explainState.answer}</p>
+              <div className="study-explain-card__answer">
+                <MarkdownMessage
+                  content={explainState.answer ?? ''}
+                  citations={explainState.citations}
+                  onJumpToPage={page => onJumpToPage?.(page, explainState.pageNumber)}
+                  onJumpToCitation={onJumpToCitation}
+                />
+              </div>
             )}
           </div>
           {!explainState.loading && explainState.answer ? (

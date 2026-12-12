@@ -10,6 +10,15 @@ export interface PageGeometry {
 }
 export type PageTextContent = Awaited<ReturnType<PDFPageProxy['getTextContent']>>
 export interface PdfSelectionRegion { pageNumber: number; rect: PageRect }
+export type LeftSourceInteractEvent =
+  | { type: 'point'; pageNumber: number; pdfPoint: PagePoint }
+  | { type: 'selection'; regions: PdfSelectionRegion[]; selectedText?: string; commit?: boolean }
+  | { type: 'clear' }
+
+export interface LeftSourceHoverEvent {
+  pageNumber: number
+  pdfPoint: PagePoint
+}
 
 function pointFromCoordinates(coordinates: unknown): PagePoint {
   if (!Array.isArray(coordinates)) throw new Error('PDF 坐标转换结果无效。')

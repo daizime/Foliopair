@@ -5,7 +5,7 @@ GlobalWorkerOptions.workerSrc = workerUrl
 export function loadPdf(bytes: Uint8Array): { promise: Promise<PDFDocumentProxy>; destroy(): Promise<void> } {
   const assets = new URL('pdfjs/', document.baseURI)
   // app:// 在标准 URL API 中 origin 为 null；显式提供本地 Worker，避免 PDF.js 的跨源包装降级。
-  const port = new Worker(workerUrl, { type: 'module', name: 'paperflow-pdf' })
+  const port = new Worker(workerUrl, { type: 'module', name: 'foliopair-pdf' })
   const worker = PDFWorker.create({ port })
   const task = getDocument({
     worker,

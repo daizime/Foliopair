@@ -15,21 +15,22 @@ asar: true
 asarUnpack:
   - '**/*.node'
 win:
-  # 保留旧快捷方式和安装路径依赖的可执行文件名。
-  executableName: PaperFlow
+  executableName: Foliopair
   icon: build/icon.ico
   target:
     - target: nsis
       arch: [x64]
 nsis:
   artifactName: Foliopair-${version}-win-${arch}-setup.${ext}
+  include: build/installer.nsh
+  differentialPackage: false
   oneClick: false
   perMachine: false
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   shortcutName: Foliopair
 linux:
-  executableName: paperflow
+  executableName: foliopair
   icon: build/icon.png
   category: Office;Education;Science
   artifactName: Foliopair-${version}-linux-${arch}.${ext}
@@ -37,3 +38,7 @@ linux:
     - target: tar.gz
       arch: [x64]
 npmRebuild: false
+protocols:
+  - name: Foliopair Academic Link
+    schemes:
+      - foliopair

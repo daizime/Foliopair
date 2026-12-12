@@ -34,6 +34,23 @@ export interface SelectionSentenceMatch {
   sentenceRects: PageRect[]
 }
 
+export interface TargetSentenceSelection {
+  pageNumber: number
+  sentenceIds: string[]
+  blockKeys: string[]
+  sourceRects: PageRect[]
+  selectedText?: string
+  toggleIfSame?: boolean
+  interaction?: 'click' | 'selection'
+  commit?: boolean
+}
+
+export interface TargetSentenceHover {
+  pageNumber: number
+  sentenceIds: string[]
+  sourceRects: PageRect[]
+}
+
 const PROTECTED_ABBR_RE =
   /(?:e\.g|i\.e|et\s+al|al|fig|figs|eq|eqs|sect|sec|secs|tab|tabs|ref|refs|dr|prof|mr|mrs|ms|vs|etc|approx|no|nos|vol|vols|pp|inc|ltd|corp|st)$/i
 
@@ -1131,11 +1148,13 @@ export function resolveOverlayBlockGeometries(
       top = Math.max(0, rawTop - 1)
       bottom = Math.min(pageHeightPx, Math.max(top + 4, rawBottom + 1))
     } else if (role === 'translatable') {
-      const bottomPad = Math.min(2.5, Math.max(1.5, block.fontSize * scale * 0.18))
-      const minSingleLineH = Math.min(14, Math.max(8, block.fontSize * scale * 1.18))
+      const scaledFontPx = block.fontSize * scale
+      const topPad = Math.min(5.5, Math.max(1.5, scaledFontPx * 0.14))
+      const bottomPad = Math.min(6, Math.max(1.5, scaledFontPx * 0.22))
+      const minSingleLineH = Math.min(14, Math.max(8, scaledFontPx * 1.18))
       left = Math.max(0, rawLeft - 1)
       baseWidth = Math.max(24, rawRight - rawLeft + 2)
-      top = Math.max(0, rawTop - 1.5)
+      top = Math.max(0, rawTop - topPad)
       bottom = Math.min(pageHeightPx, Math.max(top + minSingleLineH, rawBottom + bottomPad))
     }
 

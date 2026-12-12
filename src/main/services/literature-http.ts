@@ -1,14 +1,36 @@
 import { lookup } from 'node:dns/promises'
 import type { LookupAddress } from 'node:dns'
 import { request as requestHttp, type IncomingMessage } from 'node:http'
-import { request as requestHttps } from 'node:https'
+import { Agent, request as requestHttps } from 'node:https'
 import { BlockList, isIP, type LookupFunction } from 'node:net'
+import { networkInterfaces, type NetworkInterfaceInfo } from 'node:os'
 import { Readable } from 'node:stream'
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib'
 
 export type PublicAddressResolver = (hostname: string) => Promise<LookupAddress[]>
+export type LocalInterfacesProvider = () => NodeJS.Dict<NetworkInterfaceInfo[]>
+export interface LiteratureProxyTransport {
+  hasSystemProxy(url: URL): Promise<boolean>
+  fetchThroughProxy(url: URL, headers: Record<string, string>, signal: AbortSignal): Promise<Response | null>
+}
 
 const DENIED_ADDRESS = '拒绝访问本机、内网或保留地址。'
+
+let configuredProxyTransport: LiteratureProxyTransport | null = null
+
+export function configureLiteratureProxyTransport(transport: LiteratureProxyTransport | null): void {
+  configuredProxyTransport = transport
+}
+
+/** 仅依据首条代理指令判断是否直连，避免 `PROXY 127.0.0.1:7897; DIRECT` 被误判为直连。 */
+export function isDirectProxyRule(proxyRule: string | null | undefined): boolean {
+  if (!proxyRule) return true
+  const firstDirective = proxyRule
+    .split(';')
+    .map(part => part.trim())
+    .find(Boolean)
+  return !firstDirective || /^DIRECT$/i.test(firstDirective)
+}
 
 // 将 IANA 非公网地址、广播和组播排除在学术请求之外。
 const blocked = new BlockList()
@@ -32,6 +54,12 @@ globalUnicastV6.addSubnet('2000::', 3, 'ipv6')
 const loopback = new BlockList()
 loopback.addSubnet('127.0.0.0', 8, 'ipv4')
 loopback.addAddress('::1', 'ipv6')
+// Clash / Mihomo / sing-box / v2rayN 等本机 TUN 代理的 Fake-IP 默认地址段（RFC 2544）。
+const fakeIpRange = new BlockList()
+fakeIpRange.addSubnet('198.18.0.0', 15, 'ipv4')
+const TUN_INTERFACE_NAME_RE =
+  /^(?:utun\d+|tun\d+|meta|clash|mihomo|sing-?box|wintun|v2ray|nekobox|nekoray|surge|shadowrocket|flclash|hiddify|xray)(?:$|[\s._-])/i
+const TUN_INTERFACE_TOKEN_RE = /\b(?:wintun|sing-?box|mihomo|clash|v2rayn?|nekobox)\b/i
 
 const resolveAddresses: PublicAddressResolver = hostname => lookup(hostname, { all: true })
 
@@ -44,6 +72,59 @@ function isPublicAddress(address: string): boolean {
   if (family === 4) return !blocked.check(address, 'ipv4')
   return family === 6 && !address.includes('%') &&
     globalUnicastV6.check(address, 'ipv6') && !blocked.check(address, 'ipv6')
+}
+
+interface LocalNetworkState {
+  hasActiveTun: boolean
+  localAddresses: Set<string>
+}
+
+function inspectLocalNetworkInterfaces(
+  getInterfaces: LocalInterfacesProvider = networkInterfaces
+): LocalNetworkState {
+  const localAddresses = new Set<string>()
+  let hasActiveTun = false
+  let table: NodeJS.Dict<NetworkInterfaceInfo[]>
+  try {
+    table = getInterfaces()
+  } catch {
+    return { hasActiveTun, localAddresses }
+  }
+  for (const [ifaceName, entries] of Object.entries(table)) {
+    if (!entries) continue
+    const matchesTunName = TUN_INTERFACE_NAME_RE.test(ifaceName) || TUN_INTERFACE_TOKEN_RE.test(ifaceName)
+    for (const entry of entries) {
+      if (entry.internal) continue
+      const familyStr = String(entry.family)
+      if (familyStr !== 'IPv4' && familyStr !== '4') continue
+      localAddresses.add(entry.address)
+      if (matchesTunName || fakeIpRange.check(entry.address, 'ipv4')) {
+        hasActiveTun = true
+      }
+    }
+  }
+  return { hasActiveTun, localAddresses }
+}
+
+/**
+ * 仅当本机存在活跃的虚拟 TUN 网卡（含 `198.18.0.0/15` 地址或常见 TUN 虚拟接口名）
+ * 且请求目标为域名（非字面 IP）时，放行代理 DNS 分配的 Fake-IP（排除本机网卡自身 IP
+ * 与网络/广播地址），真实连接仍强制 HTTPS + 严格 CA 域名证书校验，且仍拒绝私网/回环。
+ */
+function isAllowedResolvedAddress(
+  hostname: string,
+  address: string,
+  family: number,
+  getLocalNetState: () => LocalNetworkState
+): boolean {
+  if (family !== isIP(address)) return false
+  if (isPublicAddress(address)) return true
+  if (family !== 4 || isIP(unbracket(hostname)) !== 0 || !fakeIpRange.check(address, 'ipv4')) {
+    return false
+  }
+  if (address === '198.18.0.0' || address === '198.19.255.255') return false
+  const state = getLocalNetState()
+  return state.hasActiveTun && !state.localAddresses.has(address)
 }
 
 function isConfiguredLoopback(url: URL, allowInsecureTestBase?: string): boolean {
@@ -79,7 +160,11 @@ export function validateExternalHttpsUrl(rawUrl: string, allowInsecureTestBase?:
   return url
 }
 
-async function getPublicAddresses(hostname: string, resolve: PublicAddressResolver): Promise<LookupAddress[]> {
+async function getPublicAddresses(
+  hostname: string,
+  resolve: PublicAddressResolver,
+  getInterfaces: LocalInterfacesProvider = networkInterfaces
+): Promise<LookupAddress[]> {
   let addresses: LookupAddress[]
   try {
     addresses = await resolve(hostname)
@@ -88,17 +173,27 @@ async function getPublicAddresses(hostname: string, resolve: PublicAddressResolv
     throw new Error(`未能解析学术链接域名「${hostname}」，请检查网络连接后重试。`)
   }
   if (addresses.length === 0) throw new Error('未能解析学术链接域名。')
-  if (addresses.some(({ address, family }) => family !== isIP(address) || !isPublicAddress(address))) {
+  let cachedLocalNetState: LocalNetworkState | null = null
+  const getLocalNetState = (): LocalNetworkState => {
+    if (cachedLocalNetState === null) {
+      cachedLocalNetState = inspectLocalNetworkInterfaces(getInterfaces)
+    }
+    return cachedLocalNetState
+  }
+  if (addresses.some(({ address, family }) => !isAllowedResolvedAddress(hostname, address, family, getLocalNetState))) {
     throw new Error(DENIED_ADDRESS)
   }
   return addresses
 }
 
 /** 操作系统连接直接使用返回的同批已核验地址，不再独立解析域名。 */
-export function createPublicLookup(resolve: PublicAddressResolver = resolveAddresses): LookupFunction {
+export function createPublicLookup(
+  resolve: PublicAddressResolver = resolveAddresses,
+  getInterfaces: LocalInterfacesProvider = networkInterfaces
+): LookupFunction {
   return (hostname, options, callback) => {
     const family = options.family === 'IPv4' ? 4 : options.family === 'IPv6' ? 6 : options.family
-    void getPublicAddresses(hostname, resolve).then(addresses => {
+    void getPublicAddresses(hostname, resolve, getInterfaces).then(addresses => {
       const eligible = family ? addresses.filter(address => address.family === family) : addresses
       if (eligible.length === 0) {
         callback(new Error('未找到匹配协议族的公网地址。'), '')
@@ -113,22 +208,63 @@ export function createPublicLookup(resolve: PublicAddressResolver = resolveAddre
   }
 }
 
-/** 仅检查交给系统浏览器的首个地址。浏览器自己的解析与重定向不由应用代理。 */
-export async function validateExternalBrowserUrl(
-  rawUrl: string,
-  resolve: PublicAddressResolver = resolveAddresses
-): Promise<URL> {
-  const url = validateExternalHttpsUrl(rawUrl)
-  if (isIP(unbracket(url.hostname)) !== 0) return url
+async function resolveDestination(
+  url: URL,
+  resolve: PublicAddressResolver,
+  getInterfaces: LocalInterfacesProvider
+): Promise<string> {
+  const host = unbracket(url.hostname)
+  if (isIP(host) !== 0) return host
   let timer: ReturnType<typeof setTimeout> | undefined
   const timeout = new Promise<never>((_resolve, reject) => {
     timer = setTimeout(() => reject(new Error('解析学术链接域名超时。')), 5000)
   })
   try {
-    await Promise.race([getPublicAddresses(url.hostname, resolve), timeout])
-    return url
+    const addresses = await Promise.race([getPublicAddresses(host, resolve, getInterfaces), timeout])
+    return (addresses.find(entry => entry.family === 4) ?? addresses[0]).address
   } finally {
     clearTimeout(timer)
+  }
+}
+
+/** 系统代理只接收已核验的目标 IP，TLS 证书校验和 HTTP Host 仍使用原站域名。 */
+export async function requestViaLiteratureProxy(
+  url: URL,
+  headers: Record<string, string>,
+  signal: AbortSignal,
+  rule: string
+): Promise<Response> {
+  signal.throwIfAborted()
+  const destination = validateExternalHttpsUrl(url.toString())
+  const route = rule.split(';').map(item => item.trim()).find(Boolean) ?? ''
+  const match = /^(PROXY|HTTPS)\s+(\[[\da-f:]+\]|[\w.-]+):(\d{1,5})$/i.exec(route)
+  if (!match || Number(match[3]) < 1 || Number(match[3]) > 65535) {
+    throw new Error('学术抓取需要 HTTP 或 HTTPS 系统代理，请检查代理设置。')
+  }
+  const proxy = new URL(`${match[1].toUpperCase() === 'HTTPS' ? 'https' : 'http'}://${match[2]}:${match[3]}`)
+  const hostname = await resolveDestination(destination, resolveAddresses, networkInterfaces)
+  signal.throwIfAborted()
+  const agent = new Agent({ proxyEnv: { HTTPS_PROXY: proxy.href }, keepAlive: false })
+  return sendLiteratureRequest(destination, headers, signal, { agent, hostname })
+}
+
+/** 仅检查交给系统浏览器的首个地址。浏览器自己的解析与重定向不由应用代理。 */
+export async function validateExternalBrowserUrl(
+  rawUrl: string,
+  resolve: PublicAddressResolver = resolveAddresses,
+  getInterfaces: LocalInterfacesProvider = networkInterfaces,
+  proxyTransport: LiteratureProxyTransport | null = configuredProxyTransport
+): Promise<URL> {
+  const url = validateExternalHttpsUrl(rawUrl)
+  try {
+    await resolveDestination(url, resolve, getInterfaces)
+    return url
+  } catch (error) {
+    if (error instanceof Error && error.message !== DENIED_ADDRESS && proxyTransport) {
+      const proxied = await proxyTransport.hasSystemProxy(url).catch(() => false)
+      if (proxied) return url
+    }
+    throw error
   }
 }
 
@@ -171,15 +307,29 @@ export async function requestLiteratureResponse(
   allowInsecureTestBase?: string
 ): Promise<Response> {
   const destination = validateExternalHttpsUrl(url.toString(), allowInsecureTestBase)
+  if (configuredProxyTransport && !isConfiguredLoopback(destination, allowInsecureTestBase)) {
+    const proxied = await configuredProxyTransport.fetchThroughProxy(destination, headers, signal)
+    if (proxied !== null) return proxied
+  }
+  return sendLiteratureRequest(destination, headers, signal)
+}
+
+function sendLiteratureRequest(
+  destination: URL,
+  headers: Record<string, string>,
+  signal: AbortSignal,
+  proxy?: { agent: Agent; hostname: string }
+): Promise<Response> {
   const request = destination.protocol === 'http:' ? requestHttp : requestHttps
   return new Promise((resolve, reject) => {
     // 使用原 URL 保留 Host 和 TLS 域名校验。禁用池化，确保每次连接核验 DNS。
     const req = request(destination, {
-      agent: false,
+      ...(proxy
+        ? { ...proxy, servername: isIP(unbracket(destination.hostname)) ? '' : destination.hostname }
+        : { agent: false as const, lookup: createPublicLookup() }),
       ...(destination.protocol === 'https:' ? { rejectUnauthorized: true } : {}),
-      headers: { 'Accept-Encoding': 'identity', ...headers },
-      signal,
-      lookup: createPublicLookup()
+      headers: { 'Accept-Encoding': 'identity', ...headers, Host: destination.host },
+      signal
     }, message => {
       try {
         resolve(createResponse(message))

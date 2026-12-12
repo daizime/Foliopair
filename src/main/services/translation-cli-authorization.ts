@@ -31,10 +31,32 @@ function configDigest(config: CliConfiguration): string {
   return digest([config.preset, config.command, config.model, config.extraArgs, config.timeoutSec])
 }
 // 默认占位符参与持久化授权指纹，确认对话框使用当前展示名。
-export function cliArgumentTemplate(config: CliConfiguration, outputPath = '<PaperFlow 临时输出文件>'): string[] {
+export function cliArgumentTemplate(config: CliConfiguration, outputPath = '<Foliopair 临时输出文件>'): string[] {
   if (config.preset === 'codex') {
-    return ['exec', '--skip-git-repo-check', '--sandbox', 'read-only', '--ephemeral', '-o', outputPath,
-      ...(config.model ? ['-m', config.model] : []), ...config.extraArgs, '-']
+    // 禁用个人桌面配置中的 MCP/插件/通知钩子与高思考档，同时保留用户自定义 model_provider 等配置；
+    // 用户在 extraArgs 中显式传入同名 -c 覆盖项时，位于后方会优先覆盖默认项。
+    return [
+      'exec',
+      '--skip-git-repo-check',
+      '--sandbox',
+      'read-only',
+      '--ephemeral',
+      '-c',
+      'approval_policy=never',
+      '-c',
+      'model_reasoning_effort=low',
+      '-c',
+      'notify=[]',
+      '-c',
+      'mcp_servers={}',
+      '-c',
+      'features.plugins=false',
+      '-o',
+      outputPath,
+      ...(config.model ? ['-m', config.model] : []),
+      ...config.extraArgs,
+      '-'
+    ]
   }
   if (config.preset === 'gemini') return [...(config.model ? ['-m', config.model] : []), ...config.extraArgs]
   return [...config.extraArgs]
@@ -54,7 +76,9 @@ async function executableIdentity(executable: string): Promise<ExecutableIdentit
 }
 
 function fingerprint(config: CliConfiguration, identity: ExecutableIdentity): string {
-  return digest([configDigest(config), identity.path, identity.sha256, cliArgumentTemplate(config)])
+  // 已保存的授权使用此固定占位符参与哈希。
+  const args = cliArgumentTemplate(config, '<PaperFlow 临时输出文件>')
+  return digest([configDigest(config), identity.path, identity.sha256, args])
 }
 
 /** 授权记录独立于可由 renderer 保存的配置；执行路径只核验，绝不后台弹框。 */
@@ -85,7 +109,7 @@ export class TranslationCliAuthorization {
   /** UI 状态仅作提示；实际执行始终重新读取程序并计算哈希。 */
   hasConfiguredAuthorization(config: CliConfiguration): boolean {
     return this.records().some(record => {
-      if (record.configDigest !== configDigest(config)) return false
+      if (record.configurationFingerprint !== fingerprint(config, record)) return false
       try {
         const current = statSync(realpathSync(record.path))
         return current.isFile() && current.size === record.byteSize && current.mtimeMs === record.mtimeMs

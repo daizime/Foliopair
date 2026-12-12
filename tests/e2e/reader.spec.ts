@@ -102,3 +102,88 @@ test('T03 快速缩放切换与扫描页提示', async () => {
     expect(failures).toEqual([])
   } finally { await app.close() }
 })
+
+test('支持关闭当前所有 PDF 且在初次无文献/关闭全部后于阅读视口中心展示鼓励话语与图标', async () => {
+  const data = await createTestData()
+  let running = await launchApp(data)
+  const failures: string[] = []
+  running.page.on('pageerror', error => failures.push(error.message))
+
+  const expectEmptyStageCentered = async (page: Page): Promise<void> => {
+    const panel = page.locator('.reader-panel--primary')
+    const stage = page.getByTestId('empty-reader-stage')
+    const icon = page.getByTestId('empty-reader-icon')
+    await expect(stage).toBeVisible()
+    await expect(icon).toBeVisible()
+    await expect(page.locator('.translation-panel')).toHaveCount(0)
+    await expect(page.getByTestId('pdf-tab-strip')).toHaveCount(0)
+    await expect(page.locator('.pdf-page')).toHaveCount(0)
+    const [panelBox, stageBox] = await Promise.all([panel.boundingBox(), stage.boundingBox()])
+    expect(panelBox).not.toBeNull()
+    expect(stageBox).not.toBeNull()
+    const panelMidX = panelBox!.x + panelBox!.width / 2
+    const panelMidY = panelBox!.y + panelBox!.height / 2
+    const stageMidX = stageBox!.x + stageBox!.width / 2
+    const stageMidY = stageBox!.y + stageBox!.height / 2
+    expect(Math.abs(stageMidX - panelMidX)).toBeLessThanOrEqual(6)
+    expect(Math.abs(stageMidY - panelMidY)).toBeLessThanOrEqual(6)
+  }
+
+  try {
+    let { app, page } = running
+
+    // 1. 初次启动无 PDF：完整阅读视口正中央展示图标与鼓励语
+    await expectEmptyStageCentered(page)
+    await expect(page.getByTestId('empty-reader-stage')).toContainText('Foliopair 双栏对照阅读工作台')
+    await expect(page.getByRole('button', { name: '选择 PDF 文件', exact: true })).toBeVisible()
+
+    // 2. 导入第 1 篇 PDF 后，单标签页依然提供 × 关闭按钮；关闭后进入带鼓励语的空白工作台
+    await importFixture(app, page, 'valid.pdf')
+    await waitForPage(page, 1)
+    await expect(page.getByTestId('pdf-tab-strip')).toBeVisible()
+    const singleTabClose = page.locator('[data-testid^="pdf-tab-close-"]').first()
+    await expect(singleTabClose).toBeVisible()
+    await singleTabClose.click()
+
+    await expectEmptyStageCentered(page)
+    await expect(page.getByTestId('empty-reader-stage')).toContainText('工作台已清空 · 文献库中共有 1 篇文献')
+    await expect(page.getByTestId('empty-stage-resume-btn')).toBeVisible()
+
+    const initialHeadline = await page.locator('[data-testid="empty-reader-stage"] h1').innerText()
+    await page.getByTestId('empty-stage-next-quote-btn').click()
+    await expect(page.locator('[data-testid="empty-reader-stage"] h1')).not.toHaveText(initialHeadline)
+
+    // 3. 重启应用后保持“全部关闭”空白状态，点击「继续阅读最近文献」可直接恢复打开
+    await app.close()
+    running = await launchApp(data)
+    ;({ app, page } = running)
+    page.on('pageerror', error => failures.push(error.message))
+
+    await expect(page.locator('.library-tree-doc-btn')).toHaveCount(1, { timeout: 10000 })
+    await expectEmptyStageCentered(page)
+    await expect(page.getByTestId('empty-reader-stage')).toContainText('工作台已清空 · 文献库中共有 1 篇文献')
+    await page.getByTestId('empty-stage-resume-btn').click()
+    await waitForPage(page, 1)
+
+    // 4. 再导入第 2 篇形成多标签，点击「关闭全部」一键清空并保留文献库，收起侧栏可居中触发「展开文献库」
+    await importFixture(app, page, 'same-name-b/paper.pdf')
+    await waitForPage(page, 1)
+    const closeAllBtn = page.getByTestId('pdf-tabs-close-all-btn')
+    await expect(closeAllBtn).toBeVisible()
+    await closeAllBtn.click()
+
+    await expectEmptyStageCentered(page)
+    await expect(page.getByTestId('empty-reader-stage')).toContainText('工作台已清空 · 文献库中共有 2 篇文献')
+    await expect(page.locator('.library-tree-doc-btn')).toHaveCount(2)
+
+    await page.getByRole('button', { name: '切换文献库侧边栏', exact: true }).click()
+    await expect(page.getByTestId('empty-stage-expand-library-btn')).toBeVisible()
+    await expectEmptyStageCentered(page)
+    await page.getByTestId('empty-stage-expand-library-btn').click()
+    await expect(page.getByTestId('empty-stage-expand-library-btn')).toHaveCount(0)
+
+    expect(failures).toEqual([])
+  } finally {
+    await running.app.close().catch(() => {})
+  }
+})

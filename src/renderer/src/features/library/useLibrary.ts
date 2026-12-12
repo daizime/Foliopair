@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   formatPdfByteSize,
   hasControlCharacters,
@@ -8,11 +8,36 @@ import {
   type ImportFolderResult,
   type ImportResult,
   type LibraryFolder,
+  type PromoteTemporaryDocumentInput,
   type UpdateDocumentMetaInput,
   type UpdateFolderInput
 } from '../../../../shared/contracts'
 
 const LAST_DOCUMENT_KEY = 'paperflow:last-document'
+export const CLOSED_ALL_SENTINEL = '__none__'
+
+/**
+ * 根据当前选中 ID 与文献列表解析实际应展示的文献；
+ * 若处于明确关闭全部文献的 `__none__` 哨兵状态，即使库非空也返回 `null` 以保持工作台空白。
+ */
+export function resolveSelectedLibraryDocument(
+  selectedId: string | null,
+  documents: readonly DocumentRecord[],
+  temporaryDocuments: readonly DocumentRecord[]
+): DocumentRecord | null {
+  if (selectedId === CLOSED_ALL_SENTINEL) {
+    return null
+  }
+  if (selectedId) {
+    const matched =
+      documents.find(item => item.id === selectedId) ??
+      temporaryDocuments.find(item => item.id === selectedId)
+    if (matched) {
+      return matched
+    }
+  }
+  return documents[0] ?? null
+}
 
 export interface ImportFailureDetail {
   filename: string
@@ -78,6 +103,8 @@ async function importSingleDroppedFile(file: File): Promise<{ result?: ImportRes
 
 export function useLibrary(): {
   documents: DocumentRecord[]
+  temporaryDocuments: DocumentRecord[]
+  allDocuments: DocumentRecord[]
   folders: LibraryFolder[]
   readerProgress: Record<string, number>
   selected: DocumentRecord | null
@@ -88,16 +115,20 @@ export function useLibrary(): {
   loadError: string | null
   notice: string | null
   select(id: string): void
+  clearSelection(): void
+  upsertDocumentRecord(doc: DocumentRecord): void
   importPdf(targetFolderId?: string | null): Promise<void>
   importFolder(parentFolderId?: string | null): Promise<ImportFolderResult | null>
   importDroppedFiles(files: FileList | File[], targetFolderId?: string | null): Promise<void>
   renameDocument(documentId: string, displayTitle: string): Promise<boolean>
   updateDocumentMeta(input: UpdateDocumentMetaInput): Promise<boolean>
+  promoteTemporaryDocument(input: PromoteTemporaryDocumentInput): Promise<DocumentRecord | null>
+  clearTemporaryDocuments(): Promise<number>
   createFolder(input: CreateFolderInput): Promise<LibraryFolder | null>
   updateFolder(input: UpdateFolderInput): Promise<LibraryFolder | null>
   deleteFolder(folderId: string): Promise<boolean>
   updateLocalProgress(documentId: string, pageNumber: number): void
-  deleteDocument(documentId: string): Promise<boolean>
+  deleteDocument(documentId: string, temporaryOnly?: boolean): Promise<boolean>
   resetLibrary(): Promise<boolean>
   dismissErrors(): void
   dismissNotice(): void
@@ -106,6 +137,7 @@ export function useLibrary(): {
   refresh(): Promise<void>
 } {
   const [documents, setDocuments] = useState<DocumentRecord[]>([])
+  const [temporaryDocuments, setTemporaryDocuments] = useState<DocumentRecord[]>([])
   const [folders, setFolders] = useState<LibraryFolder[]>([])
   const [readerProgress, setReaderProgress] = useState<Record<string, number>>({})
   const [selectedId, setSelectedId] = useState<string | null>(() => localStorage.getItem(LAST_DOCUMENT_KEY))
@@ -120,16 +152,49 @@ export function useLibrary(): {
   const loadErrorRef = useRef<string | null>(null)
   const refreshRequestRef = useRef(0)
   const documentsRef = useRef<DocumentRecord[]>([])
+  const temporaryDocumentsRef = useRef<DocumentRecord[]>([])
   const selectedIdRef = useRef<string | null>(selectedId)
 
   useEffect(() => { documentsRef.current = documents }, [documents])
+  useEffect(() => { temporaryDocumentsRef.current = temporaryDocuments }, [temporaryDocuments])
   useEffect(() => { selectedIdRef.current = selectedId }, [selectedId])
+
+  const allDocuments = useMemo(() => [...documents, ...temporaryDocuments], [documents, temporaryDocuments])
 
   const select = useCallback((id: string) => {
     selectedIdRef.current = id
     setSelectedId(id)
     setNotice(null)
-    localStorage.setItem(LAST_DOCUMENT_KEY, id)
+    const isTemporary = temporaryDocumentsRef.current.some(item => item.id === id)
+    if (!isTemporary) {
+      localStorage.setItem(LAST_DOCUMENT_KEY, id)
+    }
+  }, [])
+
+  const clearSelection = useCallback(() => {
+    selectedIdRef.current = CLOSED_ALL_SENTINEL
+    setSelectedId(CLOSED_ALL_SENTINEL)
+    try {
+      localStorage.setItem(LAST_DOCUMENT_KEY, CLOSED_ALL_SENTINEL)
+    } catch {
+      // 忽略存储配额限制
+    }
+  }, [])
+
+  const upsertDocumentRecord = useCallback((doc: DocumentRecord) => {
+    if (doc.isTemporary) {
+      setTemporaryDocuments(current => {
+        const next = [doc, ...current.filter(item => item.id !== doc.id)]
+        temporaryDocumentsRef.current = next
+        return next
+      })
+    } else {
+      setDocuments(current => {
+        const next = [doc, ...current.filter(item => item.id !== doc.id)]
+        documentsRef.current = next
+        return next
+      })
+    }
   }, [])
 
   const dismissErrors = useCallback(() => {
@@ -162,15 +227,21 @@ export function useLibrary(): {
       loadErrorRef.current = null
     }
     try {
-      const [nextDocuments, nextFolders, nextProgress] = await Promise.all([
+      const [nextDocuments, nextTemporaryDocuments, nextFolders, nextProgress] = await Promise.all([
         window.paperflow.listDocuments(),
+        window.paperflow.listTemporaryDocuments().catch(() => [] as DocumentRecord[]),
         window.paperflow.listFolders().catch(() => [] as LibraryFolder[]),
         window.paperflow.listReaderProgress().catch(() => ({} as Record<string, number>))
       ])
       if (request !== refreshRequestRef.current) return
-      const validIds = new Set(nextDocuments.map(item => item.id))
+      const validIds = new Set([
+        ...nextDocuments.map(item => item.id),
+        ...nextTemporaryDocuments.map(item => item.id)
+      ])
       documentsRef.current = nextDocuments
+      temporaryDocumentsRef.current = nextTemporaryDocuments
       setDocuments(nextDocuments)
+      setTemporaryDocuments(nextTemporaryDocuments)
       setFolders(nextFolders)
       setReaderProgress(prev => {
         const merged: Record<string, number> = {}
@@ -288,7 +359,7 @@ export function useLibrary(): {
         parentFolderId ? { parentFolderId } : undefined
       )
       if (!result.canceled) {
-        if (!selectedIdRef.current && result.documentIds[0]) {
+        if ((!selectedIdRef.current || selectedIdRef.current === CLOSED_ALL_SENTINEL) && result.documentIds[0]) {
           select(result.documentIds[0])
         }
         await refresh()
@@ -412,6 +483,62 @@ export function useLibrary(): {
     }
   }, [])
 
+  const promoteTemporaryDocument = useCallback(
+    async (input: PromoteTemporaryDocumentInput): Promise<DocumentRecord | null> => {
+      setError(null)
+      setErrorDetails([])
+      try {
+        const promoted = await window.paperflow.promoteTemporaryDocument(input)
+        const nextTemp = temporaryDocumentsRef.current.filter(item => item.id !== promoted.id)
+        temporaryDocumentsRef.current = nextTemp
+        setTemporaryDocuments(nextTemp)
+        setDocuments(current => {
+          const next = [promoted, ...current.filter(item => item.id !== promoted.id)]
+          documentsRef.current = next
+          return next
+        })
+        if (selectedIdRef.current === promoted.id) {
+          localStorage.setItem(LAST_DOCUMENT_KEY, promoted.id)
+        }
+        await refresh()
+        setNotice(`已收入文献库：${promoted.displayTitle || promoted.originalFilename}`)
+        return promoted
+      } catch (err: unknown) {
+        setError(cleanIpcError(err, '收入文献库失败，请重试。'))
+        return null
+      }
+    },
+    [refresh]
+  )
+
+  const clearTemporaryDocuments = useCallback(async (): Promise<number> => {
+    setError(null)
+    setErrorDetails([])
+    try {
+      const tempIdSet = new Set(temporaryDocumentsRef.current.map(item => item.id))
+      const count = await window.paperflow.clearTemporaryDocuments()
+      temporaryDocumentsRef.current = []
+      setTemporaryDocuments([])
+      if (selectedIdRef.current && tempIdSet.has(selectedIdRef.current)) {
+        const fallback = documentsRef.current[0] ?? null
+        if (fallback) {
+          selectedIdRef.current = fallback.id
+          setSelectedId(fallback.id)
+          localStorage.setItem(LAST_DOCUMENT_KEY, fallback.id)
+        } else {
+          selectedIdRef.current = null
+          setSelectedId(null)
+        }
+      }
+      await refresh()
+      setNotice(`已清空 ${count} 篇临时阅览`)
+      return count
+    } catch (err: unknown) {
+      setError(cleanIpcError(err, '清空临时阅览失败，请重试。'))
+      return 0
+    }
+  }, [refresh])
+
   const createFolder = useCallback(async (input: CreateFolderInput): Promise<LibraryFolder | null> => {
     setError(null)
     setErrorDetails([])
@@ -456,27 +583,48 @@ export function useLibrary(): {
     setReaderProgress(prev => (prev[documentId] === pageNumber ? prev : { ...prev, [documentId]: pageNumber }))
   }, [])
 
-  const deleteDocument = useCallback(async (documentId: string): Promise<boolean> => {
+  const deleteDocument = useCallback(async (documentId: string, temporaryOnly = false): Promise<boolean> => {
     setError(null)
     setErrorDetails([])
     try {
-      await window.paperflow.deleteDocument(documentId)
-      const currentDocs = documentsRef.current
-      const index = currentDocs.findIndex(item => item.id === documentId)
-      const remaining = currentDocs.filter(item => item.id !== documentId)
-      const effectiveSelected = currentDocs.find(item => item.id === selectedIdRef.current) ?? currentDocs[0] ?? null
-      documentsRef.current = remaining
-      setDocuments(remaining)
-      if (selectedIdRef.current === documentId || effectiveSelected?.id === documentId) {
-        const next = index >= 0 ? (remaining[index] ?? remaining[index - 1] ?? remaining[0] ?? null) : (remaining[0] ?? null)
-        if (next) {
-          selectedIdRef.current = next.id
-          setSelectedId(next.id)
-          localStorage.setItem(LAST_DOCUMENT_KEY, next.id)
-        } else {
-          selectedIdRef.current = null
-          setSelectedId(null)
-          localStorage.removeItem(LAST_DOCUMENT_KEY)
+      const isTemporaryDoc = temporaryDocumentsRef.current.some(item => item.id === documentId)
+      await window.paperflow.deleteDocument(documentId, temporaryOnly)
+      if (isTemporaryDoc) {
+        const remainingTemp = temporaryDocumentsRef.current.filter(item => item.id !== documentId)
+        temporaryDocumentsRef.current = remainingTemp
+        setTemporaryDocuments(remainingTemp)
+        if (selectedIdRef.current === documentId && selectedIdRef.current !== CLOSED_ALL_SENTINEL) {
+          const nextDoc = documentsRef.current[0] ?? remainingTemp[0] ?? null
+          if (nextDoc) {
+            selectedIdRef.current = nextDoc.id
+            setSelectedId(nextDoc.id)
+            if (!nextDoc.isTemporary) localStorage.setItem(LAST_DOCUMENT_KEY, nextDoc.id)
+          } else {
+            selectedIdRef.current = null
+            setSelectedId(null)
+          }
+        }
+      } else {
+        const currentDocs = documentsRef.current
+        const index = currentDocs.findIndex(item => item.id === documentId)
+        const remaining = currentDocs.filter(item => item.id !== documentId)
+        const wasExplicitlyClosed = selectedIdRef.current === CLOSED_ALL_SENTINEL
+        const effectiveSelected = wasExplicitlyClosed
+          ? null
+          : (currentDocs.find(item => item.id === selectedIdRef.current) ?? currentDocs[0] ?? null)
+        documentsRef.current = remaining
+        setDocuments(remaining)
+        if (!wasExplicitlyClosed && (selectedIdRef.current === documentId || effectiveSelected?.id === documentId)) {
+          const next = index >= 0 ? (remaining[index] ?? remaining[index - 1] ?? remaining[0] ?? null) : (remaining[0] ?? null)
+          if (next) {
+            selectedIdRef.current = next.id
+            setSelectedId(next.id)
+            localStorage.setItem(LAST_DOCUMENT_KEY, next.id)
+          } else {
+            selectedIdRef.current = null
+            setSelectedId(null)
+            localStorage.removeItem(LAST_DOCUMENT_KEY)
+          }
         }
       }
       await refresh()
@@ -497,8 +645,10 @@ export function useLibrary(): {
       setDocuments([])
       setFolders([])
       setReaderProgress({})
-      selectedIdRef.current = null
-      setSelectedId(null)
+      if (!selectedIdRef.current || !temporaryDocumentsRef.current.some(item => item.id === selectedIdRef.current)) {
+        selectedIdRef.current = null
+        setSelectedId(null)
+      }
       localStorage.removeItem(LAST_DOCUMENT_KEY)
       setNotice(
         `已重置文献库（清空 ${res.deletedDocuments} 篇文献与 ${res.deletedFolders} 个分类，已保留翻译配置）`
@@ -512,9 +662,11 @@ export function useLibrary(): {
 
   return {
     documents,
+    temporaryDocuments,
+    allDocuments,
     folders,
     readerProgress,
-    selected: documents.find(item => item.id === selectedId) ?? documents[0] ?? null,
+    selected: resolveSelectedLibraryDocument(selectedId, documents, temporaryDocuments),
     importing,
     error,
     errorDetails,
@@ -522,11 +674,15 @@ export function useLibrary(): {
     loadError,
     notice,
     select,
+    clearSelection,
+    upsertDocumentRecord,
     importPdf,
     importFolder,
     importDroppedFiles,
     renameDocument,
     updateDocumentMeta,
+    promoteTemporaryDocument,
+    clearTemporaryDocuments,
     createFolder,
     updateFolder,
     deleteFolder,

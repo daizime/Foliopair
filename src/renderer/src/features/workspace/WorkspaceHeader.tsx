@@ -1,6 +1,6 @@
 import { type RefObject } from 'react'
 import type { DocumentRecord, DocumentTranslationScope, ReadingTheme } from '../../../../shared/contracts'
-import { BrandPageIcon } from '../../components/UiIcons'
+import { ApplicationSettingsIcon, BrandPageIcon } from '../../components/UiIcons'
 import type { HeaderEnginePillModel } from '../translation/usage-format'
 
 export type { ReadingTheme }
@@ -60,8 +60,8 @@ export interface WorkspaceHeaderProps {
   onSelectTheme(next: ReadingTheme): void
   aiChatOpen: boolean
   onToggleAiChat(): void
-  shortcutsOpen: boolean
-  onToggleShortcuts(): void
+  appSettingsOpen: boolean
+  onOpenAppSettings(): void
 }
 
 export function WorkspaceHeader({
@@ -89,8 +89,8 @@ export function WorkspaceHeader({
   onSelectTheme,
   aiChatOpen,
   onToggleAiChat,
-  shortcutsOpen,
-  onToggleShortcuts
+  appSettingsOpen,
+  onOpenAppSettings
 }: WorkspaceHeaderProps): React.JSX.Element {
   return (
     <header className="app-header">
@@ -242,13 +242,14 @@ export function WorkspaceHeader({
         </button>
         <button
           type="button"
-          className="app-header__sidebar-toggle"
-          aria-label="快捷键帮助"
-          title="快捷键一览 (?)"
-          aria-expanded={shortcutsOpen}
-          onClick={onToggleShortcuts}
+          className={`app-header__theme-btn app-header__settings-btn${appSettingsOpen ? ' is-active' : ''}`}
+          aria-label="应用设置"
+          title="应用设置"
+          aria-haspopup="dialog"
+          aria-expanded={appSettingsOpen}
+          onClick={onOpenAppSettings}
         >
-          ?
+          <ApplicationSettingsIcon />
         </button>
       </div>
     </header>

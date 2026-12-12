@@ -101,8 +101,9 @@ test('高级阅读与研究工作流：紧致原图速览/自动收起/一键复
 
     // 3. 快捷键面板 (?) 、自定义改键、冲突检测/互换、恢复默认与阅读快捷键 (t / v / c / Escape)
     await page.keyboard.press('Shift+/')
-    const shortcutsDialog = page.getByRole('dialog', { name: '快捷键一览', exact: true })
+    const shortcutsDialog = page.getByRole('dialog', { name: '应用设置', exact: true })
     await expect(shortcutsDialog).toBeVisible()
+    await expect(shortcutsDialog.getByRole('region', { name: '快捷键', exact: true })).toBeVisible()
 
     // 改绑「循环切换阅读主题」为 G，Esc 仅取消录制不关闭弹窗，冲突时支持一键互换，最后恢复全部默认
     const themeBindBtn = shortcutsDialog.getByTestId('shortcut-bind-toggleTheme')
@@ -136,8 +137,9 @@ test('高级阅读与研究工作流：紧致原图速览/自动收起/一键复
     expect(persistedShortcuts && JSON.parse(persistedShortcuts)).toEqual({ toggleTheme: 'g' })
 
     // 再开弹窗测试冲突互换与「恢复全部默认」
-    await page.getByRole('button', { name: '快捷键帮助', exact: true }).click()
+    await page.getByRole('button', { name: '应用设置', exact: true }).click()
     await expect(shortcutsDialog).toBeVisible()
+    await shortcutsDialog.getByRole('button', { name: '快捷键', exact: true }).click()
     await shortcutsDialog.getByTestId('shortcut-bind-cycleViewMode').click()
     await page.keyboard.press('g')
     await shortcutsDialog.getByTestId('shortcut-swap-btn').click()
@@ -183,6 +185,8 @@ test('高级阅读与研究工作流：紧致原图速览/自动收起/一键复
     await expect(citationDialog).toHaveCount(0)
 
     // 5. 添加星标、标签与批注，导出便携 ZIP 备份包并校验内部兼容文件 + Windows 原生解压互通性
+    // 导入成功提示可能仍覆盖首行操作区。确认它自行消失后，再用真实指针触发悬停。
+    await expect(page.getByTestId('library-floating-toast')).toHaveCount(0, { timeout: 6500 })
     const docCard = page.locator('.document-entry').first()
     await docCard.hover()
     await docCard.getByRole('button', { name: /^收藏 / }).click()
@@ -211,7 +215,8 @@ test('高级阅读与研究工作流：紧致原图速览/自动收起/一键复
     const zipEntries = readZipBuffer(readFileSync(backupZipPath))
     expect(zipEntries.has('library.bib')).toBe(true)
     expect(zipEntries.has('library.ris')).toBe(true)
-    expect(JSON.parse(zipEntries.get('paperflow-backup.json')!.toString('utf8'))).toMatchObject({ app: 'Foliopair' })
+    expect(zipEntries.has('foliopair-backup.json')).toBe(true)
+    expect(JSON.parse(zipEntries.get('foliopair-backup.json')!.toString('utf8'))).toMatchObject({ app: 'Foliopair' })
     expect(Array.from(zipEntries.keys()).some(k => k.startsWith('pdfs/') && k.endsWith('.pdf'))).toBe(true)
     expect(Array.from(zipEntries.keys()).some(k => k.startsWith('notes/') && k.endsWith('.md'))).toBe(true)
 
@@ -227,7 +232,7 @@ test('高级阅读与研究工作流：紧致原图速览/自动收起/一键复
       )
       expect(existsSync(join(nativeUnzipDir, 'library.bib'))).toBe(true)
       expect(existsSync(join(nativeUnzipDir, 'library.ris'))).toBe(true)
-      expect(existsSync(join(nativeUnzipDir, 'paperflow-backup.json'))).toBe(true)
+      expect(existsSync(join(nativeUnzipDir, 'foliopair-backup.json'))).toBe(true)
     }
   } finally {
     await runningA.app.close()

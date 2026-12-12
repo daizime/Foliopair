@@ -41,6 +41,11 @@ describe('本机 CLI 主进程授权（只读取合成文件，绝不执行程�
     expect(await auth.approve(config, program)).toBe(true)
     expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ preset: 'custom', args: ['--synthetic'], timeoutSec: 60, reason: 'settings' }))
     expect(auth.hasConfiguredAuthorization(config)).toBe(true)
+    const saved = db.getSetting(CLI_AUTHORIZATION_KEY)!
+    db.setSetting(CLI_AUTHORIZATION_KEY, saved.replace(/"configurationFingerprint":"[a-f0-9]+"/,
+      '"configurationFingerprint":"' + '0'.repeat(64) + '"'))
+    expect(auth.hasConfiguredAuthorization(config)).toBe(false)
+    db.setSetting(CLI_AUTHORIZATION_KEY, saved)
     const restarted = new TranslationCliAuthorization(db)
     await expect(restarted.requireApproved(config, program)).resolves.toBeTruthy()
     expect(await auth.approve(config, program)).toBe(true)
@@ -89,7 +94,30 @@ describe('本机 CLI 主进程授权（只读取合成文件，绝不执行程�
     const config = configuration()
     const codexConfig = { ...config, preset: 'codex' as const, model: 'synthetic-model', extraArgs: ['--color', 'never'] }
     expect(cliArgumentTemplate(codexConfig))
-      .toEqual(['exec', '--skip-git-repo-check', '--sandbox', 'read-only', '--ephemeral', '-o', '<PaperFlow 临时输出文件>', '-m', 'synthetic-model', '--color', 'never', '-'])
+      .toEqual([
+        'exec',
+        '--skip-git-repo-check',
+        '--sandbox',
+        'read-only',
+        '--ephemeral',
+        '-c',
+        'approval_policy=never',
+        '-c',
+        'model_reasoning_effort=low',
+        '-c',
+        'notify=[]',
+        '-c',
+        'mcp_servers={}',
+        '-c',
+        'features.plugins=false',
+        '-o',
+        '<Foliopair 临时输出文件>',
+        '-m',
+        'synthetic-model',
+        '--color',
+        'never',
+        '-'
+      ])
     expect(cliArgumentTemplate({ ...config, preset: 'gemini', model: 'synthetic-model' })).toEqual(['-m', 'synthetic-model', '--synthetic'])
     const store = memoryStore()
     const confirm = vi.fn(async () => true)

@@ -8,7 +8,28 @@
   isolation: isolate;
 }
 .pdf-page-mount { position: absolute; top: 0; left: 0; }
-.pdf-page-surface { position: relative; }
+.pdf-page-surface { position: absolute; top: 0; left: 0; }
+.pdf-page-surface--staging {
+  opacity: 0;
+  pointer-events: none;
+  z-index: 1;
+}
+.pdf-page-surface--stale {
+  width: 100% !important;
+  height: 100% !important;
+  z-index: 0;
+}
+.pdf-page-surface--stale > canvas {
+  width: 100% !important;
+  height: 100% !important;
+}
+.pdf-page-surface--stale > .textLayer {
+  pointer-events: none;
+}
+.pdf-page-surface--stale > .pdf-highlight-layer > svg {
+  width: 100%;
+  height: 100%;
+}
 .pdf-page-surface > canvas { display: block; position: absolute; inset: 0; z-index: 0; }
 .pdf-page-surface > .textLayer { z-index: 1; }
 .pdf-page-surface > .pdf-selection-shape {

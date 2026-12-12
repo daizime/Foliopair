@@ -67,7 +67,7 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroupDefinition[] = [
       { id: 'toggleAnnotations', description: '打开 / 关闭批注与笔记面板', defaultCombo: 'a' },
       { id: 'openCitation', description: '打开引用复制面板（BibTeX / IEEE / GB/T）', defaultCombo: 'c' },
       { id: 'quickHighlight', description: '快速对当前选中句添加黄色高亮', defaultCombo: 'h' },
-      { id: 'toggleShortcuts', description: '显示 / 关闭快捷键一览', defaultCombo: '?' }
+      { id: 'toggleShortcuts', description: '显示 / 关闭快捷键设置', defaultCombo: '?' }
     ]
   }
 ]

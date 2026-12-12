@@ -2,11 +2,29 @@ import { BrowserWindow, ClipboardItem, clipboard, dialog, ipcMain, nativeImage, 
 import { readFile, stat, writeFile } from 'node:fs/promises'
 import { basename } from 'node:path'
 import { ZodError } from 'zod'
-import { CHANNELS, type ImportPdfBatchFailure, type ImportResult } from '../../shared/contracts'
+import {
+  CHANNELS,
+  type ApplicationStorage,
+  type ApplicationUpdateStatus,
+  type EmbeddedWebTabState,
+  type ImportPdfBatchFailure,
+  type ImportResult,
+  type NavigateWebTabInput,
+  type OpenWebFetchWindowInput,
+  type OpenWebFetchWindowResult,
+  type OpenWebPdfInput,
+  type OpenWebPdfResult,
+  type OpenWebTabInput,
+  type ProtocolOpenUrlEvent,
+  type SaveWebPdfSettingsInput,
+  type SetWebTabBoundsInput,
+  type WebPdfSettings
+} from '../../shared/contracts'
 import {
   cancelAiChatArgsSchema,
   cancelTranslationArgsSchema,
   clearChatMessagesArgsSchema,
+  closeWebTabArgsSchema,
   copyImageDataUrlArgsSchema,
   copyTextArgsSchema,
   createAnnotationArgsSchema,
@@ -14,6 +32,7 @@ import {
   deleteAnnotationArgsSchema,
   deleteCustomAiSkillArgsSchema,
   deleteFolderArgsSchema,
+  deleteDocumentArgsSchema,
   documentIdArgsSchema,
   enrichCitationArgsSchema,
   explainSelectionArgsSchema,
@@ -23,6 +42,7 @@ import {
   exportMarkdownContentArgsSchema,
   exportSlideDeckPptxArgsSchema,
   exportTranslationDocumentArgsSchema,
+  getDocumentRagStatusArgsSchema,
   getDocumentTranslationScopeArgsSchema,
   getPageTranslationsArgsSchema,
   getProviderBalanceArgsSchema,
@@ -34,9 +54,14 @@ import {
   listChatMessagesArgsSchema,
   listDocumentTranslationsArgsSchema,
   listReaderProgressArgsSchema,
+  navigateWebTabArgsSchema,
   noArgsSchema,
   openExternalUrlArgsSchema,
+  openWebFetchWindowArgsSchema,
+  openWebPdfArgsSchema,
+  openWebTabArgsSchema,
   pageCountArgsSchema,
+  promoteTemporaryDocumentArgsSchema,
   readerStateArgsSchema,
   renameDocumentArgsSchema,
   resetUsageStatsArgsSchema,
@@ -45,9 +70,11 @@ import {
   saveResearchProfileArgsSchema,
   saveTranslationSettingsArgsSchema,
   saveUsagePreferencesArgsSchema,
+  saveWebPdfSettingsArgsSchema,
   searchLibraryArgsSchema,
   searchLiteratureArgsSchema,
   sendAiChatArgsSchema,
+  setWebTabBoundsArgsSchema,
   setWindowThemeArgsSchema,
   summarizeLiteratureAbstractArgsSchema,
   testTranslationConnectionArgsSchema,
@@ -55,7 +82,8 @@ import {
   updateAnnotationArgsSchema,
   updateBlockTranslationArgsSchema,
   updateDocumentMetaArgsSchema,
-  updateFolderArgsSchema
+  updateFolderArgsSchema,
+  upsertDocumentRagChunksArgsSchema
 } from '../../shared/schemas'
 import { formatAnnotationsMarkdown } from '../services/annotation-export'
 import { APP_URL, developmentUrl } from '../services/app-protocol'
@@ -76,14 +104,45 @@ import type { TranslationService } from '../services/translation-service'
 import { ZIP_ARCHIVE_LIMITS } from '../services/zip-archive'
 import { WINDOW_THEME_SETTING_KEY, applyWindowThemeChrome } from '../window'
 
+export interface ApplicationActions {
+  storage: ApplicationStorage
+  moveStorage(window: BrowserWindow): Promise<boolean>
+  confirmLibraryLoaded(): string | null
+  checkUpdate(): Promise<ApplicationUpdateStatus>
+  applyUpdate(): Promise<'installing' | 'opened'>
+  consumePendingProtocolOpen?(): ProtocolOpenUrlEvent | null
+}
+
+export interface WebPdfActions {
+  openFromUrl(input: OpenWebPdfInput, signal: AbortSignal): Promise<OpenWebPdfResult>
+  openFetchWindow(input: OpenWebFetchWindowInput): Promise<OpenWebFetchWindowResult>
+  openWebTab(input: OpenWebTabInput): Promise<EmbeddedWebTabState>
+  setWebTabBounds(input: SetWebTabBoundsInput): void
+  navigateWebTab(input: NavigateWebTabInput): void
+  closeWebTab(tabId: string): Promise<void>
+  closeAllWebTabs(): Promise<void>
+  getSettings(): WebPdfSettings
+  saveSettings(input: SaveWebPdfSettingsInput): Promise<WebPdfSettings>
+  clearPersistedSession(): Promise<void>
+}
+
 export function registerIpc(
   getWindow: () => BrowserWindow | null,
   database: LibraryDatabase,
   documents: DocumentService,
   translations?: TranslationService,
   backups?: BackupService,
-  literatureSearch?: LiteratureSearchService
+  literatureSearch?: LiteratureSearchService,
+  application?: ApplicationActions,
+  webPdf?: WebPdfActions
 ): void {
+  let resettingLibrary = false
+  let webImportCancellation = new AbortController()
+  const pendingWebImports = new Set<Promise<OpenWebPdfResult>>()
+  const ensureLibraryAvailable = (): void => {
+    if (resettingLibrary) throw new Error('正在清空文献库，请稍后重试。')
+  }
+
   const guard = (event: IpcMainInvokeEvent): BrowserWindow => {
     const window = getWindow()
     if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame ||
@@ -98,6 +157,33 @@ export function registerIpc(
         if (error instanceof ZodError) throw new Error('请求参数无效。')
         throw error
       }
+    })
+  }
+  if (application) {
+    handle(CHANNELS.getApplicationStorage, (_window, args) => {
+      noArgsSchema.parse(args)
+      return application.storage
+    })
+    handle(CHANNELS.openApplicationStorage, async (_window, args) => {
+      noArgsSchema.parse(args)
+      const error = await shell.openPath(application.storage.directory)
+      if (error) throw new Error('无法打开数据目录。')
+    })
+    handle(CHANNELS.moveApplicationStorage, (window, args) => {
+      noArgsSchema.parse(args)
+      return application.moveStorage(window)
+    })
+    handle(CHANNELS.confirmLibraryLoaded, (_window, args) => {
+      noArgsSchema.parse(args)
+      return application.confirmLibraryLoaded()
+    })
+    handle(CHANNELS.checkApplicationUpdate, (_window, args) => {
+      noArgsSchema.parse(args)
+      return application.checkUpdate()
+    })
+    handle(CHANNELS.applyApplicationUpdate, (_window, args) => {
+      noArgsSchema.parse(args)
+      return application.applyUpdate()
     })
   }
   handle(CHANNELS.importPdf, async (window, args) => {
@@ -140,14 +226,27 @@ export function registerIpc(
     return database.updateDocumentMeta(input)
   })
   handle(CHANNELS.deleteDocument, (_window, args) => {
-    const [id] = documentIdArgsSchema.parse(args)
+    const [id, temporaryOnly] = deleteDocumentArgsSchema.parse(args)
     translations?.cancel(id)
-    return documents.deleteDocument(id)
+    return documents.deleteDocument(id, temporaryOnly)
   })
   handle(CHANNELS.resetLibrary, (_window, args) => {
     noArgsSchema.parse(args)
-    translations?.cancel()
-    return documents.resetLibrary()
+    ensureLibraryAvailable()
+    resettingLibrary = true
+    return (async () => {
+      try {
+        translations?.cancel()
+        if (webPdf) {
+          webImportCancellation.abort(new Error('文献库清空，已停止网页获取。'))
+          await Promise.all([webPdf.closeAllWebTabs(), Promise.allSettled(pendingWebImports)])
+        }
+        return await documents.resetLibrary()
+      } finally {
+        webImportCancellation = new AbortController()
+        resettingLibrary = false
+      }
+    })()
   })
   handle(CHANNELS.listFolders, (_window, args) => {
     noArgsSchema.parse(args)
@@ -261,10 +360,10 @@ export function registerIpc(
       const blockCount = input.pages.reduce((sum, page) => sum + page.blocks.length, 0)
       const isPdf = input.format === 'zh-pdf' || input.format === 'bilingual-pdf'
       const safeStem =
-        (input.title || doc.displayTitle || 'Foliopair-translation')
+        (input.title || doc.displayTitle || 'foliopair-translation')
           .replace(/[\\/:*?"<>|]/g, '_')
           .replace(/\.(md|pdf)$/i, '')
-          .slice(0, 80) || 'Foliopair-translation'
+          .slice(0, 80) || 'foliopair-translation'
       const suffix =
         input.format === 'bilingual-md'
           ? '-中英对照'
@@ -332,7 +431,7 @@ export function registerIpc(
     })
     handle(CHANNELS.sendChatMessage, async (_window, args) => {
       const [input] = sendAiChatArgsSchema.parse(args)
-      return translations.chat(input, (delta, fullText) => {
+      return translations.chat(input, (delta, fullText, citations) => {
         if (!input.requestId) return
         const currentWindow = getWindow()
         if (currentWindow && !currentWindow.isDestroyed()) {
@@ -340,25 +439,33 @@ export function registerIpc(
             requestId: input.requestId,
             sessionKey: input.sessionKey,
             delta,
-            fullText
+            fullText,
+            ...(citations && citations.length > 0 ? { citations } : {})
           })
         }
       })
     })
     handle(CHANNELS.runAiSkill, async (_window, args) => {
       const [input] = runAiSkillArgsSchema.parse(args)
-      return translations.runAcademicSkill(input, (delta, fullText) => {
-        if (!input.requestId) return
-        const currentWindow = getWindow()
-        if (currentWindow && !currentWindow.isDestroyed()) {
-          currentWindow.webContents.send(CHANNELS.aiChatStream, {
-            requestId: input.requestId,
-            sessionKey: input.sessionKey,
-            delta,
-            fullText
-          })
-        }
-      })
+      return translations.runAcademicSkill(
+        input,
+        (delta, fullText, citations) => {
+          if (!input.requestId) return
+          const currentWindow = getWindow()
+          if (currentWindow && !currentWindow.isDestroyed()) {
+            currentWindow.webContents.send(CHANNELS.aiChatStream, {
+              requestId: input.requestId,
+              sessionKey: input.sessionKey,
+              delta,
+              fullText,
+              ...(citations && citations.length > 0 ? { citations } : {})
+            })
+          }
+        },
+        literatureSearch
+          ? { verifyRelatedPapers: candidates => literatureSearch.verifyRecommendedPapers(candidates) }
+          : undefined
+      )
     })
     handle(CHANNELS.cancelAiChat, (_window, args) => {
       const parsed = cancelAiChatArgsSchema.parse(args)
@@ -368,7 +475,7 @@ export function registerIpc(
 
   handle(CHANNELS.exportSlideDeckPptx, async (window, args) => {
     const [deck] = exportSlideDeckPptxArgsSchema.parse(args)
-    const safeStem = deck.deckTitle.replace(/[\\/:*?"<>|]/g, '_').slice(0, 80) || 'Foliopair-slides'
+    const safeStem = deck.deckTitle.replace(/[\\/:*?"<>|]/g, '_').slice(0, 80) || 'foliopair-slides'
     const result = await dialog.showSaveDialog(window, {
       title: '导出学术汇报 PPTX',
       defaultPath: `${safeStem}.pptx`,
@@ -384,7 +491,7 @@ export function registerIpc(
 
   handle(CHANNELS.exportMarkdownContent, async (window, args) => {
     const [suggestedName, markdown] = exportMarkdownContentArgsSchema.parse(args)
-    const safeStem = suggestedName.replace(/[\\/:*?"<>|]/g, '_').replace(/\.md$/i, '').slice(0, 80) || 'Foliopair-summary'
+    const safeStem = suggestedName.replace(/[\\/:*?"<>|]/g, '_').replace(/\.md$/i, '').slice(0, 80) || 'foliopair-summary'
     const result = await dialog.showSaveDialog(window, {
       title: '导出精读总结 Markdown',
       defaultPath: `${safeStem}.md`,
@@ -396,6 +503,71 @@ export function registerIpc(
     await writeFile(result.filePath, markdown, 'utf8')
     return { canceled: false, fileName: basename(result.filePath) }
   })
+
+  handle(CHANNELS.listTemporaryDocuments, (_window, args) => {
+    noArgsSchema.parse(args)
+    return database.listTemporaryDocuments()
+  })
+  handle(CHANNELS.promoteTemporaryDocument, (_window, args) => {
+    const [input] = promoteTemporaryDocumentArgsSchema.parse(args)
+    return documents.promoteTemporaryDocument(input.documentId, {
+      displayTitle: input.displayTitle,
+      folderId: input.folderId,
+      tags: input.tags
+    })
+  })
+  handle(CHANNELS.clearTemporaryDocuments, (_window, args) => {
+    noArgsSchema.parse(args)
+    return documents.cleanupTemporaryDocuments()
+  })
+  handle(CHANNELS.consumePendingProtocolOpen, (_window, args) => {
+    noArgsSchema.parse(args)
+    return application?.consumePendingProtocolOpen?.() ?? null
+  })
+
+  if (webPdf) {
+    handle(CHANNELS.openWebPdf, (_window, args) => {
+      const [input] = openWebPdfArgsSchema.parse(args)
+      ensureLibraryAvailable()
+      const pending = webPdf.openFromUrl(input, webImportCancellation.signal)
+      pendingWebImports.add(pending)
+      return pending.finally(() => { pendingWebImports.delete(pending) })
+    })
+    handle(CHANNELS.openWebFetchWindow, (_window, args) => {
+      const [input] = openWebFetchWindowArgsSchema.parse(args)
+      ensureLibraryAvailable()
+      return webPdf.openFetchWindow(input)
+    })
+    handle(CHANNELS.openWebTab, (_window, args) => {
+      const [input] = openWebTabArgsSchema.parse(args)
+      ensureLibraryAvailable()
+      return webPdf.openWebTab(input)
+    })
+    handle(CHANNELS.setWebTabBounds, (_window, args) => {
+      const [input] = setWebTabBoundsArgsSchema.parse(args)
+      webPdf.setWebTabBounds(input)
+    })
+    handle(CHANNELS.navigateWebTab, (_window, args) => {
+      const [input] = navigateWebTabArgsSchema.parse(args)
+      webPdf.navigateWebTab(input)
+    })
+    handle(CHANNELS.closeWebTab, (_window, args) => {
+      const [tabId] = closeWebTabArgsSchema.parse(args)
+      return webPdf.closeWebTab(tabId)
+    })
+    handle(CHANNELS.getWebPdfSettings, (_window, args) => {
+      noArgsSchema.parse(args)
+      return webPdf.getSettings()
+    })
+    handle(CHANNELS.saveWebPdfSettings, (_window, args) => {
+      const [input] = saveWebPdfSettingsArgsSchema.parse(args)
+      return webPdf.saveSettings(input)
+    })
+    handle(CHANNELS.clearWebFetchSession, (_window, args) => {
+      noArgsSchema.parse(args)
+      return webPdf.clearPersistedSession()
+    })
+  }
 
   if (literatureSearch) {
     handle(CHANNELS.searchLiterature, async (_window, args) => {
@@ -425,6 +597,16 @@ export function registerIpc(
   handle(CHANNELS.listChatMessages, (_window, args) => {
     const [sessionKey] = listChatMessagesArgsSchema.parse(args)
     return database.listChatMessages(sessionKey)
+  })
+  handle(CHANNELS.upsertDocumentRagChunks, (_window, args) => {
+    const [input] = upsertDocumentRagChunksArgsSchema.parse(args)
+    const embeddingModel = translations?.getSettings().openai.embeddingModel || null
+    return database.upsertDocumentRagChunks(input, embeddingModel)
+  })
+  handle(CHANNELS.getDocumentRagStatus, (_window, args) => {
+    const [documentId] = getDocumentRagStatusArgsSchema.parse(args)
+    const embeddingModel = translations?.getSettings().openai.embeddingModel || null
+    return database.getDocumentRagStatus(documentId, embeddingModel)
   })
   handle(CHANNELS.clearChatMessages, (_window, args) => {
     const [sessionKey] = clearChatMessagesArgsSchema.parse(args)
@@ -465,7 +647,7 @@ export function registerIpc(
     if (!document) throw new Error('文献不存在，请重新选择文献。')
     const annotations = database.listAnnotations(document.id)
     const markdown = formatAnnotationsMarkdown(document, annotations)
-    const safeStem = (document.displayTitle || 'Foliopair-notes').replace(/[\\/:*?"<>|]/g, '_').slice(0, 80)
+    const safeStem = (document.displayTitle || 'foliopair-notes').replace(/[\\/:*?"<>|]/g, '_').slice(0, 80)
     const result = await dialog.showSaveDialog(window, {
       title: '导出批注为 Markdown',
       defaultPath: `${safeStem}-批注.md`,

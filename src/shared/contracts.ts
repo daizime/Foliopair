@@ -1,3 +1,11 @@
+import type { RelatedPaperRecommendationPayload } from './related-papers'
+export type {
+  AiRecommendedPaperCandidate,
+  RecommendedRelatedPaper,
+  RelatedPaperRecommendationPayload,
+  RelatedPaperVerificationStatus
+} from './related-papers'
+
 export type ReadingStatus = 'unread' | 'reading' | 'done'
 export type ReadingTheme = 'light' | 'sepia' | 'dark'
 
@@ -12,6 +20,8 @@ export interface DocumentRecord {
   tags: string[]
   folderId: string | null
   readingStatus: ReadingStatus
+  isTemporary?: boolean
+  sourceUrl?: string | null
 }
 export interface UpdateDocumentMetaInput {
   documentId: string
@@ -89,6 +99,7 @@ export interface TranslationSettings {
   openai: {
     baseUrl: string
     model: string
+    embeddingModel?: string
     hasApiKey: boolean
     apiKeyPreview: string | null
   }
@@ -110,6 +121,7 @@ export interface SaveTranslationSettingsInput {
   openai: {
     baseUrl: string
     model: string
+    embeddingModel?: string
     /** 省略时只可复用绑定至同一 API 地址的密钥；空字符串清除；非空字符串加密保存。 */
     apiKey?: string
   }
@@ -281,6 +293,7 @@ export interface ExplainSelectionResult {
   answer: string
   latencyMs: number
   usage?: TokenUsageDelta
+  citations?: AiMessageCitation[]
 }
 
 export type AnnotationColor = 'yellow' | 'green' | 'blue' | 'pink'
@@ -457,6 +470,57 @@ export interface PickCliExecutableResult {
 export type AiChatRole = 'user' | 'assistant'
 export type AiChatScope = 'active' | 'all-open' | 'free'
 
+export interface RagChunkRect {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+export interface RagChunkInput {
+  chunkId: string
+  pageNumber: number
+  chunkOrder: number
+  blockKey: string
+  sectionKind: string
+  sectionHeading?: string
+  text: string
+  sentenceIds: string[]
+  rects: RagChunkRect[]
+  sourceHash: string
+}
+
+export interface UpsertDocumentRagChunksInput {
+  documentId: string
+  pages: Array<{
+    pageNumber: number
+    chunks: RagChunkInput[]
+  }>
+}
+
+export interface DocumentRagStatus {
+  documentId: string
+  indexedPages: number[]
+  chunkCount: number
+  embeddingModel: string | null
+  embeddedChunkCount: number
+}
+
+export interface AiMessageCitation {
+  refId: string
+  index: number
+  documentId: string
+  documentTitle: string
+  paneLabel?: string
+  pageNumber: number
+  blockKey: string
+  sectionHeading?: string
+  quoteText: string
+  matchedQuotes?: string[]
+  sentenceIds: string[]
+  rects: RagChunkRect[]
+}
+
 export interface AiChatMessageRecord {
   id: string
   sessionKey: string
@@ -465,6 +529,7 @@ export interface AiChatMessageRecord {
   quoteText: string
   contextSummary: string
   createdAt: string
+  citations?: AiMessageCitation[]
 }
 
 export interface AiChatContextDocument {
@@ -489,6 +554,7 @@ export interface AiChatStreamEvent {
   sessionKey: string
   delta: string
   fullText: string
+  citations?: AiMessageCitation[]
 }
 
 export interface SendAiChatResult {
@@ -541,6 +607,119 @@ export interface ImportLiteraturePdfInput {
   title: string
   tags?: string[]
   folderId?: string | null
+  temporary?: boolean
+}
+
+export interface OpenWebPdfInput {
+  url: string
+  title?: string
+  temporary?: boolean
+  folderId?: string | null
+  tags?: string[]
+}
+
+export type OpenWebPdfResult =
+  | {
+      status: 'imported' | 'existing'
+      document: DocumentRecord
+      resolvedPdfUrl: string
+    }
+  | {
+      status: 'requires-web-login'
+      landingUrl: string
+      attemptedPdfUrl: string | null
+      suggestedTitle: string | null
+      reason: string
+    }
+
+export type OpenWebFetchWindowInput = OpenWebPdfInput
+
+export type OpenWebFetchWindowResult =
+  | { status: 'imported' | 'existing'; document: DocumentRecord }
+  | { status: 'canceled' }
+
+export interface WebTabBounds {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+export interface OpenWebTabInput extends OpenWebPdfInput {
+  pendingItemId?: string
+}
+
+export type EmbeddedWebTabStatus = 'loading' | 'ready' | 'downloading' | 'error'
+
+export interface EmbeddedWebTabState {
+  id: string
+  initialUrl: string
+  currentUrl: string
+  title: string
+  temporary: boolean
+  folderId?: string | null
+  tags?: string[]
+  pendingItemId?: string
+  canGoBack: boolean
+  canGoForward: boolean
+  isLoading: boolean
+  status: EmbeddedWebTabStatus
+  errorMessage?: string
+  downloadProgress?: number
+}
+
+export interface SetWebTabBoundsInput {
+  tabId: string | null
+  visible: boolean
+  bounds?: WebTabBounds
+}
+
+export interface NavigateWebTabInput {
+  tabId: string
+  action: 'back' | 'forward' | 'reload' | 'stop'
+}
+
+export type EmbeddedWebTabEvent =
+  | {
+      type: 'state'
+      tab: EmbeddedWebTabState
+    }
+  | {
+      type: 'captured'
+      tabId: string
+      status: 'imported' | 'existing'
+      document: DocumentRecord
+      temporary: boolean
+      pendingItemId?: string
+    }
+  | {
+      type: 'closed'
+      tabId: string
+      reason: 'user' | 'captured' | 'error'
+      error?: string
+    }
+
+export interface PromoteTemporaryDocumentInput {
+  documentId: string
+  displayTitle?: string
+  folderId?: string | null
+  tags?: string[]
+}
+
+export interface WebPdfSettings {
+  persistWebSession: boolean
+  protocolRegistered: boolean
+  bookmarkletCode: string
+}
+
+export interface SaveWebPdfSettingsInput {
+  persistWebSession: boolean
+}
+
+export interface ProtocolOpenUrlEvent {
+  url: string
+  title?: string
+  temporary: boolean
 }
 
 export interface SummarizeLiteratureAbstractInput {
@@ -552,7 +731,13 @@ export interface SummarizeLiteratureAbstractResult {
   summary: string
 }
 
-export type AiResearchSkillId = 'summary-focus' | 'ppt-deck' | 'peer-review' | 'compare-matrix' | 'custom'
+export type AiResearchSkillId =
+  | 'summary-focus'
+  | 'ppt-deck'
+  | 'peer-review'
+  | 'compare-matrix'
+  | 'related-papers'
+  | 'custom'
 
 export interface CustomAiSkillRecord {
   id: string
@@ -618,6 +803,7 @@ export interface RunAiSkillResult {
   userMessage: AiChatMessageRecord
   assistantMessage: AiChatMessageRecord
   slideDeck?: AcademicSlideDeck
+  relatedPapers?: RelatedPaperRecommendationPayload
   latencyMs: number
   usage?: TokenUsageDelta
 }
@@ -673,6 +859,17 @@ export interface ExportFolderBibtexResult {
   count: number
 }
 
+export interface ApplicationStorage {
+  directory: string
+  canMove: boolean
+}
+
+export type ApplicationUpdateStatus = { currentVersion: string } & (
+  | { status: 'current' | 'unsupported' }
+  | { status: 'available'; latestVersion: string; canInstall: boolean }
+  | { status: 'error'; message: string }
+)
+
 export interface PaperFlowAPI {
   importPdf(): Promise<ImportPdfBatchResult>
   importPdfBytes(input: ImportPdfBytesInput): Promise<ImportResult>
@@ -681,7 +878,7 @@ export interface PaperFlowAPI {
   updatePageCount(documentId: string, pageCount: number): Promise<void>
   renameDocument(documentId: string, displayTitle: string): Promise<DocumentRecord>
   updateDocumentMeta(input: UpdateDocumentMetaInput): Promise<DocumentRecord>
-  deleteDocument(documentId: string): Promise<void>
+  deleteDocument(documentId: string, temporaryOnly?: boolean): Promise<void>
   resetLibrary(): Promise<ResetLibraryResult>
   listFolders(): Promise<LibraryFolder[]>
   createFolder(input: CreateFolderInput): Promise<LibraryFolder>
@@ -713,6 +910,8 @@ export interface PaperFlowAPI {
   explainSelection(input: ExplainSelectionInput): Promise<ExplainSelectionResult>
   listChatMessages(sessionKey: string): Promise<AiChatMessageRecord[]>
   sendChatMessage(input: SendAiChatInput): Promise<SendAiChatResult>
+  upsertDocumentRagChunks(input: UpsertDocumentRagChunksInput): Promise<DocumentRagStatus>
+  getDocumentRagStatus(documentId: string): Promise<DocumentRagStatus>
   runAiSkill(input: RunAiSkillInput): Promise<RunAiSkillResult>
   listCustomAiSkills(): Promise<CustomAiSkillRecord[]>
   saveCustomAiSkill(input: SaveCustomAiSkillInput): Promise<CustomAiSkillRecord[]>
@@ -724,6 +923,21 @@ export interface PaperFlowAPI {
   exportMarkdownContent(suggestedName: string, markdown: string): Promise<ExportMarkdownContentResult>
   searchLiterature(input: SearchLiteratureInput): Promise<SearchLiteratureResult>
   importLiteraturePdf(input: ImportLiteraturePdfInput): Promise<ImportResult>
+  openWebPdf(input: OpenWebPdfInput): Promise<OpenWebPdfResult>
+  openWebFetchWindow(input: OpenWebFetchWindowInput): Promise<OpenWebFetchWindowResult>
+  openWebTab(input: OpenWebTabInput): Promise<EmbeddedWebTabState>
+  setWebTabBounds(input: SetWebTabBoundsInput): Promise<void>
+  navigateWebTab(input: NavigateWebTabInput): Promise<void>
+  closeWebTab(tabId: string): Promise<void>
+  onWebTabEvent(listener: (event: EmbeddedWebTabEvent) => void): () => void
+  listTemporaryDocuments(): Promise<DocumentRecord[]>
+  promoteTemporaryDocument(input: PromoteTemporaryDocumentInput): Promise<DocumentRecord>
+  clearTemporaryDocuments(): Promise<number>
+  getWebPdfSettings(): Promise<WebPdfSettings>
+  saveWebPdfSettings(input: SaveWebPdfSettingsInput): Promise<WebPdfSettings>
+  clearWebFetchSession(): Promise<void>
+  consumePendingProtocolOpen(): Promise<ProtocolOpenUrlEvent | null>
+  onProtocolOpenUrl(listener: (event: ProtocolOpenUrlEvent) => void): () => void
   summarizeLiteratureAbstract(input: SummarizeLiteratureAbstractInput): Promise<SummarizeLiteratureAbstractResult>
   enrichCitationMetadata(input: EnrichCitationInput): Promise<EnrichCitationResult>
   exportFolderBibtex(input: ExportFolderBibtexInput): Promise<ExportFolderBibtexResult>
@@ -741,6 +955,12 @@ export interface PaperFlowAPI {
   getResearchProfile(): Promise<ResearchProfile | null>
   saveResearchProfile(input: SaveResearchProfileInput): Promise<ResearchProfile>
   setWindowTheme(theme: ReadingTheme): Promise<void>
+  getApplicationStorage(): Promise<ApplicationStorage>
+  openApplicationStorage(): Promise<void>
+  moveApplicationStorage(): Promise<boolean>
+  confirmLibraryLoaded(): Promise<string | null>
+  checkApplicationUpdate(): Promise<ApplicationUpdateStatus>
+  applyApplicationUpdate(): Promise<'installing' | 'opened'>
 }
 export const MAX_PDF_BYTES = 100 * 1024 * 1024
 
@@ -794,6 +1014,8 @@ export const CHANNELS = {
   explainSelection: 'translation:explain',
   listChatMessages: 'ai-chat:list',
   sendChatMessage: 'ai-chat:send',
+  upsertDocumentRagChunks: 'rag:upsert-chunks',
+  getDocumentRagStatus: 'rag:get-status',
   runAiSkill: 'ai-chat:run-skill',
   listCustomAiSkills: 'ai-chat:list-custom-skills',
   saveCustomAiSkill: 'ai-chat:save-custom-skill',
@@ -805,6 +1027,21 @@ export const CHANNELS = {
   exportMarkdownContent: 'ai-chat:export-md',
   searchLiterature: 'literature:search',
   importLiteraturePdf: 'literature:import-pdf',
+  openWebPdf: 'web-pdf:open',
+  openWebFetchWindow: 'web-pdf:open-window',
+  openWebTab: 'web-pdf:open-tab',
+  setWebTabBounds: 'web-pdf:set-tab-bounds',
+  navigateWebTab: 'web-pdf:navigate-tab',
+  closeWebTab: 'web-pdf:close-tab',
+  webTabEvent: 'web-pdf:tab-event',
+  listTemporaryDocuments: 'document:list-temporary',
+  promoteTemporaryDocument: 'document:promote-temporary',
+  clearTemporaryDocuments: 'document:clear-temporary',
+  getWebPdfSettings: 'web-pdf:get-settings',
+  saveWebPdfSettings: 'web-pdf:save-settings',
+  clearWebFetchSession: 'web-pdf:clear-session',
+  consumePendingProtocolOpen: 'web-pdf:consume-pending-protocol',
+  protocolOpenUrl: 'web-pdf:protocol-open',
   summarizeLiteratureAbstract: 'literature:summarize-abstract',
   enrichCitationMetadata: 'citation:enrich',
   exportFolderBibtex: 'citation:export-bib',
@@ -820,5 +1057,11 @@ export const CHANNELS = {
   copyImageDataUrl: 'clipboard:write-image',
   getResearchProfile: 'profile:get',
   saveResearchProfile: 'profile:save',
-  setWindowTheme: 'window:set-theme'
+  setWindowTheme: 'window:set-theme',
+  getApplicationStorage: 'application:get-storage',
+  openApplicationStorage: 'application:open-storage',
+  moveApplicationStorage: 'application:move-storage',
+  confirmLibraryLoaded: 'application:library-loaded',
+  checkApplicationUpdate: 'application:check-update',
+  applyApplicationUpdate: 'application:apply-update'
 } as const

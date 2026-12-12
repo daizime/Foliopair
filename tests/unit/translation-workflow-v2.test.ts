@@ -21,6 +21,9 @@ import {
   buildDocumentSummaryFromLayout,
   buildPageTranslationContext
 } from '../../src/renderer/src/features/translation/translation-context'
+import { formatTranslationErrorMessage } from '../../src/renderer/src/features/translation/translation-error'
+import { getCliPresetHints } from '../../src/renderer/src/features/translation/cli-preset-hints'
+import { isSafeCliToken } from '../../src/shared/schemas'
 import type { PageLayoutResult } from '../../src/renderer/src/features/reader/layout-analysis'
 
 const tempDirs: string[] = []
@@ -353,5 +356,38 @@ describe('轨道一：批量翻译范围解析、参考文献识别、单段手�
         translatedText: '第一段构造了块级掩码。'
       }
     ])
+  })
+
+  it('formatTranslationErrorMessage 剥离 Electron IPC 前缀并保留回退提示', () => {
+    expect(
+      formatTranslationErrorMessage(
+        new Error("Error invoking remote method 'translation:translate-page': Error: CLI 翻译超时（超过 120 秒）。")
+      )
+    ).toBe('CLI 翻译超时（超过 120 秒）。')
+    expect(
+      formatTranslationErrorMessage("Error invoking remote method 'translation:test': 无法连接远端服务")
+    ).toBe('无法连接远端服务')
+    expect(formatTranslationErrorMessage('   ')).toBe('翻译请求失败，请检查翻译引擎配置。')
+  })
+
+  it('getCliPresetHints 按预设返回核实过的 CLI 模型提示并验证参数安全性', () => {
+    const codexHints = getCliPresetHints('codex')
+    expect(codexHints.commandPlaceholder).toBe('codex')
+    expect(codexHints.modelPlaceholder).toContain('gpt-6.2-sol')
+    expect(codexHints.extraArgsPlaceholder).toContain('-c model_reasoning_effort=high')
+
+    const geminiHints = getCliPresetHints('gemini')
+    expect(geminiHints.commandPlaceholder).toBe('gemini')
+    expect(geminiHints.modelPlaceholder).toContain('gemini-4-neon')
+    expect(geminiHints.modelPlaceholder).toContain('flash')
+
+    const customHints = getCliPresetHints('custom')
+    expect(customHints.modelPlaceholder).toContain('-m')
+
+    // 核验推荐的模型名与推理深度参数均通过 CLI 安全 token 校验（合成素材）
+    expect(isSafeCliToken('gpt-6.2-sol')).toBe(true)
+    expect(isSafeCliToken('gemini-4-neon')).toBe(true)
+    expect(isSafeCliToken('-c')).toBe(true)
+    expect(isSafeCliToken('model_reasoning_effort=high')).toBe(true)
   })
 })

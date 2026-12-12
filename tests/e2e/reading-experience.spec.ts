@@ -198,6 +198,7 @@ test('方向二阅读体验：主题切换、收藏与标签、阅读进度、�
     await page.getByRole('button', { name: '下一页', exact: true }).click()
     await waitForPageReady(page, 2)
     await expect(docCard).toContainText('已读 P.2/2')
+    await expect(page.locator('.translation-page[data-page-number="2"]')).toBeInViewport()
 
     const page2Span = page
       .locator('.pdf-page[data-page-number="2"] .textLayer span')
@@ -261,6 +262,8 @@ test('方向二阅读体验：主题切换、收藏与标签、阅读进度、�
     await viewGroup.getByRole('button', { name: '译文', exact: true }).click()
     await expect.poll(() => page.evaluate(() => document.querySelector('.reader-panel')!.getBoundingClientRect().width)).toBeLessThanOrEqual(2)
     await expect(page.locator('.translation-bottom-dock .reader-floating-pill')).toBeVisible()
+    await expect(page.getByRole('spinbutton', { name: '当前页码' })).toHaveValue('2')
+    await expect(page.locator('.translation-page[data-page-number="2"]')).toBeInViewport()
     await page.getByRole('button', { name: '上一页', exact: true }).click()
     await expect(page.getByRole('spinbutton', { name: '当前页码' })).toHaveValue('1')
     await viewGroup.getByRole('button', { name: '双栏', exact: true }).click()

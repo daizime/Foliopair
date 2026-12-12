@@ -32,6 +32,22 @@ async function zoomUntilReadableOverflow(page: Page, targetMinPercent = 180): Pr
   }
 }
 
+async function waitForScrollIdle(locator: Locator): Promise<void> {
+  let stableCount = 0
+  let prevTop = await locator.evaluate(el => Math.round(el.scrollTop))
+  for (let i = 0; i < 20; i += 1) {
+    await locator.page().waitForTimeout(70)
+    const nextTop = await locator.evaluate(el => Math.round(el.scrollTop))
+    if (Math.abs(nextTop - prevTop) <= 1) {
+      stableCount += 1
+      if (stableCount >= 2) return
+    } else {
+      stableCount = 0
+    }
+    prevTop = nextTop
+  }
+}
+
 test('双栏学术布局结构对齐、阅读顺序重排、单句高亮与同步滑动锁定/解锁', async () => {
   const { app, page } = await launchApp(await createTestData(), { deviceScaleFactor: 1 })
   const failures: string[] = []
@@ -109,6 +125,9 @@ test('双栏学术布局结构对齐、阅读顺序重排、单句高亮与同�
     await expect(crossColBtn).toHaveClass(/is-active/)
     await expect(page.locator('.pdf-page[data-page-number="1"] .pdf-highlight-layer .pdf-sentence-highlight')).toHaveCount(2)
     await expect(page.locator('.translation-page[data-page-number="1"] .translation-sentence-polygon')).toHaveCount(2)
+    await waitForScrollIdle(page.locator('.pdf-scroll'))
+    await targetSpan.scrollIntoViewIfNeeded()
+    await waitForScrollIdle(page.locator('.pdf-scroll'))
 
     const spanBox = (await targetSpan.boundingBox())!
     await page.mouse.move(spanBox.x + 2, spanBox.y + spanBox.height / 2)
@@ -121,37 +140,52 @@ test('双栏学术布局结构对齐、阅读顺序重排、单句高亮与同�
     expect(await app.evaluate(({ clipboard }) => clipboard.readText())).toContain('Every sentence keeps unscaled boxes')
 
     // 3b. 右栏未译底图拖拽选句：从第 1 句扫选到第 2 句（左栏同步高亮）+ 仅拖选第 2 句不串扰上一句
-    const mirrorDragBoxes = await page.evaluate(() => {
+    await waitForScrollIdle(page.locator('.translation-scroll'))
+    const pairFirstOrder = await page.evaluate(() => {
       const mirrors = Array.from(
         document.querySelectorAll<HTMLElement>('.translation-page[data-page-number="1"] .translation-mirror-sentence')
       )
-      const byOrder = new Map<number, DOMRect[]>()
+      const countByOrder = new Map<number, number>()
       for (const el of mirrors) {
         const order = Number.parseInt(el.dataset.readingOrder ?? '', 10)
-        if (!Number.isInteger(order)) continue
-        const bucket = byOrder.get(order) ?? []
-        bucket.push(el.getBoundingClientRect())
-        byOrder.set(order, bucket)
+        if (Number.isInteger(order)) countByOrder.set(order, (countByOrder.get(order) ?? 0) + 1)
       }
-      // 挑选同一双栏正文段内相邻的两句（第 1 句至少 2 行，第 2 句至少 2 行），验证跨句扫选与单句回拖
-      for (const [order, rects] of byOrder.entries()) {
-        const next = byOrder.get(order + 1)
-        if (rects.length >= 2 && next && next.length >= 2) {
-          return {
-            firstOrder: order,
-            secondOrder: order + 1,
-            combinedRectCount: rects.length + next.length,
-            firstSentence: { x: rects[0].left + rects[0].width * 0.4, y: rects[0].top + rects[0].height / 2 },
-            secondStart: { x: next[0].left + 4, y: next[0].top + next[0].height / 2 },
-            secondEnd: {
-              x: next[next.length - 1].left + next[next.length - 1].width * 0.6,
-              y: next[next.length - 1].top + next[next.length - 1].height / 2
-            }
-          }
-        }
+      for (const [order, count] of countByOrder.entries()) {
+        if (count >= 2 && (countByOrder.get(order + 1) ?? 0) >= 2) return order
       }
       return null
     })
+    expect(pairFirstOrder).not.toBeNull()
+    await page
+      .locator(`.translation-page[data-page-number="1"] .translation-mirror-sentence[data-reading-order="${pairFirstOrder}"]`)
+      .first()
+      .scrollIntoViewIfNeeded()
+    await waitForScrollIdle(page.locator('.translation-scroll'))
+    const mirrorDragBoxes = await page.evaluate(order => {
+      const firstEls = Array.from(
+        document.querySelectorAll<HTMLElement>(
+          `.translation-page[data-page-number="1"] .translation-mirror-sentence[data-reading-order="${order}"]`
+        )
+      )
+      const nextEls = Array.from(
+        document.querySelectorAll<HTMLElement>(
+          `.translation-page[data-page-number="1"] .translation-mirror-sentence[data-reading-order="${order + 1}"]`
+        )
+      )
+      const rects = firstEls.map(el => el.getBoundingClientRect())
+      const next = nextEls.map(el => el.getBoundingClientRect())
+      if (rects.length < 2 || next.length < 2) return null
+      return {
+        firstOrder: order,
+        secondOrder: order + 1,
+        combinedRectCount: rects.length + next.length,
+        firstSentence: { x: rects[0].left + rects[0].width * 0.4, y: rects[0].top + rects[0].height / 2 },
+        secondEnd: {
+          x: next[next.length - 1].left + next[next.length - 1].width * 0.6,
+          y: next[next.length - 1].top + next[next.length - 1].height / 2
+        }
+      }
+    }, pairFirstOrder!)
     expect(mirrorDragBoxes).not.toBeNull()
 
     await page.mouse.move(mirrorDragBoxes!.firstSentence.x, mirrorDragBoxes!.firstSentence.y)
@@ -163,9 +197,27 @@ test('双栏学术布局结构对齐、阅读顺序重排、单句高亮与同�
     )
     await expect(page.locator('.pdf-page[data-page-number="1"] .pdf-highlight-layer .pdf-sentence-highlight')).toHaveCount(1)
 
-    await page.mouse.move(mirrorDragBoxes!.secondStart.x, mirrorDragBoxes!.secondStart.y)
+    await waitForScrollIdle(page.locator('.translation-scroll'))
+    const refreshedSecond = await page.evaluate(order => {
+      const els = Array.from(
+        document.querySelectorAll<HTMLElement>(
+          `.translation-page[data-page-number="1"] .translation-mirror-sentence[data-reading-order="${order}"]`
+        )
+      )
+      const rects = els.map(el => el.getBoundingClientRect())
+      if (rects.length === 0) return null
+      const first = rects[0]
+      const last = rects[rects.length - 1]
+      return {
+        secondStart: { x: first.left + Math.min(12, first.width * 0.25), y: first.top + first.height / 2 },
+        secondEnd: { x: last.left + last.width * 0.6, y: last.top + last.height / 2 }
+      }
+    }, mirrorDragBoxes!.secondOrder)
+    expect(refreshedSecond).not.toBeNull()
+
+    await page.mouse.move(refreshedSecond!.secondStart.x, refreshedSecond!.secondStart.y)
     await page.mouse.down()
-    await page.mouse.move(mirrorDragBoxes!.secondEnd.x, mirrorDragBoxes!.secondEnd.y, { steps: 10 })
+    await page.mouse.move(refreshedSecond!.secondEnd.x, refreshedSecond!.secondEnd.y, { steps: 10 })
     await page.mouse.up()
     await expect(page.locator('.translation-page[data-page-number="1"] .translation-sentence-polygon')).toHaveCount(1)
     await expect(page.locator('.pdf-page[data-page-number="1"] .pdf-highlight-layer .pdf-sentence-highlight')).toHaveCount(1)

@@ -10,7 +10,12 @@ import {
   type PointerEvent as ReactPointerEvent
 } from 'react'
 import type { FirstPageCitationSource } from '../../../../shared/citation'
-import type { AnnotationRecord, DocumentRecord, TranslatePageResult } from '../../../../shared/contracts'
+import type {
+  AiMessageCitation,
+  AnnotationRecord,
+  DocumentRecord,
+  TranslatePageResult
+} from '../../../../shared/contracts'
 import type { ShortcutMap } from '../study/shortcuts'
 import { LockIcon, TranslationPanel } from '../translation/TranslationPanel'
 import { usePaneTranslation } from '../translation/usePaneTranslation'
@@ -77,6 +82,7 @@ export interface PaneStudyHandle {
   getPageNumber(): number
   getPageCount(): number
   getViewMode(): SplitPaneViewMode
+  getScrollSyncLocked(): boolean
   getLayouts(): ReadonlyMap<number, PageLayoutResult>
   getScrollElements(): { pdf: HTMLDivElement | null; translation: HTMLDivElement | null }
   extractCurrentPageText(): Promise<string | null>
@@ -90,6 +96,7 @@ export interface PaneStudyHandle {
     obstacleBounds?: readonly PageRect[]
   ): Promise<string | null>
   navigateToPage(pageNumber: number): void
+  focusCitation(citation: AiMessageCitation, matchedQuoteText?: string): Promise<void>
   highlightAnnotation(annotation: AnnotationRecord): void
   syncPostHighlightSentence(info: {
     pageNumber: number
@@ -135,6 +142,7 @@ export interface SplitPdfPaneProps {
   onTranslatingPageChange?(docId: string, pageNumber: number | null): void
   onTranslationComplete?(docId: string, result: TranslatePageResult): void
   onTranslationError?(docId: string, message: string): void
+  onAnalyzedPageLayout?(documentId: string, pageNumber: number, layout: PageLayoutResult): void
   toolbarActionsRef: MutableRefObject<ReaderToolbarActions | null>
   extractPageTextRef: MutableRefObject<((pageNumber: number) => Promise<string | null>) | null>
   onFocus(): void
@@ -196,6 +204,7 @@ export function SplitPdfPane({
   onTranslatingPageChange,
   onTranslationComplete,
   onTranslationError,
+  onAnalyzedPageLayout,
   toolbarActionsRef,
   extractPageTextRef,
   onFocus,
@@ -246,7 +255,11 @@ export function SplitPdfPane({
     onTranslatingPageChange,
     onTranslationComplete,
     onTranslationError,
-    onRightDrivingLeft: () => cancelNavigationRef.current?.()
+    onRightDrivingLeft: () => cancelNavigationRef.current?.(),
+    onAnalyzedPageLayout,
+    analyzePage: page => analyzePageRef.current?.(page) ?? Promise.resolve(null),
+    navigateLeftToPage: page => navigateToPageRef.current?.(page),
+    setScale: (next, opts) => toolbarActionsRef.current?.setScale(next, opts)
   })
 
   const paneTranslationRef = useRef(paneTranslation)
@@ -459,6 +472,7 @@ export function SplitPdfPane({
       getPageNumber: () => mirrorRef.current.currentPage,
       getPageCount: () => mirrorRef.current.pageCount,
       getViewMode: () => paneViewModeRef.current,
+      getScrollSyncLocked: () => paneTranslationRef.current.scrollSyncLocked,
       getLayouts: () => paneTranslationRef.current.layouts,
       getScrollElements: () => ({
         pdf: paneTranslationRef.current.pdfScrollEl,
@@ -490,6 +504,8 @@ export function SplitPdfPane({
         return fn(pageNumber, kind, captionBounds, obstacleBounds)
       },
       navigateToPage: navigateVisiblePage,
+      focusCitation: (citation, matchedQuoteText) =>
+        paneTranslationRef.current.focusCitation(citation, matchedQuoteText),
       highlightAnnotation: annotation => {
         paneTranslationRef.current.highlightAnnotation(annotation)
       },
@@ -755,7 +771,9 @@ export function SplitPdfPane({
             annotationsByPage={annotationsByPage}
             editingAnnotationId={editingAnnotationId}
             activeSentence={paneTranslation.activeSourceSentence}
+            hoveredSentence={paneTranslation.hoveredSourceSentence}
             onSourceSentenceInteract={paneTranslation.handleLeftSourceInteract}
+            onSourceSentenceHover={paneTranslation.handleLeftSourceHover}
             onAnnotationClick={onAnnotationClick ? ann => onAnnotationClick(pane.id, ann) : undefined}
             onOutlineNavigate={handleOutlineNavigate}
           />
@@ -782,10 +800,14 @@ export function SplitPdfPane({
             onOpenSettings={onOpenSettings}
             onDismissTranslationError={() => paneTranslation.setTranslationError(null)}
             scrollRef={paneTranslation.setTranslationScrollEl}
-            activePageNumber={paneTranslation.activeLink?.pageNumber ?? null}
-            activeSentenceIds={paneTranslation.activeSentenceIds}
+            activePageNumber={paneTranslation.activeTranslationPageNumber}
+            activeSentenceIds={paneTranslation.activeTranslationSentenceIds}
+            hoveredPageNumber={paneTranslation.hoveredLink?.pageNumber ?? null}
+            hoveredSentenceIds={paneTranslation.hoveredSentenceIds}
             onSelectTargetSentences={paneTranslation.handleRightSentenceSelect}
+            onHoverTargetSentences={paneTranslation.handleRightSentenceHover}
             onZoomDelta={delta => toolbarActionsRef.current?.adjustScale(delta)}
+            showHeaderSpacer={paneViewMode === 'dual'}
             bottomPill={paneViewMode === 'translation' ? renderPaneReaderToolbar() : undefined}
           />
         ) : null}

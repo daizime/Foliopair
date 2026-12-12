@@ -1,6 +1,6 @@
-# Foliopair（原 PaperFlow）架构说明
+# Foliopair 架构说明
 
-> 更新注记（`v0.2.1`，2026-11-28）：界面与品牌已更名为 **Foliopair**。为兼容升级，沿用 `org.paperflow.desktop`、`appData/PaperFlow` 下的 `paperflow.sqlite`、ZIP 内的 `paperflow-backup.json` 和 `window.paperflow` 桥接契约。本文正文已于同日按 `v0.2.1` 源码整体同步：Preload 暴露 **67** 个冻结的 `window.paperflow` 成员（65 个 `invoke` 方法 + 2 个主进程事件订阅），SQLite `user_version = 7`、共 7 张业务表。该版本新增单/双栏分段翻译、跨页/跨批次翻译语境、自定义快捷键、按 Base URL 绑定凭据和本机 CLI 授权确认。
+> v0.2.2 保留 `org.paperflow.desktop`、`window.paperflow` 及旧版数据库、备份的迁移入口。新增数据目录迁移、按需更新、临时阅读、隔离验证标签页、文献片段索引与引用回跳。
 
 本说明记录 Foliopair 当前版本的进程与模块、安全边界、IPC 业务契约、本地存储与阅读器生命周期，并保留 T01–T08 沉淀的选区与坐标边界。构建、实机与打包验收以 `implementation-notes.md` 和 `verification/summary.md` 的实际命令和结果为准。
 
@@ -10,13 +10,13 @@
 
 ```mermaid
 flowchart LR
-  UI[React 文献库 / 阅读 / 译文 / AI 伴读 UI] --> API[window.paperflow 67 个冻结成员]
+  UI[React 文献库 / 阅读 / 译文 / AI 伴读 UI] --> API[window.paperflow 业务接口]
   API --> IPC[主进程：来源检查 + Zod]
   IPC --> DOC[DocumentService：有界快照/字节导入/哈希/复制/删除/清理]
   IPC --> TRN[TranslationService：safeStorage 密钥加密 + API/CLI 代理 + 用量/余额]
   IPC --> LIT[LiteratureSearchService：OpenAlex / arXiv 受控检索与下载]
   IPC --> BAK[BackupService：ZIP 备份 / 目录导入导出 / BibTeX]
-  IPC --> DB[LibraryDatabase：参数绑定 SQLite v7]
+  IPC --> DB[LibraryDatabase：参数绑定 SQLite v9]
   DOC --> VALID[隐藏沙盒校验窗口]
   VALID --> VW[本地 PDF.js Worker：逐页操作列表校验]
   TRN --> EXT[OpenAI 兼容 API / 本机 AI CLI]
@@ -30,30 +30,31 @@ flowchart LR
 
 | 目录/文件 | 责任 |
 | --- | --- |
-| `src/main/index.ts` | 应用启动与装配：保留内部名称 `PaperFlow` 与 AppUserModelId `org.paperflow.desktop`；解析 `--user-data-dir`；依次创建 `LibraryDatabase`、`DocumentService`、`TranslationService`（注入系统授权弹窗 `authorizeCli`）、`BackupService` 与 `LiteratureSearchService`；启动时清理孤立副本（`cleanupOrphanFiles`）；注册 IPC；退出前取消在途翻译与 AI 任务，并在 `will-quit` 关闭数据库 |
+| `src/main/index.ts` | 应用启动与装配：使用应用名 `Foliopair` 与兼容 AppUserModelId `org.paperflow.desktop`，单实例锁固定于独立控制目录；按 `DataDirectory` 启动校验与迁移切换 `userData`/`sessionData`；创建 `LibraryDatabase`、`DocumentService`、`TranslationService`（注入系统授权弹窗 `authorizeCli`）、`BackupService`、`LiteratureSearchService` 与 `ApplicationUpdates`；清理孤立副本；退出前取消在途翻译与 AI 任务，在 `will-quit` 执行 WAL checkpoint 关闭数据库并按需启动已校验更新安装包 |
 | `src/main/window.ts` | 按工作区自适应的主窗口（最大 1440×900，最小尺寸随屏幕在 640×440 至 1080×680 间取值）、融合式标题栏叠加层与三套主题色（`applyWindowThemeChrome`）、精简应用菜单、会话级安全策略（权限请求一律拒绝、请求来源白名单、开发态 CSP 响应头）与关闭前进度刷新 |
 | `src/main/services/app-protocol.ts` | 注册 `app://`、构建资源清单与 CSP |
-| `src/main/ipc/index.ts` | 65 个 `ipcMain.handle` 业务 handler；逐一校验受信窗口、`mainFrame`、精确 URL 与 Zod 入参；翻译、学术检索与备份 handler 按服务装配情况条件注册 |
+| `src/main/services/data-directory.ts` · `application-updates.ts` | 数据目录解析与两阶段 SHA-256 校验迁移（兼容 `paperflow.sqlite` 并在重命名前收拢 WAL）；GitHub Releases 最新版探测、`SHA256SUMS` 与 GitHub 官方域名校验及 Windows 安装包按需校验下载 |
+| `src/main/ipc/index.ts` | `ipcMain.handle` 业务处理器；逐一校验受信窗口、`mainFrame`、精确 URL 与 Zod 入参；翻译、学术检索、备份与数据目录/更新 handler 按装配情况条件注册 |
 | `src/main/services/document-service.ts` | 文件快照/字节导入、扩展名/头/大小检查、SHA-256、去重、临时文件、库副本、删除与孤立文件清理 |
-| `src/main/services/database.ts` | `user_version = 7` 七张业务表（含 v0→v7 非破坏升级）、设置与译文缓存持久化、分类层级校验、跨库检索、级联删除与参数绑定 SQL |
+| `src/main/services/database.ts` | `user_version = 9` 九张业务表（含 v0→v9 非破坏升级）、设置与译文缓存持久化、完整性与外键校验、关闭前 WAL checkpoint 收拢、分类层级校验、跨库检索、级联删除与参数绑定 SQL |
 | `src/main/services/pdf-validation.ts` | 隐藏校验窗口、20 秒超时、专用返回信道与资源销毁 |
 | `src/main/services/translation-service.ts` | 翻译、划句解释、AI 对话与学术技能的统一引擎入口：OpenAI 兼容 HTTP（`fetch`）与本机 AI CLI（Codex / Gemini 预设及自定义 CLI，如 Claude），批处理解析与公式占位符校验、SQLite 块级缓存与单块回退、取消与进程树清理 |
 | `src/main/services/translation-credentials.ts` | API Key 按完整 Base URL 绑定的 `safeStorage` 加密凭据库（`translation.openaiCredentials.v2`，迁移旧 `translation.openaiApiKey.v1`），仅向渲染层返回 `hasApiKey` / `apiKeyPreview` |
 | `src/main/services/translation-cli-authorization.ts` | 本机 CLI 程序与参数的系统授权确认（`translation.cliAuthorizations.v1`） |
 | `src/main/services/openai-stream.ts` | OpenAI 兼容流式 / JSON 响应读取与 `usage` 字段归一化 |
 | `src/main/services/usage-service.ts` | 今日 / 累计 Token 与缓存命中台账（`usage.ledger.v1`、`usage.preferences.v1`）及 DeepSeek 余额查询 |
-| `src/main/services/translation-export.ts` | 中英对照 / 纯中文 Markdown 导出，以及在隔离隐藏窗口中渲染排版 PDF |
+| `src/main/services/translation-export.ts` | 中英对照 / 纯中文 Markdown 导出，以及在隔离隐藏窗口中串行复用固定 `foliopair-pdf-export` 会话渲染排版 PDF |
 | `src/main/services/academic-skills.ts` · `custom-skills.ts` | 内置学术技能的提示词构建；自定义技能读写（`ai.customSkills.v1`） |
 | `src/main/services/pptx-builder.ts` | 原生 `.pptx` 生成、幻灯片 JSON 解析与 Markdown 预览格式化 |
 | `src/main/services/literature-search-service.ts` · `literature-http.ts` | OpenAlex / arXiv 受控检索、摘要 AI 速览、PDF 校验下载入库与 DOI 元数据补全，含 URL 与连接地址校验 |
 | `src/main/services/backup-service.ts` · `zip-archive.ts` | 整库 `.zip` 备份/幂等恢复、目录结构导入、分类 PDF/批注导出与 BibTeX 生成；零外部依赖 PKZIP 引擎（CRC32、Zip-Slip 防护、体积/条目上限） |
 | `src/main/services/research-profile.ts` | 科研向导画像（`research.profile.v1`）与分类专属词库 / 全局词库的有效翻译作用域合并 |
 | `src/main/services/annotation-export.ts` | 批注 Markdown 格式化 |
-| `src/preload/index.ts` | 仅暴露 67 个冻结的 `window.paperflow` 成员，没有原始 IPC、路径、密钥读取或 Node API |
+| `src/preload/index.ts` | 仅暴露冻结的 `window.paperflow` 成员，没有原始 IPC、路径、密钥读取或 Node API |
 | `src/preload/validation.ts` | 校验窗口专用一次性字节接收与结果报告，不暴露业务 API |
 | `src/renderer/validation.ts` | 调用 PDF.js，逐页获取操作列表，报告页数/友好错误 |
 | `src/renderer/src/App.tsx` | 工作区骨架：文献库侧栏折叠、标签页与多篇并排分栏、三视图切换、译文缓存预加载与多页状态协调、`.workspace` 文件拖拽导入 |
-| `src/renderer/src/features/workspace/` | 顶栏（视图切换、引擎胶囊、科研向导入口）、标签页栏与用量提示层 |
+| `src/renderer/src/features/workspace/` | 顶栏（视图切换、引擎胶囊、科研向导、应用设置齿轮）、标签页栏、用量提示、统一设置弹窗（数据存储 / 快捷键 / 软件更新）与启动更新悬浮提示 |
 | `src/renderer/src/features/library/` · `onboarding/` | 文献列表、多级分类树、批量整理、内联重命名、跨库检索、学术检索弹窗与首次科研向导 |
 | `src/renderer/src/features/reader/` | PDF 生命周期、Canvas/TextLayer 与 `ImageBitmap` 底图快照回传、目录抽屉、惰性全文搜索、`Ctrl+滚轮`/快捷键、白边裁剪、多栏版面分析与底色采样、跨页/旋转连选 SVG、多篇分栏与 `forced-colors` 适配 |
 | `src/renderer/src/features/translation/` | 原页底图 + 原位覆写译文层、逐句双向对齐（`sentence-alignment.ts`）、跨页/跨批上下文（`translation-context.ts`）、后台连续翻译、引擎设置弹窗、用量与余额展示、双向同步滚动（`scroll-sync.ts`、`useDualScrollSync.ts`） |
@@ -76,7 +77,7 @@ flowchart LR
 
 - **API Key 按完整 Base URL 绑定**（`translation-credentials.ts`）：密钥经 Electron `safeStorage` 加密存于 `app_settings` 的 `translation.openaiCredentials.v2`，仅向前端暴露 `hasApiKey` 与 `apiKeyPreview`。保存设置时省略 `apiKey` 只能复用绑定至同一 Base URL 的密钥；更换地址后旧密钥不可见也不可用，需重新录入。旧版未绑定地址的 `translation.openaiApiKey.v1` 仅用于迁移。
 - **本机 CLI 系统授权**（`translation-cli-authorization.ts`）：首次使用某程序或变更程序 / 参数时，`saveTranslationSettings` 与 `testTranslationConnection` 先经 `authorizeCli` 弹出系统对话框列明程序、参数与最长运行时间；用户拒绝则整个请求失败。已确认的程序与参数记录于 `translation.cliAuthorizations.v1`。
-- **主进程学术请求**。OpenAlex 和 arXiv 检索、OpenAlex 引用补全及 PDF 下载使用受控 GET，最多跟随五次重定向。请求和重定向逐跳校验 HTTPS、主机名和 DNS 解析结果，连接只使用已校验的公网 IPv4 或 IPv6 地址，并保留原主机的 TLS 校验。拒绝内嵌凭据和非公网地址。自动化测试可显式设置 `PAPERFLOW_TEST_LITERATURE_BASE`，仅放行对应环回服务的同源请求。摘要速览使用已配置的翻译引擎。
+- **主进程学术请求**。OpenAlex 和 arXiv 检索、OpenAlex 引用补全及 PDF 下载使用受控 GET，最多跟随五次重定向。请求和重定向逐跳校验 HTTPS、主机名和 DNS 解析结果，连接只使用已校验的公网 IPv4 或 IPv6 地址，并保留原主机的 TLS 校验。拒绝内嵌凭据和非公网地址。检测到受支持的 TUN 接口时，允许域名解析返回该虚拟网络的 Fake-IP。系统 HTTP(S) 代理通过 CONNECT 连接已核验地址，禁用代理端二次解析。自动获取登录态 PDF 只对匹配来源与路径读取 Cookie。用户可见的隔离验证页及系统浏览器由各自网络栈处理导航。自动化测试可显式设置 `PAPERFLOW_TEST_LITERATURE_BASE`，仅放行对应环回服务的同源请求。摘要速览使用已配置的翻译引擎。
 - **在浏览器中打开链接**。`openExternalUrl` 在将初始 HTTPS 地址交给系统浏览器前校验其 DNS 解析结果。浏览器后续的 DNS 解析、连接和重定向由浏览器自行管理。
 - **备份恢复**（`zip-archive.ts`）：写出与读入共用 512 MiB 压缩包、5,000 个条目与 1 GiB 解包总量的硬上限，读入时校验 CRC32 并做 Zip-Slip 路径防护；备份包刻意不含加密 API Key。
 
@@ -86,7 +87,7 @@ flowchart LR
 
 ## IPC 业务契约
 
-`src/shared/contracts.ts` 的 `PaperFlowAPI` 通过 `contextBridge` 暴露 67 个冻结成员：65 个 `ipcRenderer.invoke` 方法与 2 个主进程事件订阅（`onTranslationProgress`、`onAiChatStream`）。PDF 字节是 `Uint8Array`。翻译、划句解释与 AI 请求（发送消息 / 运行技能 / 取消）handler 仅在 `TranslationService` 已装配时注册，对话历史与自定义技能读写不依赖该服务；备份导出/恢复、目录导入导出与 `.bib` 导出仅在 `BackupService` 已装配时注册；学术检索类 handler 仅在 `LiteratureSearchService` 已装配时注册。当前 `main/index.ts` 启动时三者均传入。
+`src/shared/contracts.ts` 的 `PaperFlowAPI` 通过 `contextBridge` 暴露固定的业务调用和四个事件订阅（`onTranslationProgress`、`onAiChatStream`、`onWebTabEvent`、`onProtocolOpenUrl`）。PDF 字节是 `Uint8Array`。翻译、划句解释与 AI 请求（发送消息 / 运行技能 / 取消）handler 仅在 `TranslationService` 已装配时注册，对话历史与自定义技能读写不依赖该服务；备份导出/恢复、目录导入导出与 `.bib` 导出仅在 `BackupService` 已装配时注册；学术检索类 handler 仅在 `LiteratureSearchService` 已装配时注册；数据目录查看/迁移与更新检查 handler 在 `application` 动作集已装配时注册。当前 `main/index.ts` 启动时四者均传入。
 
 ### 文献
 
@@ -187,7 +188,7 @@ flowchart LR
 | `deleteAnnotation(annotationId)` | `annotation:delete` | 批注 UUID |
 | `exportAnnotationsMarkdown(documentId)` | `annotation:export-md` | UUID；系统保存框后写出批注 Markdown |
 
-### 备份、剪贴板、科研向导与窗口主题
+### 备份、剪贴板、科研向导、窗口主题、存储目录与更新
 
 | API | channel | 校验与行为 |
 | --- | --- | --- |
@@ -199,24 +200,30 @@ flowchart LR
 | `getResearchProfile()` | `profile:get` | 无参数；返回科研向导画像或 null |
 | `saveResearchProfile(input)` | `profile:save` | 阶段、学科门类、至多 6 个方向、自定义课题、范式、阅读目标与至多 16 个推荐标签，可选应用初始术语表 |
 | `setWindowTheme(theme)` | `window:set-theme` | `light` / `sepia` / `dark`；写入 `ui:theme` 并同步原生标题栏叠加层 |
+| `getApplicationStorage()` | `application:get-storage` | 无参数；返回当前文献库目录路径及是否支持应用内迁移（`--user-data-dir` 启动时禁止迁移） |
+| `openApplicationStorage()` | `application:open-storage` | 无参数；通过系统文件管理器打开当前文献数据目录 |
+| `moveApplicationStorage()` | `application:move-storage` | 无参数；系统目录框选定非重叠空目录后写入 `data-move.json`，刷新存储、关闭数据库并自动重启完成校验迁移 |
+| `confirmLibraryLoaded()` | `application:library-loaded` | 无参数；渲染层确认侧边栏已正常读取新库后调用，核验源快照未变更并清理原目录旧库、PDF 与设置 |
+| `checkApplicationUpdate()` | `application:check-update` | 无参数；探测 GitHub Releases 最新版本、`SHA256SUMS` 清单及平台资产响应头，不自动下载安装包 |
+| `applyApplicationUpdate()` | `application:apply-update` | 无参数；Windows 安装版流式下载单个安装包并校验 SHA-256 后于退出时启动 `/S --updated --force-run`，其余平台交由系统浏览器打开 |
 
 `DocumentRecord` 含 ID、原文件名、显示标题、字节数、页数、导入时间、星标、标签、分类与阅读状态，不含 SHA-256 与库内存储文件名。所有 SQL 值使用位置或命名参数绑定；建表迁移 SQL 是应用内固定文本。
 
 ## 本地存储与导入一致性
 
-默认文件位于 Electron `app.getPath('userData')`：
+应用使用 Electron `app.getPath('userData')` 作为文献与配置的根目录。
 
 ```text
 userData/
-  paperflow.sqlite
-  paperflow.sqlite-wal / paperflow.sqlite-shm  （数据库打开时可能存在）
+  foliopair.sqlite
+  foliopair.sqlite-wal / foliopair.sqlite-shm  （数据库打开时可能存在）
   library/
     <UUID>.pdf
 ```
 
-主进程支持绝对路径的 `--user-data-dir` 启动参数，供隔离测试或本机自选数据目录使用；renderer 不提供路径配置接口。数据库不写入安装目录。
+主进程按显式 `--user-data-dir`、本机目录配置、旧版文献库、新版默认目录的顺序选择数据目录。Windows 安装器将数据路径存入 `%LOCALAPPDATA%\Foliopair\data-dir.txt`。应用内迁移由主进程打开原生目录选择器，重启时校验复制件，并在新文献库加载成功后清理与来源快照相符的旧文件。旧版数据库在迁移后使用新版文件名。
 
-`PRAGMA user_version = 7` 管理建表与非破坏升级事务：支持从 `v0` 全新初始化，以及从 `v1`–`v6` 在原库上逐级升级并保留已有文献、阅读进度、译文缓存与批注；高于 7 的版本直接拒绝打开。整个迁移在单个事务内完成。启用外键、WAL、5 秒 busy timeout。各版本变更如下：
+`PRAGMA user_version = 9` 管理建表与非破坏升级事务：支持从 `v0` 全新初始化，以及从 `v1`–`v8` 在原库上逐级升级并保留已有文献、阅读进度、译文缓存与批注；高于 9 的版本直接拒绝打开。整个迁移在单个事务内完成。启用外键、WAL、5 秒 busy timeout。各版本变更如下：
 
 | `user_version` | 本版新增 |
 | --- | --- |
@@ -227,8 +234,10 @@ userData/
 | 5 | `folders`、`documents.folder_id`（`ON DELETE SET NULL`） |
 | 6 | `chat_messages` |
 | 7 | `documents.reading_status` |
+| 8 | `documents.is_temporary` 和 `source_url` |
+| 9 | `chat_messages.citations_json`、`document_rag_chunks` 和 `document_rag_embeddings` |
 
-业务表共七张：
+共九张业务表。
 
 | 表 | 字段与约束 |
 | --- | --- |
@@ -238,6 +247,8 @@ userData/
 | `annotations` | UUID `id` 主键；`document_id` 外键关联文献（`ON DELETE CASCADE`）；`page_number`、`color`、`quote_text`、`note`、`rects_json`、`sentence_ids_json`、`created_at`、`updated_at` |
 | `folders` | UUID `id` 主键；`parent_id` 自引用外键（`ON DELETE CASCADE`）；`name`、`faculty_id`、`context_summary`、`glossary_json`、`inherit_global_glossary`、`created_at`、`updated_at`；嵌套深度由应用层限制为 4 级 |
 | `chat_messages` | UUID `id` 主键；`session_key`、`role`（仅 `user` / `assistant`）、`content`、`quote_text`、`context_summary`、`created_at` |
+| `document_rag_chunks` | 论文片段、页码、句子标识和页面坐标，关联文献 |
+| `document_rag_embeddings` | 片段的向量缓存 |
 | `app_settings` | 键值对配置表（`key` 主键、`value`、`updated_at`） |
 
 `app_settings` 中当前使用的键：

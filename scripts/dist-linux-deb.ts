@@ -29,22 +29,22 @@ export const LINUX_DEB_DEPENDS =
 const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const
 
 const REQUIRED_PAYLOAD_PATHS = [
-  'paperflow',
-  'paperflow.bin',
+  'foliopair',
+  'foliopair.bin',
   'chrome-sandbox',
   'resources/app.asar',
   'resources/app.asar.unpacked/node_modules/better-sqlite3/prebuilds/linux-x64.node'
 ] as const
 
 const EXPECTED_DEB_MEMBERS = [
-  './opt/PaperFlow/paperflow',
-  './opt/PaperFlow/paperflow.bin',
-  './opt/PaperFlow/chrome-sandbox',
-  './opt/PaperFlow/resources/app.asar',
-  './usr/bin/paperflow',
-  './usr/share/applications/paperflow.desktop',
-  './usr/share/icons/hicolor/256x256/apps/paperflow.png',
-  './usr/share/pixmaps/paperflow.png'
+  './opt/Foliopair/foliopair',
+  './opt/Foliopair/foliopair.bin',
+  './opt/Foliopair/chrome-sandbox',
+  './opt/Foliopair/resources/app.asar',
+  './usr/bin/foliopair',
+  './usr/share/applications/foliopair.desktop',
+  './usr/share/icons/hicolor/256x256/apps/foliopair.png',
+  './usr/share/pixmaps/foliopair.png'
 ] as const
 
 /** 解析 `.deb` 打包命令行参数；`--from-tar`/`--output`/`--icon` 可省略，默认使用当前版本发行归档路径。 */
@@ -79,9 +79,9 @@ export function parseDebCliArgs(argv: readonly string[], version: string): DebCl
   return options
 }
 
-/** 生成 `/usr/bin/paperflow` 包装脚本（避免符号链接导致 `$DIR` 解析偏离 `/opt/PaperFlow`）。 */
+/** 生成 `/usr/bin/foliopair` 包装脚本（避免符号链接导致 `$DIR` 解析偏离 `/opt/Foliopair`）。 */
 export function buildWrapperScript(): string {
-  return '#!/bin/sh\nexec /opt/PaperFlow/paperflow "$@"\n'
+  return '#!/bin/sh\nexec /opt/Foliopair/foliopair "$@"\n'
 }
 
 /** 生成安装后注册桌面菜单与 PDF 打开关联的 FreeDesktop 条目。 */
@@ -91,11 +91,11 @@ export function buildDesktopEntry(): string {
     'Name=Foliopair',
     'Comment=面向科研论文的本地双语 PDF 阅读器',
     'GenericName=PDF Reader',
-    'Exec=/opt/PaperFlow/paperflow %U',
+    'Exec=/opt/Foliopair/foliopair %U',
     'Terminal=false',
     'Type=Application',
-    'Icon=paperflow',
-    'StartupWMClass=PaperFlow',
+    'Icon=foliopair',
+    'StartupWMClass=Foliopair',
     'Categories=Office;Education;Science;',
     'MimeType=application/pdf;',
     ''
@@ -121,7 +121,7 @@ export function buildControlFile(version: string, installedSizeKiB: number): str
     `Installed-Size: ${installedSizeKiB}`,
     'Maintainer: Foliopair contributors <noreply@foliopair.local>',
     `Depends: ${LINUX_DEB_DEPENDS}`,
-    'Description: Foliopair (formerly PaperFlow) local academic PDF reader',
+    'Description: Foliopair local academic PDF reader',
     ' Local-first bilingual desktop PDF reader for scientific papers.',
     ''
   ].join('\n')
@@ -132,9 +132,9 @@ export function buildPostinstScript(): string {
   return [
     '#!/bin/sh',
     'set -e',
-    'if [ -f /opt/PaperFlow/chrome-sandbox ]; then',
-    '  chown root:root /opt/PaperFlow/chrome-sandbox',
-    '  chmod 4755 /opt/PaperFlow/chrome-sandbox',
+    'if [ -f /opt/Foliopair/chrome-sandbox ]; then',
+    '  chown root:root /opt/Foliopair/chrome-sandbox',
+    '  chmod 4755 /opt/Foliopair/chrome-sandbox',
     'fi',
     'if command -v update-desktop-database >/dev/null 2>&1; then',
     '  update-desktop-database -q /usr/share/applications || true',
@@ -265,10 +265,10 @@ async function main(): Promise<void> {
   const iconBytes = await readFile(iconPath)
   validatePng256(iconBytes)
 
-  const workRoot = await mkdtemp(join(tmpdir(), 'paperflow-deb-'))
+  const workRoot = await mkdtemp(join(tmpdir(), 'foliopair-deb-'))
   try {
     const pkgDir = join(workRoot, 'pkg')
-    const appDir = join(pkgDir, 'opt', 'PaperFlow')
+    const appDir = join(pkgDir, 'opt', 'Foliopair')
     const usrBinDir = join(pkgDir, 'usr', 'bin')
     const desktopDir = join(pkgDir, 'usr', 'share', 'applications')
     const hicolorDir = join(pkgDir, 'usr', 'share', 'icons', 'hicolor', '256x256', 'apps')
@@ -293,25 +293,25 @@ async function main(): Promise<void> {
       }
     }
 
-    const launcherBuf = await readFile(join(appDir, 'paperflow'))
+    const launcherBuf = await readFile(join(appDir, 'foliopair'))
     if (!launcherBuf.subarray(0, 10).toString('utf8').startsWith('#!/bin/sh\n') || launcherBuf.includes(0x0d)) {
-      throw new Error('Linux 载荷内的 paperflow 启动脚本缺少 #!/bin/sh LF 头或包含 CR 换行')
+      throw new Error('Linux 载荷内的 foliopair 启动脚本缺少 #!/bin/sh LF 头或包含 CR 换行')
     }
 
     const asarSha256 = await sha256File(join(appDir, 'resources', 'app.asar'))
 
-    const wrapperPath = join(usrBinDir, 'paperflow')
+    const wrapperPath = join(usrBinDir, 'foliopair')
     await writeFile(wrapperPath, buildWrapperScript(), { encoding: 'utf8', mode: 0o755 })
     await chmod(wrapperPath, 0o755)
 
-    const hicolorIcon = join(hicolorDir, 'paperflow.png')
-    const pixmapIcon = join(pixmapsDir, 'paperflow.png')
+    const hicolorIcon = join(hicolorDir, 'foliopair.png')
+    const pixmapIcon = join(pixmapsDir, 'foliopair.png')
     await copyFile(iconPath, hicolorIcon)
     await copyFile(iconPath, pixmapIcon)
     await chmod(hicolorIcon, 0o644)
     await chmod(pixmapIcon, 0o644)
 
-    const desktopPath = join(desktopDir, 'paperflow.desktop')
+    const desktopPath = join(desktopDir, 'foliopair.desktop')
     await writeFile(desktopPath, buildDesktopEntry(), { encoding: 'utf8', mode: 0o644 })
     await chmod(desktopPath, 0o644)
 
@@ -327,7 +327,7 @@ async function main(): Promise<void> {
     await writeFile(postrmPath, buildPostrmScript(), { encoding: 'utf8', mode: 0o755 })
     await chmod(postrmPath, 0o755)
 
-    const tmpDebPath = join(workRoot, 'paperflow.deb')
+    const tmpDebPath = join(workRoot, 'foliopair.deb')
     runCommand('dpkg-deb', ['--root-owner-group', '-Zxz', '--build', pkgDir, tmpDebPath])
 
     await mkdir(dirname(outputPath), { recursive: true })

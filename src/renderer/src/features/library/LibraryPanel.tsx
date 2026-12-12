@@ -14,11 +14,16 @@ import { RESEARCH_TRACK_OPTIONS, getTrackById } from '../../../../shared/researc
 import { FolderSettingsModal } from './FolderSettingsModal'
 import { DOC_DRAG_MIME, setActiveWorkspaceDrag } from '../reader/split-panes'
 import { FolderMoveIcon, FolderTreeIcon, SettingsIcon, SplitIcon } from '../../components/UiIcons'
+import type { PendingWebImportItem } from './pending-web-imports'
 import { formatDocumentTitle, type ImportFailureDetail } from './useLibrary'
 import './library.css'
 
 interface Props {
   documents: DocumentRecord[]
+  temporaryDocuments?: DocumentRecord[]
+  pendingWebImports?: PendingWebImportItem[]
+  recentlyImportedDocId?: string | null
+  noticeAction?: { label: string; onClick(): void } | null
   folders?: LibraryFolder[]
   activeFolderId?: string | null
   readerProgress?: Record<string, number>
@@ -35,6 +40,7 @@ interface Props {
   loadError: string | null
   notice: string | null
   onImport(): void
+  onOpenWebPdf?(): void
   onImportFolder?(parentFolderId?: string | null): void
   onSelect(id: string): void
   onOpenInSplit?(id: string): void
@@ -46,12 +52,17 @@ interface Props {
   onRename(id: string, displayTitle: string): Promise<boolean>
   onAutoDetectTitle?(document: DocumentRecord): Promise<void>
   onUpdateMeta?(input: UpdateDocumentMetaInput): Promise<boolean>
+  onPromoteTemporary?(documentId: string, folderId?: string | null): Promise<void>
+  onDeleteTemporary?(documentId: string): Promise<void>
+  onClearTemporary?(): Promise<void>
+  onVerifyPendingImport?(pendingId: string): void
+  onRetryPendingImport?(pendingId: string): void
+  onRemovePendingImport?(pendingId: string): void
   onBatchMoveToFolder?(documentIds: string[], folderId: string | null): Promise<void>
   onBatchAddTag?(documentIds: string[], tag: string): Promise<void>
   onJumpToSearchHit?(documentId: string, pageNumber: number | null): void
   onDelete(id: string): Promise<boolean>
   onResetLibrary?(): Promise<boolean>
-  onOpenLiteratureSearch?(preset?: { query?: string; tags?: string[] }): void
   backingUp?: boolean
   onExportBackup?(): void
   onImportBackup?(): void
@@ -129,6 +140,10 @@ function buildFolderTree(folders: readonly LibraryFolder[]): {
 
 export function LibraryPanel({
   documents,
+  temporaryDocuments = [],
+  pendingWebImports = [],
+  recentlyImportedDocId = null,
+  noticeAction = null,
   folders = [],
   activeFolderId = null,
   readerProgress = {},
@@ -145,6 +160,7 @@ export function LibraryPanel({
   loadError,
   notice,
   onImport,
+  onOpenWebPdf,
   onImportFolder,
   onSelect,
   onOpenInSplit,
@@ -156,12 +172,17 @@ export function LibraryPanel({
   onRename,
   onAutoDetectTitle,
   onUpdateMeta,
+  onPromoteTemporary,
+  onDeleteTemporary,
+  onClearTemporary,
+  onVerifyPendingImport,
+  onRetryPendingImport,
+  onRemovePendingImport,
   onBatchMoveToFolder,
   onBatchAddTag,
   onJumpToSearchHit,
   onDelete,
   onResetLibrary,
-  onOpenLiteratureSearch,
   backingUp = false,
   onExportBackup,
   onImportBackup,
@@ -781,8 +802,13 @@ export function LibraryPanel({
               </span>
             ) : null}
           </button>
-          {paneBadge || translatingPagesByDocId?.[doc.id] ? (
+          {paneBadge || translatingPagesByDocId?.[doc.id] || recentlyImportedDocId === doc.id ? (
             <div className="library-tree-doc-meta">
+              {recentlyImportedDocId === doc.id ? (
+                <span className="library-new-import-pill" data-testid={`library-doc-new-${doc.id}`}>
+                  新入库
+                </span>
+              ) : null}
               {paneBadge ? <span className="library-tree-doc-pane">{paneBadge}</span> : null}
               {translatingPagesByDocId?.[doc.id] ? (
                 <span
@@ -1034,20 +1060,15 @@ export function LibraryPanel({
             <h2>我的文献</h2>
           </div>
           <div className="library-heading__actions">
-            {onOpenLiteratureSearch ? (
+            {onOpenWebPdf ? (
               <button
                 type="button"
-                className="library-ai-search-btn"
-                data-testid="open-literature-search-btn"
-                title="AI 主动联网检索开放获取文献与按标签发现"
-                onClick={() =>
-                  onOpenLiteratureSearch({
-                    ...(query.trim() ? { query: query.trim() } : {}),
-                    ...(effectiveTagFilter ? { tags: [effectiveTagFilter] } : {})
-                  })
-                }
+                className="library-web-link-btn"
+                data-testid="open-web-pdf-btn"
+                title="从网页链接直接加载 PDF（先尝试开放获取直连，403 自动切隔离认证窗口）"
+                onClick={onOpenWebPdf}
               >
-                AI 搜文献
+                + 链接
               </button>
             ) : null}
             <button
@@ -1176,24 +1197,6 @@ export function LibraryPanel({
                 )
               })}
             </div>
-            {onOpenLiteratureSearch && allTags.length > 0 ? (
-              <div className="library-tag-search-row">
-                <button
-                  type="button"
-                  className="library-tag-search-btn"
-                  data-testid="search-related-by-tag-btn"
-                  onClick={() => {
-                    const targetTags = effectiveTagFilter ? [effectiveTagFilter] : allTags.slice(0, 3)
-                    setFilterOpen(false)
-                    onOpenLiteratureSearch({ tags: targetTags })
-                  }}
-                >
-                  {effectiveTagFilter
-                    ? `按标签 #${effectiveTagFilter} 搜相关文献`
-                    : '按已有标签 AI 搜相关文献'}
-                </button>
-              </div>
-            ) : null}
             <div className="library-sort-batch-row">
               <select
                 className="library-sort-select"
@@ -1352,6 +1355,92 @@ export function LibraryPanel({
           </div>
         ) : null}
       </div>
+
+      {/* 后台静默入库 / 待验证获取队列（仅存在待处理条目时展示，不打断当前阅读） */}
+      {pendingWebImports.length > 0 ? (
+        <div
+          className="library-pending-queue"
+          data-testid="library-pending-web-imports"
+          role="region"
+          aria-label="待获取与待验证文献队列"
+        >
+          <div className="library-pending-queue__header">
+            <span>待获取 / 待验证</span>
+            <span className="library-pending-queue__count">{pendingWebImports.length}</span>
+          </div>
+          <ul className="library-pending-queue__list">
+            {pendingWebImports.map(item => (
+              <li
+                key={item.id}
+                className={`library-pending-card is-${item.status}`}
+                data-testid={`pending-web-import-${item.id}`}
+                data-status={item.status}
+              >
+                <div className="library-pending-card__top">
+                  <span className={`library-pending-card__badge is-${item.status}`}>
+                    {item.status === 'downloading'
+                      ? '后台下载中…'
+                      : item.status === 'verifying'
+                        ? '主窗口验证中'
+                        : item.status === 'error'
+                          ? '获取失败'
+                          : '待验证获取'}
+                  </span>
+                  {item.meta ? <span className="library-pending-card__meta">{item.meta}</span> : null}
+                </div>
+                <div className="library-pending-card__title" title={item.title}>
+                  {item.title}
+                </div>
+                {item.reason && item.status !== 'downloading' ? (
+                  <div className="library-pending-card__reason" title={item.reason}>
+                    {item.reason}
+                  </div>
+                ) : null}
+                {item.status === 'downloading' ? (
+                  <div className="library-pending-card__progress" aria-hidden="true">
+                    <span className="library-pending-card__progress-bar" />
+                  </div>
+                ) : (
+                  <div className="library-pending-card__actions">
+                    {onVerifyPendingImport ? (
+                      <button
+                        type="button"
+                        className="library-pending-card__btn is-primary"
+                        data-testid="pending-web-import-verify-btn"
+                        onClick={() => onVerifyPendingImport(item.id)}
+                      >
+                        {item.status === 'verifying' ? '切到验证页' : '去验证'}
+                      </button>
+                    ) : null}
+                    {onRetryPendingImport && item.status !== 'verifying' ? (
+                      <button
+                        type="button"
+                        className="library-pending-card__btn"
+                        data-testid="pending-web-import-retry-btn"
+                        onClick={() => onRetryPendingImport(item.id)}
+                      >
+                        重试
+                      </button>
+                    ) : null}
+                    {onRemovePendingImport ? (
+                      <button
+                        type="button"
+                        className="library-pending-card__btn is-ghost"
+                        data-testid="pending-web-import-remove-btn"
+                        aria-label={`移除待验证条目 ${item.title}`}
+                        title="移出队列"
+                        onClick={() => onRemovePendingImport(item.id)}
+                      >
+                        ×
+                      </button>
+                    ) : null}
+                  </div>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
 
       {/* Zotero 风格分类文件夹树（占据左侧主视野，每个分类下直接展开所属 PDF） */}
       <div className="library-folder-tree" role="region" aria-label="分类文件夹">
@@ -1771,15 +1860,15 @@ export function LibraryPanel({
         </div>
       )}
 
-      {/* 分类文件夹下方的可拖拽、可折叠「当前查看」模块（仅展示正在阅读的一篇或两篇文献） */}
+      {/* 分类文件夹下方的可拖拽、可折叠「当前查看」模块（展示正在阅读文献与底部临时阅览） */}
       <div
-        className={`library-results library-current-section${documents.length === 0 ? ' is-empty' : ''}${
-          currentCollapsed && documents.length > 0 ? ' is-collapsed' : ''
-        }`}
+        className={`library-results library-current-section${
+          documents.length === 0 && temporaryDocuments.length === 0 ? ' is-empty' : ''
+        }${currentCollapsed && (documents.length > 0 || temporaryDocuments.length > 0) ? ' is-collapsed' : ''}`}
         data-testid="current-viewing-section"
         aria-busy={loading}
       >
-        {documents.length > 0 ? (
+        {documents.length > 0 || temporaryDocuments.length > 0 ? (
           <div
             className="library-current-resizer"
             role="separator"
@@ -1793,7 +1882,7 @@ export function LibraryPanel({
             onDoubleClick={() => setCurrentHeightPx(null)}
           />
         ) : null}
-        {documents.length === 0 ? (
+        {documents.length === 0 && temporaryDocuments.length === 0 ? (
           !loading &&
           !loadError && (
             <div className="empty-library">
@@ -1801,7 +1890,7 @@ export function LibraryPanel({
                 <FolderTreeIcon size={18} />
               </span>
               <p>文献库为空</p>
-              <small>导入或拖拽 PDF 到此窗口</small>
+              <small>导入、粘贴网址或拖拽 PDF 到此窗口</small>
               {recommendedTags.length > 0 && (
                 <div className="library-recommended-tags" data-testid="library-recommended-tags">
                   <span className="library-recommended-tags__title">向导预设标签</span>
@@ -1816,7 +1905,7 @@ export function LibraryPanel({
               )}
             </div>
           )
-        ) : currentViewedEntries.length === 0 ? (
+        ) : currentViewedEntries.length === 0 && temporaryDocuments.length === 0 ? (
           <div className="library-current-empty" role="status">
             <span>暂未打开文献，请在上方分类点击一篇开始阅读</span>
           </div>
@@ -1830,9 +1919,12 @@ export function LibraryPanel({
               onClick={() => setCurrentCollapsed(c => !c)}
             >
               <span>{currentCollapsed ? '▸' : '▾'} 当前查看</span>
-              <span>{currentViewedEntries.length} 篇</span>
+              <span>
+                {currentViewedEntries.length} 篇
+                {temporaryDocuments.length > 0 ? ` · ${temporaryDocuments.length} 临时` : ''}
+              </span>
             </button>
-            {!currentCollapsed ? (
+            {!currentCollapsed && currentViewedEntries.length > 0 ? (
               <ul
                 className="document-list library-current-list"
                 style={currentHeightPx !== null ? { maxHeight: `${currentHeightPx}px` } : undefined}
@@ -1848,7 +1940,7 @@ export function LibraryPanel({
                 const progressRatio =
                   currentPage && document.pageCount
                     ? Math.min(100, Math.max(4, Math.round((currentPage / document.pageCount) * 100)))
-                    : null
+                    : 0
 
                 return (
                   <li
@@ -1869,19 +1961,21 @@ export function LibraryPanel({
                       data-document-id={document.id}
                       aria-pressed={selectedId === document.id}
                     >
-                      <span className="pdf-badge">PDF</span>
+                      <span className="pdf-badge">{document.isTemporary ? '临时' : 'PDF'}</span>
                       <span className="document-description">
                         <strong title={document.originalFilename}>{formatDocumentTitle(document)}</strong>
                         <small>
                           {document.pageCount === null ? '页数待读取' : `${document.pageCount} 页`} · {formatSize(document.byteSize)}
                           {currentPage && document.pageCount ? ` · 已读 P.${currentPage}/${document.pageCount}` : ''}
                         </small>
-                        {progressRatio !== null && (
-                          <span className="document-progress-track" aria-hidden="true">
-                            <span className="document-progress-fill" style={{ width: `${progressRatio}%` }} />
-                          </span>
-                        )}
-                        <time dateTime={document.importedAt}>导入于 {new Date(document.importedAt).toLocaleDateString('zh-CN')}</time>
+                        <span className="document-progress-track" aria-hidden="true">
+                          <span className="document-progress-fill" style={{ width: `${progressRatio}%` }} />
+                        </span>
+                        <time dateTime={document.importedAt}>
+                          {document.isTemporary
+                            ? '临时阅览 · 退出应用自动清空'
+                            : `导入于 ${new Date(document.importedAt).toLocaleDateString('zh-CN')}`}
+                        </time>
                         <span className="library-selected-label">
                           {paneLabel ? `当前查看 · ${paneLabel}` : '正在阅读'}
                           {translatingPagesByDocId?.[document.id]
@@ -1891,7 +1985,7 @@ export function LibraryPanel({
                       </span>
                     </button>
 
-                    {(docFolder || (document.tags?.length ?? 0) > 0) && (
+                    {!document.isTemporary && (docFolder || (document.tags?.length ?? 0) > 0) && (
                       <div className="document-tags">
                         {docFolder ? (
                           <span className="document-folder-pill" title={`所在分类：${docFolder.name}`}>
@@ -2033,6 +2127,29 @@ export function LibraryPanel({
                           </button>
                         </div>
                       </div>
+                    ) : document.isTemporary ? (
+                      <div className="library-current-temp-actions">
+                        {onPromoteTemporary ? (
+                          <button
+                            type="button"
+                            className="library-current-temp-promote"
+                            data-testid={`current-promote-temp-btn-${document.id}`}
+                            onClick={() => void onPromoteTemporary(document.id, activeUserFolder?.id ?? null)}
+                          >
+                            收入文献库
+                          </button>
+                        ) : null}
+                        {onDeleteTemporary ? (
+                          <button
+                            type="button"
+                            className="library-current-temp-discard"
+                            data-testid={`current-remove-temp-btn-${document.id}`}
+                            onClick={() => void onDeleteTemporary(document.id)}
+                          >
+                            移出
+                          </button>
+                        ) : null}
+                      </div>
                     ) : (
                       <>
                         {document.starred ? (
@@ -2169,6 +2286,68 @@ export function LibraryPanel({
               })}
             </ul>
             ) : null}
+            {!currentCollapsed && temporaryDocuments.length > 0 ? (() => {
+              const openViewedIdSet = new Set(currentViewedEntries.map(entry => entry.document.id))
+              const closedTempDocs = temporaryDocuments.filter(doc => !openViewedIdSet.has(doc.id))
+              return (
+                <div className="library-temp-subsection" data-testid="current-temp-subsection">
+                  <div className="library-temp-subsection__head">
+                    <span>临时阅览 ({temporaryDocuments.length}) · 退出清空</span>
+                    {onClearTemporary ? (
+                      <button
+                        type="button"
+                        className="library-temp-subsection__clear"
+                        data-testid="clear-temp-docs-btn"
+                        onClick={() => void onClearTemporary()}
+                      >
+                        清空
+                      </button>
+                    ) : null}
+                  </div>
+                  {closedTempDocs.length > 0 ? (
+                    <ul className="library-temp-subsection__list">
+                      {closedTempDocs.map(doc => (
+                        <li key={doc.id} className="library-temp-row" data-testid={`closed-temp-doc-${doc.id}`}>
+                          <div className="library-temp-row__meta">
+                            <strong title={doc.originalFilename}>{formatDocumentTitle(doc)}</strong>
+                            <small>已关闭标签 · 退出前可重开</small>
+                          </div>
+                          <div className="library-temp-row__actions">
+                            <button
+                              type="button"
+                              data-testid={`reopen-temp-doc-btn-${doc.id}`}
+                              onClick={() => onSelect(doc.id)}
+                            >
+                              打开
+                            </button>
+                            {onPromoteTemporary ? (
+                              <button
+                                type="button"
+                                className="is-primary"
+                                data-testid={`promote-temp-doc-btn-${doc.id}`}
+                                onClick={() => void onPromoteTemporary(doc.id, activeUserFolder?.id ?? null)}
+                              >
+                                收入
+                              </button>
+                            ) : null}
+                            {onDeleteTemporary ? (
+                              <button
+                                type="button"
+                                aria-label={`移出临时阅览 ${doc.originalFilename}`}
+                                data-testid={`remove-temp-doc-btn-${doc.id}`}
+                                onClick={() => void onDeleteTemporary(doc.id)}
+                              >
+                                ×
+                              </button>
+                            ) : null}
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
+                </div>
+              )
+            })() : null}
           </>
         )}
       </div>
@@ -2194,6 +2373,19 @@ export function LibraryPanel({
               onMouseLeave={() => setToastHovered(false)}
             >
               <span className="library-toast__text">{visibleNotice}</span>
+              {noticeAction ? (
+                <button
+                  type="button"
+                  className="library-toast__action"
+                  data-testid="library-toast-action-btn"
+                  onClick={() => {
+                    noticeAction.onClick()
+                    handleDismissToast()
+                  }}
+                >
+                  {noticeAction.label}
+                </button>
+              ) : null}
               <button
                 type="button"
                 className="library-toast__close"

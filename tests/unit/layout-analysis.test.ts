@@ -1090,4 +1090,142 @@ describe('layout-analysis: multi-column reading order, hyphenation, cross-column
     expect(tableBlocks.length).toBe(1)
     expect(isTranslatableBlock(tableBlocks[0])).toBe(false)
   })
+
+  test('merges adjacent spanning title lines without fragmenting into separate bands（合成素材）', () => {
+    const geometry: PageGeometry = {
+      pageNumber: 1,
+      viewport: {
+        width: 612,
+        height: 792,
+        scale: 1,
+        transform: [1, 0, 0, -1, 0, 792],
+        convertToViewportPoint: (x: number, y: number) => [x, 792 - y],
+        convertToPdfPoint: (x: number, y: number) => [x, 792 - y],
+        convertToViewportRectangle: (r: [number, number, number, number]) => [r[0], 792 - r[3], r[2], 792 - r[1]]
+      } as unknown as PageGeometry['viewport'],
+      outputScale: { x: 1, y: 1 }
+    }
+
+    const mk = (str: string, x: number, y: number, width: number, fontSize: number, fontName = 'F1') => ({
+      str,
+      dir: 'ltr' as const,
+      width,
+      height: fontSize,
+      transform: [fontSize, 0, 0, fontSize, x, y],
+      fontName,
+      hasEOL: false
+    })
+
+    const items = [
+      // 双行跨栏主标题（合成素材）
+      mk('Efficient, Scalable, and Fair Locking on Disaggregated Memory with', 82, 720, 448, 17, 'F_BOLD'),
+      mk('Decentralized Coordination', 210, 699, 192, 17, 'F_BOLD'),
+      // 跨栏作者行
+      mk('Hanze Zhang   Ke Cheng   Rong Chen   Xingda Wei', 135, 670, 342, 11, 'F1'),
+      // 双栏正文确立两栏版式
+      mk('ABSTRACT', 54, 636, 62, 11, 'F_BOLD'),
+      mk('Databases on disaggregated memory rely heavily on locks for concurrency control.', 54, 620, 232, 9.5),
+      mk('Under contention, existing designs overload remote memory network interfaces.', 54, 608, 232, 9.5),
+      mk('Cooperative queue-notify locking decouples state maintenance from ownership.', 54, 596, 232, 9.5),
+      mk('Introduction and Motivation', 306, 636, 150, 11, 'F_BOLD'),
+      mk('Disaggregated memory separates compute pools from large memory blades.', 306, 620, 232, 9.5),
+      mk('Compute nodes access remote tuples using one-sided RDMA operations.', 306, 608, 232, 9.5),
+      mk('High contention saturates NIC processing engines on remote memory nodes.', 306, 596, 232, 9.5)
+    ]
+
+    const layout = analyzePageLayout(
+      {
+        items,
+        styles: {
+          F1: { fontFamily: 'Times New Roman', ascent: 0.85, descent: -0.2, vertical: false },
+          F_BOLD: { fontFamily: 'Times Bold', ascent: 0.85, descent: -0.2, vertical: false }
+        },
+        lang: null
+      },
+      geometry
+    )
+
+    const blockText = (b: PageLayoutResult['blocks'][number]): string => b.sentences.map(s => s.text).join(' ')
+    const titleBlocks = layout.blocks.filter(b => {
+      const text = blockText(b)
+      return text.includes('Efficient, Scalable') || text.includes('Decentralized Coordination')
+    })
+    expect(titleBlocks).toHaveLength(1)
+    expect(titleBlocks[0].bounds.height).toBeGreaterThanOrEqual(28)
+    expect(titleBlocks[0].sentences.flatMap(s => s.rects)).toHaveLength(2)
+    expect(blockText(titleBlocks[0])).toContain('Efficient, Scalable, and Fair Locking on Disaggregated Memory with')
+    expect(blockText(titleBlocks[0])).toContain('Decentralized Coordination')
+    expect(isTranslatableBlock(titleBlocks[0])).toBe(true)
+  })
+
+  test('keeps left-column abstract prose translatable when aligned horizontally with right-column chart ticks（合成素材）', () => {
+    const geometry: PageGeometry = {
+      pageNumber: 1,
+      viewport: {
+        width: 612,
+        height: 792,
+        scale: 1,
+        transform: [1, 0, 0, -1, 0, 792],
+        convertToViewportPoint: (x: number, y: number) => [x, 792 - y],
+        convertToPdfPoint: (x: number, y: number) => [x, 792 - y],
+        convertToViewportRectangle: (r: [number, number, number, number]) => [r[0], 792 - r[3], r[2], 792 - r[1]]
+      } as unknown as PageGeometry['viewport'],
+      outputScale: { x: 1, y: 1 }
+    }
+
+    const mk = (str: string, x: number, y: number, width: number, fontSize: number, fontName = 'F1') => ({
+      str,
+      dir: 'ltr' as const,
+      width,
+      height: fontSize,
+      transform: [fontSize, 0, 0, fontSize, x, y],
+      fontName,
+      hasEOL: false
+    })
+
+    const items = [
+      mk('ABSTRACT', 54, 650, 62, 11, 'F_BOLD'),
+      mk('Databases on disaggregated memory (DM) rely heavily on locking for concurrency control.', 54, 632, 232, 9.5),
+      mk('However, existing lock implementations overload the network interface controllers', 54, 620, 232, 9.5),
+      mk('(NICs) of memory nodes (MNs) and provide poor fairness among', 54, 560, 232, 9.5),
+      mk('competing clients on compute nodes (CNs).', 54, 548, 178, 9.5),
+      mk('This paper presents DecLock, an efficient and scalable locking mechanism for DM.', 54, 530, 232, 9.5),
+      mk('It transfers lock ownership directly between compute nodes over RDMA messaging.', 54, 518, 232, 9.5),
+      // 右栏同 Y 基线处分布多格图表坐标轴刻度和图例（合成素材）
+      mk('w/ Spinlock', 340, 620, 48, 8),
+      mk('Ideal', 450, 620, 24, 8),
+      mk('0', 338, 560, 6, 8),
+      mk('64', 382, 560, 10, 8),
+      mk('128', 428, 560, 15, 8),
+      mk('192', 474, 560, 15, 8),
+      mk('256', 520, 560, 15, 8),
+      mk('10^-1', 312, 548, 18, 8),
+      mk('#', 418, 548, 6, 8),
+      mk('Clients', 428, 548, 28, 8),
+      mk('Fig. 1: Throughput and tail latency of index under skewed workloads.', 306, 530, 232, 9, 'F_BOLD'),
+      mk('Across multiple CNs, MN-NIC saturation degrades overall cluster throughput.', 306, 510, 232, 9.5)
+    ]
+
+    const layout = analyzePageLayout(
+      {
+        items,
+        styles: {
+          F1: { fontFamily: 'Times New Roman', ascent: 0.85, descent: -0.2, vertical: false },
+          F_BOLD: { fontFamily: 'Times Bold', ascent: 0.85, descent: -0.2, vertical: false }
+        },
+        lang: null
+      },
+      geometry
+    )
+
+    expect(layout.columnCount).toBe(2)
+    const targetParagraph = layout.blocks.find(b => {
+      const text = b.sentences.map(s => s.text).join(' ')
+      return text.includes('(NICs) of memory nodes (MNs)') && text.includes('competing clients on compute nodes (CNs).')
+    })
+    expect(targetParagraph).toBeDefined()
+    expect(targetParagraph?.kind).toBe('paragraph')
+    expect(targetParagraph?.columnIndex).toBe(1)
+    expect(isTranslatableBlock(targetParagraph!)).toBe(true)
+  })
 })
