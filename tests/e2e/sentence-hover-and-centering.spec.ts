@@ -492,8 +492,11 @@ test('译文模式开启文内搜索或打开扫描页时顶部不出现白条�
     ])
     expect(Math.abs(transScrollBox!.y - transPanelBox!.y)).toBeLessThanOrEqual(1)
 
-    // 切回双栏模式时占位自动恢复，保持左右两侧页顶齐平
-    await modeGroup.getByRole('button', { name: '双栏', exact: true }).click()
+    // 在纯译文模式按快捷键，应回到双栏并聚焦可见的搜索框。
+    await page.keyboard.press('Control+f')
+    await expect(modeGroup.getByRole('button', { name: '双栏', exact: true })).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.locator('.reader-search-bar input')).toBeFocused()
+    await expect(page.locator('.reader-search-bar__status')).toContainText(/第 \d+ 页/)
     await expect(dualSpacer).toHaveCount(1)
     const dualSpacerBack = await dualSpacer.boundingBox()
     expect(dualSpacerBack!.height).toBeGreaterThan(20)

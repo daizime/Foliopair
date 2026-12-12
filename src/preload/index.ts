@@ -25,7 +25,9 @@ const api: PaperFlowAPI = {
   getReaderState: id => ipcRenderer.invoke(CHANNELS.getReaderState, id),
   saveReaderState: state => ipcRenderer.invoke(CHANNELS.saveReaderState, state),
   listReaderProgress: () => ipcRenderer.invoke(CHANNELS.listReaderProgress),
-  searchLibrary: query => ipcRenderer.invoke(CHANNELS.searchLibrary, query),
+  searchLibrary: (query, scope) => scope === undefined
+    ? ipcRenderer.invoke(CHANNELS.searchLibrary, query)
+    : ipcRenderer.invoke(CHANNELS.searchLibrary, query, scope),
   getTranslationSettings: () => ipcRenderer.invoke(CHANNELS.getTranslationSettings),
   saveTranslationSettings: input => ipcRenderer.invoke(CHANNELS.saveTranslationSettings, input),
   getDocumentTranslationScope: documentId => ipcRenderer.invoke(CHANNELS.getDocumentTranslationScope, documentId),

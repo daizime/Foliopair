@@ -12,6 +12,7 @@ import {
 } from '../../../../shared/contracts'
 import { RESEARCH_TRACK_OPTIONS, getTrackById } from '../../../../shared/research-onboarding'
 import { FolderSettingsModal } from './FolderSettingsModal'
+import { LibraryContentHits } from './LibraryContentHits'
 import { DOC_DRAG_MIME, setActiveWorkspaceDrag } from '../reader/split-panes'
 import { FolderMoveIcon, FolderTreeIcon, SettingsIcon, SplitIcon } from '../../components/UiIcons'
 import type { PendingWebImportItem } from './pending-web-imports'
@@ -27,6 +28,8 @@ interface Props {
   folders?: LibraryFolder[]
   activeFolderId?: string | null
   readerProgress?: Record<string, number>
+  recentIds: readonly string[]
+  searchRevision: object
   recommendedTags?: string[]
   selectedId?: string
   secondarySelectedId?: string
@@ -60,7 +63,7 @@ interface Props {
   onRemovePendingImport?(pendingId: string): void
   onBatchMoveToFolder?(documentIds: string[], folderId: string | null): Promise<void>
   onBatchAddTag?(documentIds: string[], tag: string): Promise<void>
-  onJumpToSearchHit?(documentId: string, pageNumber: number | null): void
+  onJumpToSearchHit?(hit: LibrarySearchHit): void
   onDelete(id: string): Promise<boolean>
   onResetLibrary?(): Promise<boolean>
   backingUp?: boolean
@@ -80,11 +83,7 @@ function formatSize(bytes: number): string {
   return bytes >= 1024 * 1024 ? `${(bytes / (1024 * 1024)).toFixed(1)} MiB` : `${(bytes / 1024).toFixed(1)} KiB`
 }
 
-const SOURCE_LABELS: Record<LibrarySearchHit['source'], string> = {
-  document: '文献',
-  annotation: '批注',
-  translation: '译文'
-}
+type LibrarySort = 'imported-desc' | 'title-asc' | 'progress-desc' | 'read-desc'
 
 const READING_STATUS_META: Record<ReadingStatus, { label: string; next: ReadingStatus }> = {
   unread: { label: '待读', next: 'reading' },
@@ -147,6 +146,8 @@ export function LibraryPanel({
   folders = [],
   activeFolderId = null,
   readerProgress = {},
+  recentIds,
+  searchRevision,
   recommendedTags = [],
   selectedId,
   secondarySelectedId,
@@ -199,7 +200,7 @@ export function LibraryPanel({
   const [starOnly, setStarOnly] = useState(false)
   const [selectedTag, setSelectedTag] = useState<string | null>(null)
   const [statusFilter, setStatusFilter] = useState<'all' | ReadingStatus>('all')
-  const [sortBy, setSortBy] = useState<'imported-desc' | 'title-asc' | 'progress-desc'>('imported-desc')
+  const [sortBy, setSortBy] = useState<LibrarySort>('imported-desc')
   const [filterOpen, setFilterOpen] = useState(false)
   const [moreMenuOpen, setMoreMenuOpen] = useState(false)
   const [currentCollapsed, setCurrentCollapsed] = useState<boolean>(() => {
@@ -230,7 +231,6 @@ export function LibraryPanel({
     setLocalExportNotes(checked)
     onToggleExportIncludeNotes?.(checked)
   }
-  const [crossHits, setCrossHits] = useState<LibrarySearchHit[]>([])
   const [editingId, setEditingId] = useState<string | null>(null)
   const [draftTitle, setDraftTitle] = useState('')
   const [taggingId, setTaggingId] = useState<string | null>(null)
@@ -327,6 +327,10 @@ export function LibraryPanel({
     const filtered = documents.filter(matchesFilterAndSearch)
     if (sortBy === 'title-asc') {
       filtered.sort((a, b) => formatDocumentTitle(a).localeCompare(formatDocumentTitle(b), 'zh-Hans-CN'))
+    } else if (sortBy === 'read-desc') {
+      const rank = new Map(recentIds.map((id, i) => [id, i]))
+      filtered.sort((a, b) => (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity) ||
+        b.importedAt.localeCompare(a.importedAt))
     } else if (sortBy === 'progress-desc') {
       filtered.sort((a, b) => {
         const ra = a.pageCount ? (readerProgress[a.id] ?? 0) / a.pageCount : -1
@@ -338,7 +342,7 @@ export function LibraryPanel({
       filtered.sort((a, b) => b.importedAt.localeCompare(a.importedAt))
     }
     return filtered
-  }, [documents, matchesFilterAndSearch, sortBy, readerProgress])
+  }, [documents, matchesFilterAndSearch, sortBy, readerProgress, recentIds])
 
   const docsByFolderMap = useMemo(() => {
     const byFolder = new Map<string, DocumentRecord[]>()
@@ -391,32 +395,6 @@ export function LibraryPanel({
       setStatusFilter('all')
     }
   }, [importing, notice])
-
-  // 全库检索（批注、笔记与已缓存译文）
-  useEffect(() => {
-    const trimmed = query.trim()
-    if (trimmed.length < 2 || documents.length === 0) {
-      setCrossHits([])
-      return
-    }
-    let cancelled = false
-    const timer = window.setTimeout(() => {
-      void window.paperflow
-        .searchLibrary(trimmed)
-        .then(hits => {
-          if (!cancelled) {
-            setCrossHits(hits.filter(hit => hit.source === 'annotation' || hit.source === 'translation'))
-          }
-        })
-        .catch(() => {
-          if (!cancelled) setCrossHits([])
-        })
-    }, 180)
-    return () => {
-      cancelled = true
-      window.clearTimeout(timer)
-    }
-  }, [query, documents.length])
 
   const activeEditingId = documents.some(document => document.id === editingId) ? editingId : null
   const activeConfirmDeleteId = documents.some(document => document.id === confirmDeleteId) ? confirmDeleteId : null
@@ -1108,6 +1086,7 @@ export function LibraryPanel({
                 id="library-search-input"
                 type="search"
                 aria-label="搜索文献"
+                maxLength={200}
                 value={query}
                 onChange={event => setQuery(event.target.value)}
                 placeholder="搜索标题、标签、批注或译文"
@@ -1204,10 +1183,11 @@ export function LibraryPanel({
                 aria-label="文献排序方式"
                 value={sortBy}
                 onChange={event =>
-                  setSortBy(event.target.value as 'imported-desc' | 'title-asc' | 'progress-desc')
+                  setSortBy(event.target.value as LibrarySort)
                 }
               >
                 <option value="imported-desc">最近导入</option>
+                <option value="read-desc">最近阅读</option>
                 <option value="title-asc">标题 A-Z</option>
                 <option value="progress-desc">阅读进度</option>
               </select>
@@ -1834,30 +1814,8 @@ export function LibraryPanel({
       )}
       {loading && <p className="library-feedback library-feedback--loading" role="status">正在读取文献库…</p>}
 
-      {crossHits.length > 0 && (
-        <div className="library-cross-hits" role="region" aria-label="批注与译文匹配结果">
-          <p className="library-result-count">批注与译文命中 · {crossHits.length} 条</p>
-          <ul className="library-cross-hit-list">
-            {crossHits.map((hit, idx) => (
-              <li key={`${hit.documentId}-${hit.source}-${hit.pageNumber ?? 0}-${idx}`}>
-                <button
-                  type="button"
-                  className="library-cross-hit-btn"
-                  onClick={() => onJumpToSearchHit?.(hit.documentId, hit.pageNumber)}
-                >
-                  <span className="library-cross-hit-meta">
-                    <span className={`library-hit-badge library-hit-badge--${hit.source}`}>
-                      {SOURCE_LABELS[hit.source]}
-                    </span>
-                    <span className="library-cross-hit-title">{hit.displayTitle}</span>
-                    {hit.pageNumber !== null ? <span className="library-cross-hit-page">P.{hit.pageNumber}</span> : null}
-                  </span>
-                  <span className="library-cross-hit-snippet">{hit.snippet}</span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        </div>
+      {query.trim() && documents.length > 0 && (
+        <LibraryContentHits query={query.trim()} revision={searchRevision} onJump={onJumpToSearchHit} />
       )}
 
       {/* 分类文件夹下方的可拖拽、可折叠「当前查看」模块（展示正在阅读文献与底部临时阅览） */}

@@ -18,6 +18,7 @@ import type {
   GlossaryEntry,
   LibraryFolder,
   LibrarySearchHit,
+  LibrarySearchScope,
   RagChunkRect,
   ReaderState,
   ReadingStatus,
@@ -1227,6 +1228,7 @@ export class LibraryDatabase {
         FROM reader_state rs
         JOIN documents d ON d.id = rs.document_id
         WHERE d.is_temporary = 0
+        ORDER BY rs.updated_at DESC, rs.document_id
       `)
       .all() as Array<{
       document_id: string
@@ -1355,12 +1357,12 @@ export class LibraryDatabase {
     return true
   }
 
-  searchLibrary(rawQuery: string): LibrarySearchHit[] {
+  searchLibrary(rawQuery: string, scope?: LibrarySearchScope): LibrarySearchHit[] {
     const query = librarySearchQuerySchema.parse(rawQuery)
     const pattern = `%${escapeLikePattern(query)}%`
     const hits: LibrarySearchHit[] = []
 
-    const docRows = this.database
+    const docRows = scope ? [] : this.database
       .prepare(`
         SELECT id, display_title, original_filename, tags_json
         FROM documents
@@ -1394,16 +1396,19 @@ export class LibraryDatabase {
       })
     }
 
-    const annRows = this.database
+    // 先按来源限定查询再截取，避免标题或另一类结果挤掉批注。
+    const limit = !scope ? 15 : scope === 'content' ? 25 : 50
+    const annRows = scope === 'translation' ? [] : this.database
       .prepare(`
-        SELECT a.document_id, d.display_title, d.original_filename, a.page_number, a.quote_text, a.note
+        SELECT a.id, a.document_id, d.display_title, d.original_filename, a.page_number, a.quote_text, a.note
         FROM annotations a
         JOIN documents d ON d.id = a.document_id
         WHERE d.is_temporary = 0 AND (a.quote_text LIKE ? ESCAPE '\\' OR a.note LIKE ? ESCAPE '\\')
-        ORDER BY a.updated_at DESC
-        LIMIT 15
+        ORDER BY a.updated_at DESC, a.id
+        LIMIT ?
       `)
-      .all(pattern, pattern) as Array<{
+      .all(pattern, pattern, limit) as Array<{
+      id: string
       document_id: string
       display_title: string
       original_filename: string
@@ -1420,21 +1425,22 @@ export class LibraryDatabase {
         displayTitle: row.display_title,
         originalFilename: row.original_filename,
         source: 'annotation',
+        annotationId: row.id,
         pageNumber: row.page_number,
         snippet: buildSearchSnippet(text, query)
       })
     }
 
-    const transRows = this.database
+    const transRows = scope === 'annotation' ? [] : this.database
       .prepare(`
         SELECT t.document_id, d.display_title, d.original_filename, t.page_number, t.translated_text
         FROM translation_cache t
         JOIN documents d ON d.id = t.document_id
         WHERE d.is_temporary = 0 AND t.translated_text LIKE ? ESCAPE '\\'
-        ORDER BY t.updated_at DESC
-        LIMIT 15
+        ORDER BY t.updated_at DESC, t.document_id, t.page_number
+        LIMIT ?
       `)
-      .all(pattern) as Array<{
+      .all(pattern, limit) as Array<{
       document_id: string
       display_title: string
       original_filename: string
@@ -1453,7 +1459,7 @@ export class LibraryDatabase {
       })
     }
 
-    return hits.slice(0, 40)
+    return scope ? hits : hits.slice(0, 40)
   }
 
   listChatMessages(sessionKey: string): AiChatMessageRecord[] {

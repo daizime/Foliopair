@@ -45,11 +45,11 @@ export class ApplicationUpdates {
 
   get downloadUrl(): string | undefined { return this.candidate?.url }
 
-  private async followAssetRedirects(asset: string, signal: AbortSignal): Promise<Response> {
+  private async followAssetRedirects(asset: string, signal: AbortSignal, method: 'GET' | 'HEAD' = 'GET'): Promise<Response> {
     let url = new URL(asset)
     for (let hop = 0; hop <= 4; hop++) {
       if (!trustedAssetUrl(url)) throw new Error('更新下载地址校验失败。')
-      const response = await this.fetchRelease(url, { redirect: 'manual', signal, cache: 'no-store' })
+      const response = await this.fetchRelease(url, { method, redirect: 'manual', signal, cache: 'no-store' })
       const location = response.headers.get('location')
       if (response.status < 300 || response.status >= 400 || !location) return response
       await response.body?.cancel()
@@ -79,8 +79,11 @@ export class ApplicationUpdates {
       const release = `${RELEASES}/download/v${latestVersion}`
       const url = `${release}/${name}`
       const manifest = await this.followAssetRedirects(`${release}/SHA256SUMS-v${latestVersion}.txt`, signal)
-      const reader = manifest.body?.getReader()
-      if (!manifest.ok || !reader) throw new Error('新版尚未提供安装包校验清单。')
+      if (!manifest.ok || !manifest.body) {
+        await manifest.body?.cancel()
+        throw new Error('新版尚未提供安装包校验清单。')
+      }
+      const reader = manifest.body.getReader()
       const pieces: Uint8Array[] = []
       let size = 0
       try {
@@ -94,13 +97,15 @@ export class ApplicationUpdates {
       } finally {
         await reader.cancel()
       }
-      const sha256 = Buffer.concat(pieces).toString('utf8').split(/\r?\n/)
+      const digests = Buffer.concat(pieces).toString('utf8').split(/\r?\n/)
         .map(line => /^([a-f0-9]{64})\s+\*?(\S+)$/i.exec(line.trim()))
-        .find(match => match?.[2] === name)?.[1]?.toLowerCase()
+        .flatMap(match => match?.[2] === name ? [match[1].toLowerCase()] : [])
+      const [sha256] = digests
       if (!sha256) throw new Error('新版尚未提供适用于本平台的安装包。')
-      const asset = await this.fetchRelease(url, { method: 'HEAD', redirect: 'manual', signal, cache: 'no-store' })
-      const assetRedirect = asset.headers.get('location')
-      if (!asset.ok && !(asset.status >= 300 && asset.status < 400 && assetRedirect && trustedAssetUrl(new URL(assetRedirect, url)))) {
+      if (digests.some(digest => digest !== sha256)) throw new Error('同一安装包的校验摘要存在冲突。')
+      const asset = await this.followAssetRedirects(url, signal, 'HEAD')
+      await asset.body?.cancel()
+      if (!asset.ok || Number(asset.headers.get('content-length')) > MAX_INSTALLER_BYTES) {
         throw new Error('新版安装包尚不可下载。')
       }
       const status = { ...base, status: 'available', latestVersion, canInstall: this.canInstall } as const

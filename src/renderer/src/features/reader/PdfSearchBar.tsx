@@ -6,6 +6,8 @@ export interface PdfSearchBarProps {
   activeIndex: number
   totalMatches: number
   searching: boolean
+  activePage?: number
+  skippedPages: number
   inputRef: RefObject<HTMLInputElement | null>
   onQueryChange: (value: string) => void
   onToggleCaseSensitive: () => void
@@ -20,6 +22,8 @@ export function PdfSearchBar({
   activeIndex,
   totalMatches,
   searching,
+  activePage,
+  skippedPages,
   inputRef,
   onQueryChange,
   onToggleCaseSensitive,
@@ -28,10 +32,11 @@ export function PdfSearchBar({
   onClose
 }: PdfSearchBarProps): React.JSX.Element {
   let statusText = ''
-  if (query.length > 0) {
-    if (totalMatches > 0) statusText = `第 ${activeIndex + 1} / ${totalMatches} 处`
+  if (query.trim()) {
+    if (totalMatches > 0) statusText = `第 ${activePage} 页 · ${activeIndex + 1} / ${totalMatches} 处`
     else if (searching) statusText = '正在搜索…'
-    else statusText = '无匹配结果'
+    else statusText = skippedPages ? '已搜索页无匹配' : '无匹配结果'
+    if (skippedPages) statusText += ` · ${skippedPages} 页读取失败`
   }
 
   return (
@@ -40,7 +45,7 @@ export function PdfSearchBar({
       role="search"
       aria-label="文档内搜索"
       onKeyDown={event => {
-        if (event.key === 'Escape') {
+        if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
           event.preventDefault()
           onClose()
         }
@@ -57,7 +62,7 @@ export function PdfSearchBar({
         value={query}
         onChange={event => onQueryChange(event.target.value)}
         onKeyDown={event => {
-          if (event.key === 'Enter') {
+          if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
             event.preventDefault()
             if (event.shiftKey) onPrev()
             else onNext()

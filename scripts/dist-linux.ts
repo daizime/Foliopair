@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process'
 import { mkdir, open, readFile, rename, rm, stat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { gunzipSync, gzipSync } from 'node:zlib'
 
 interface ZipAuditResult {
@@ -329,9 +330,11 @@ async function normalizeTarGzModes(tarGzPath: string, executables: ReadonlySet<s
   await rename(tmpPath, tarGzPath)
 }
 
-async function verifyTarGzArchive(tarGzPath: string): Promise<{ topDir: string; entries: TarEntrySummary[] }> {
+export async function verifyTarGzArchive(
+  tarGzPath: string, onEntry?: (entry: TarEntrySummary, payload: Buffer) => void
+): Promise<{ topDir: string; entries: TarEntrySummary[] }> {
   const compressed = await readFile(tarGzPath)
-  const tarBuf = Buffer.from(gunzipSync(compressed))
+  const tarBuf = gunzipSync(compressed)
   const entries: TarEntrySummary[] = []
   let offset = 0
   let pendingPax: Record<string, string> | null = null
@@ -372,6 +375,12 @@ async function verifyTarGzArchive(tarGzPath: string): Promise<{ topDir: string; 
     const normalized = rawPath.replace(/^\.\//, '')
     const firstSegment = normalized.split('/')[0] ?? ''
     if (!topDir && firstSegment) topDir = firstSegment
+    if (firstSegment !== topDir || !topDir || /[\\:\0]/.test(normalized) ||
+        normalized.replace(/\/$/, '').split('/').some(part => !part || part === '.' || part === '..') ||
+        !['0', '5'].includes(typeflag) || !Number.isSafeInteger(size) || size < 0 ||
+        (typeflag === '5' && size !== 0) || offset + TAR_BLOCK_SIZE + size > tarBuf.length) {
+      throw new Error(`Linux 归档成员无效：${normalized}`)
+    }
     const relPath = stripTopLevelDir(normalized)
     const mode = parseTarNumber(header.subarray(100, 108)) & 0o7777
     const payload = tarBuf.subarray(offset + TAR_BLOCK_SIZE, offset + TAR_BLOCK_SIZE + size)
@@ -383,14 +392,16 @@ async function verifyTarGzArchive(tarGzPath: string): Promise<{ topDir: string; 
       launcherVerified = true
     }
 
-    entries.push({
+    const entry = {
       path: normalized,
       relPath,
       typeflag,
       mode,
       size,
       isElf: isElfPayload(payload)
-    })
+    }
+    entries.push(entry)
+    onEntry?.(entry, payload)
 
     offset += TAR_BLOCK_SIZE + Math.ceil(size / TAR_BLOCK_SIZE) * TAR_BLOCK_SIZE
   }
@@ -493,7 +504,9 @@ async function main(): Promise<void> {
   console.log(`[dist:linux] topDir=${verified.topDir} entries=${verified.entries.length}`)
 }
 
-void main().catch((error: unknown) => {
-  console.error('[dist:linux] 失败:', error instanceof Error ? error.message : String(error))
-  process.exitCode = 1
-})
+if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) {
+  void main().catch((error: unknown) => {
+    console.error('[dist:linux] 失败:', error instanceof Error ? error.message : String(error))
+    process.exitCode = 1
+  })
+}

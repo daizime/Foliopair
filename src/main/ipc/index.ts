@@ -271,8 +271,8 @@ export function registerIpc(
     return database.listReaderProgress()
   })
   handle(CHANNELS.searchLibrary, (_window, args) => {
-    const [query] = searchLibraryArgsSchema.parse(args)
-    return database.searchLibrary(query)
+    const [query, scope] = searchLibraryArgsSchema.parse(args)
+    return database.searchLibrary(query, scope)
   })
 
   if (translations) {

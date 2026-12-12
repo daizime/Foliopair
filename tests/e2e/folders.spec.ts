@@ -192,7 +192,9 @@ test('导入本地文件夹、批注同步导出、乱码标题识别、排序�
       const treeList = document.querySelector('.library-folder-tree__list')?.getBoundingClientRect()
       const tree = document.querySelector('.library-folder-tree')?.getBoundingClientRect()
       const current = document.querySelector('[data-testid="current-viewing-section"]')?.getBoundingClientRect()
+      const toast = document.querySelector('[data-testid="library-floating-toast"]')?.getBoundingClientRect()
       return {
+        toastClearance: current && toast ? current.top - toast.bottom : -1,
         toggleHeight: toggle?.height ?? 999,
         treeListHeight: treeList?.height ?? 0,
         treeHeight: tree?.height ?? 0,
@@ -200,6 +202,7 @@ test('导入本地文件夹、批注同步导出、乱码标题识别、排序�
       }
     })
     expect(beforeCloseMetrics.toggleHeight).toBeLessThanOrEqual(28)
+    expect(beforeCloseMetrics.toastClearance).toBeGreaterThanOrEqual(0)
     expect(beforeCloseMetrics.treeHeight).toBeGreaterThan(beforeCloseMetrics.currentHeight)
     expect(beforeCloseMetrics.treeListHeight).toBeGreaterThanOrEqual(180)
 

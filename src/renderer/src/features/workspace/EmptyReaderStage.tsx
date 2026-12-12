@@ -42,6 +42,7 @@ export interface EmptyReaderStageProps {
   importing: boolean
   libraryCollapsed: boolean
   resumeDocument: DocumentRecord | null
+  recent: Array<{ document: DocumentRecord; page?: number }>
   initialQuoteIndex: number
   onImportPdf(): void
   onOpenWebPdf(): void
@@ -55,6 +56,7 @@ export function EmptyReaderStage({
   importing,
   libraryCollapsed,
   resumeDocument,
+  recent,
   initialQuoteIndex,
   onImportPdf,
   onOpenWebPdf,
@@ -147,6 +149,17 @@ export function EmptyReaderStage({
           </button>
         ) : null}
       </div>
+      {recent.length > 0 && (
+        <nav className="reader-recent" aria-label="最近阅读">
+          {recent.map(({ document, page }) => (
+            <button key={document.id} type="button" onClick={() => onResumeDocument(document.id)}
+              title={document.displayTitle || document.originalFilename}>
+              <span>{document.displayTitle || document.originalFilename}</span>
+              <small>{page ? `第 ${page} 页` : '打开'}</small>
+            </button>
+          ))}
+        </nav>
+      )}
       <p className="reader-placeholder__detail">
         {hasClosedAllExisting
           ? '可从左侧文献库点击或拖拽文献到此处打开，也支持直接拖入新的本地 PDF 文件。'

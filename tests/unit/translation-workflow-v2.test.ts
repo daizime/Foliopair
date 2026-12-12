@@ -10,6 +10,8 @@ import {
 } from '../../src/main/services/translation-export'
 import { TranslationService } from '../../src/main/services/translation-service'
 import {
+  canContinueAfterPageFailure,
+  updateFailedPages,
   findReferencesHeadingBlockIndex,
   parseBatchPageRange
 } from '../../src/renderer/src/features/translation/batch-translation'
@@ -63,6 +65,25 @@ describe('轨道一：批量翻译范围解析、参考文献识别、单段手�
     expect(parseBatchPageRange('5-3, 2, 2, 99, 0', 6, 1)).toEqual([2, 3, 4, 5])
     expect(parseBatchPageRange('abc', 5, 1)).toEqual([])
     expect(parseBatchPageRange('', 0, 1)).toEqual([])
+  })
+
+  it('按文献隔离失败页，重试不重复计数，恢复后只移除对应页', () => {
+    const failure = { message: '合成失败', skipReferences: true }
+    const one = updateFailedPages({}, 'a', 3, failure)
+    const two = updateFailedPages(one, 'b', 3, failure)
+    const all = updateFailedPages(two, 'a', 1, { ...failure, skipReferences: false })
+    expect(Object.keys(updateFailedPages(all, 'a', 3, failure).a)).toEqual(['1', '3'])
+    expect(all.a[1].skipReferences).toBe(false)
+    expect(updateFailedPages(all, 'a', 1, null)).toEqual(two)
+    expect(updateFailedPages(two, 'b', 3, null)).toEqual(one)
+    expect(updateFailedPages(two, 'a', 2, null)).toBe(two)
+  })
+
+  it('只允许跳过确定的内容错误，配置与服务故障必须暂停', () => {
+    expect(canContinueAfterPageFailure('块 b1 译文解析失败或公式标记不完整，未保存该批译文。请重试或切换模型。')).toBe(true)
+    for (const message of ['HTTP 429', '鉴权失败', '余额不足', '翻译任务已取消。', '请求超时', '意外错误']) {
+      expect(canContinueAfterPageFailure(message)).toBe(false)
+    }
   })
 
   it('findReferencesHeadingBlockIndex 仅识别独立参考文献章节标题，不误伤正文', () => {

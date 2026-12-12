@@ -124,7 +124,7 @@ describe('Database v4 migration, document metadata, reader progress & cross-libr
     })
     expect(db.listReaderProgress()).toEqual({ [docId]: 9 })
 
-    db.createAnnotation({
+    const annotation = db.createAnnotation({
       documentId: docId,
       pageNumber: 5,
       color: 'yellow',
@@ -138,7 +138,11 @@ describe('Database v4 migration, document metadata, reader progress & cross-libr
 
     const annHits = db.searchLibrary('9527')
     expect(annHits).toHaveLength(1)
-    expect(annHits[0]).toMatchObject({ documentId: docId, source: 'annotation', pageNumber: 5 })
+    expect(annHits[0]).toMatchObject({ documentId: docId, annotationId: annotation.id, source: 'annotation', pageNumber: 5 })
+    expect(db.searchLibrary('笔', 'annotation')).toEqual(annHits)
+    expect(db.searchLibrary('笔', 'translation')).toEqual([])
+    expect(db.searchLibrary('_', 'content').map(hit => hit.source)).toEqual(['annotation', 'translation'])
+    expect(db.searchLibrary('_', 'translation').map(hit => hit.pageNumber)).toEqual([7])
 
     const transHits = db.searchLibrary('8848')
     expect(transHits).toHaveLength(1)

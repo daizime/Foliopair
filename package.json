@@ -1,6 +1,6 @@
 {
   "name": "foliopair",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "private": true,
   "description": "Foliopair — 面向科研论文的本地安全隔离双语 PDF 阅读器",
   "main": "./out/main/index.js",
@@ -19,6 +19,7 @@
     "test:e2e": "playwright test",
     "build": "pnpm typecheck && tsx scripts/prepare-pdf-assets.ts && electron-vite build",
     "dist:win": "pnpm build && electron-builder --win nsis --x64 --publish never",
+    "dist:win:signed": "pnpm build && electron-builder --win nsis --x64 -c.forceCodeSigning=true --publish never",
     "pack:win": "pnpm build && electron-builder --win --x64 --dir --publish never",
     "dist:linux": "pnpm build && tsx scripts/dist-linux.ts",
     "dist:linux:deb": "pnpm dist:linux && tsx scripts/dist-linux-deb.ts",
@@ -45,6 +46,7 @@
     "eslint-plugin-react-hooks": "7.1.1",
     "pdf-lib": "1.17.1",
     "tailwindcss": "4.3.3",
+    "tar": "7.5.22",
     "tsx": "^4.20.0",
     "typescript": "5.9.3",
     "typescript-eslint": "^8.0.0",

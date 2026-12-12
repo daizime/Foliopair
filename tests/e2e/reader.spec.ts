@@ -103,6 +103,36 @@ test('T03 快速缩放切换与扫描页提示', async () => {
   } finally { await app.close() }
 })
 
+test('跨文献检索合成批注，筛选、高亮并跳到目标文献第 3 页', async () => {
+  const { app, page } = await launchApp(await createTestData())
+  try {
+    await importFixture(app, page, 'valid.pdf')
+    await waitForPage(page, 1)
+    await page.evaluate(async () => {
+      const [doc] = await window.paperflow.listDocuments()
+      await window.paperflow.createAnnotation({
+        documentId: doc.id, pageNumber: 3, color: 'yellow', quoteText: 'Synthetic quote',
+        note: '合成测试笔记', rects: [], sentenceIds: []
+      })
+    })
+    await importFixture(app, page, 'same-name-b/paper.pdf')
+    await expect(page.locator('.pdf-page[data-page-number="1"] .textLayer')).toContainText('Variant B')
+    await waitForPage(page, 1)
+    await page.getByRole('searchbox', { name: '搜索文献' }).fill('笔')
+    const region = page.getByRole('region', { name: '批注与译文匹配结果' })
+    await region.getByRole('button', { name: '译文', exact: true }).click()
+    await expect(region.getByRole('status')).toContainText('显示 0 条')
+    await region.getByRole('button', { name: '批注', exact: true }).click()
+    await expect(region.locator('mark')).toHaveText('笔')
+    await region.locator('.library-cross-hit-btn').click()
+    await expect(page.getByRole('spinbutton', { name: '当前页码' })).toHaveValue('3')
+    await waitForPage(page, 3)
+    await expect(page.locator('.pdf-page[data-page-number="3"] .textLayer')).toContainText('Selectable text on page 3 - Variant A')
+  } finally {
+    await app.close()
+  }
+})
+
 test('支持关闭当前所有 PDF 且在初次无文献/关闭全部后于阅读视口中心展示鼓励话语与图标', async () => {
   const data = await createTestData()
   let running = await launchApp(data)
@@ -162,6 +192,7 @@ test('支持关闭当前所有 PDF 且在初次无文献/关闭全部后于阅�
     await expect(page.locator('.library-tree-doc-btn')).toHaveCount(1, { timeout: 10000 })
     await expectEmptyStageCentered(page)
     await expect(page.getByTestId('empty-reader-stage')).toContainText('工作台已清空 · 文献库中共有 1 篇文献')
+    await expect(page.getByRole('navigation', { name: '最近阅读' })).toContainText('第 1 页')
     await page.getByTestId('empty-stage-resume-btn').click()
     await waitForPage(page, 1)
 
@@ -174,6 +205,7 @@ test('支持关闭当前所有 PDF 且在初次无文献/关闭全部后于阅�
 
     await expectEmptyStageCentered(page)
     await expect(page.getByTestId('empty-reader-stage')).toContainText('工作台已清空 · 文献库中共有 2 篇文献')
+    await expect(page.getByRole('navigation', { name: '最近阅读' }).getByRole('button')).toHaveCount(2)
     await expect(page.locator('.library-tree-doc-btn')).toHaveCount(2)
 
     await page.getByRole('button', { name: '切换文献库侧边栏', exact: true }).click()

@@ -327,7 +327,10 @@ export const librarySearchQuerySchema = z
   .min(1, '搜索关键词不能为空。')
   .max(200, '搜索关键词不能超过 200 个字符。')
   .refine(v => !hasControlCharacters(v), '搜索关键词不能包含控制字符。')
-export const searchLibraryArgsSchema = z.tuple([librarySearchQuerySchema])
+export const searchLibraryArgsSchema = z.union([
+  z.tuple([librarySearchQuerySchema]),
+  z.tuple([librarySearchQuerySchema, z.enum(['content', 'annotation', 'translation'])])
+])
 export const copyTextArgsSchema = z.tuple([z.string().min(1).max(200_000)])
 export const copyImageDataUrlArgsSchema = z.tuple([
   z.string().startsWith('data:image/png;base64,').max(12 * 1024 * 1024)

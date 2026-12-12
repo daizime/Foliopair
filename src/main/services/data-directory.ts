@@ -18,7 +18,7 @@ const DATA_ENTRIES = [
   'Session Storage', 'IndexedDB', 'WebStorage', 'Network'
 ] as const
 
-interface FileReceipt { path: string; sha256: string }
+interface FileReceipt { path: string; sha256: string; managedPdf?: boolean }
 interface MoveRequest {
   id: string
   source: string
@@ -109,16 +109,39 @@ function discardStage(stage: string, id: string): void {
 export function libraryDatabasePath(directory: string): string {
   const next = join(directory, LIBRARY_DATABASE_FILENAME)
   const legacy = join(directory, LEGACY_DATABASE_FILENAME)
-  if (!existsSync(next) && existsSync(legacy)) return legacy
-  return next
+  const hasLegacy = existsSync(legacy)
+  if (hasLegacy && existsSync(next)) {
+    throw new Error('同一数据目录同时存在 paperflow.sqlite 和 foliopair.sqlite。请先完整备份该目录并确认使用哪份数据库，文献未清理。')
+  }
+  const path = hasLegacy ? legacy : next
+  const entry = lstatSync(path, { throwIfNoEntry: false })
+  if (entry && (!entry.isFile() || (entry.size === 0 && isDirectoryNotEmpty(join(directory, 'library'))))) {
+    throw new Error('文献数据库为空或不可用，已停止加载以保留文献。请检查数据目录和备份。')
+  }
+  return path
 }
 
-function validateCopy(directory: string, options?: { foldWal?: boolean }): void {
+function validateCopy(directory: string, options?: { foldWal?: boolean; snapshot?: FileReceipt[] }): Set<string> {
   const db = new LibraryDatabase(libraryDatabasePath(directory), { fileMustExist: true })
   try {
     db.verifyIntegrity()
     const library = join(directory, 'library')
-    for (const doc of db.listStoredDocuments()) {
+    const documents = db.listStoredDocuments()
+    if (options?.snapshot) {
+      // 新库可能已写入阅读进度，按文献文件核验，不能直接比较 SQLite 文件哈希。
+      const copied = new Map(documents.map(doc => [join('library', doc.storedFilename), doc.sha256]))
+      for (const file of options.snapshot) {
+        if (dirname(file.path) !== 'library' || !/\.pdf$/i.test(file.path)) continue
+        // 用户手动放入的 PDF 不一定有索引，按文件核对，入库文件还必须能在新库中找到。
+        if (file.managedPdf === false) {
+          const path = join(directory, file.path)
+          if (!lstatSync(path).isFile() || sha256(path) !== file.sha256) throw new Error('附加文件校验失败。')
+        } else if (copied.get(file.path) !== file.sha256) {
+          throw new Error('新库缺少原文献记录。')
+        }
+      }
+    }
+    for (const doc of documents) {
       const file = join(library, doc.storedFilename)
       if (doc.storedFilename !== `${doc.id}.pdf` || !lstatSync(file, { throwIfNoEntry: false })?.isFile() ||
           sha256(file) !== doc.sha256) {
@@ -128,6 +151,7 @@ function validateCopy(directory: string, options?: { foldWal?: boolean }): void 
     if (options?.foldWal) {
       db.foldWalForRename()
     }
+    return new Set(documents.map(doc => join('library', doc.storedFilename)))
   } finally {
     db.close()
   }
@@ -227,7 +251,10 @@ export class DataDirectory {
         }
         const stagedDatabase = libraryDatabasePath(stage)
         const isLegacyStage = stagedDatabase === join(stage, LEGACY_DATABASE_FILENAME)
-        validateCopy(stage, { foldWal: isLegacyStage })
+        const managedFiles = validateCopy(stage, { foldWal: isLegacyStage })
+        for (const file of snapshot.files) {
+          if (dirname(file.path) === 'library' && /\.pdf$/i.test(file.path)) file.managedPdf = managedFiles.has(file.path)
+        }
         if (isLegacyStage) {
           if (existsSync(`${stagedDatabase}-wal`) || existsSync(`${stagedDatabase}-journal`)) {
             throw new Error('文献数据库尚有待提交的数据。')
@@ -284,6 +311,7 @@ export class DataDirectory {
       if (lstatSync(request.source, { throwIfNoEntry: false })) {
         if (this.validateLocation(request.source) !== request.source) throw new Error('原数据目录已变化。')
         const snapshot = this.verifySource(request, true)
+        validateCopy(request.destination, { snapshot: request.files })
         for (const file of snapshot.files) unlinkSync(join(request.source, file.path))
         for (const path of snapshot.directories.reverse()) rmdirSync(join(request.source, path))
         if (readdirSync(request.source).length === 0) rmdirSync(request.source)

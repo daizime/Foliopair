@@ -66,23 +66,10 @@ export function buildPageTextIndex(content: { items: ReadonlyArray<unknown> }): 
   return { text: parts.join(''), spans }
 }
 
-function foldWithOffsets(input: string): { folded: string; toSource: number[] } {
-  const folded = input.toLowerCase()
-  if (folded.length === input.length) {
-    return { folded, toSource: [] }
-  }
-  let output = ''
-  const toSource: number[] = []
-  for (let index = 0; index < input.length; ) {
-    const codePoint = input.codePointAt(index)!
-    const ch = String.fromCodePoint(codePoint)
-    const lower = ch.toLowerCase()
-    for (let j = 0; j < lower.length; j++) toSource.push(index)
-    output += lower
-    index += ch.length
-  }
-  toSource.push(input.length)
-  return { folded: output, toSource }
+/** 匹配时折叠换行和空格，绘制时仍用 PDF.js 原文的 UTF-16 区间。 */
+function searchText(text: string, caseSensitive: boolean): string {
+  const spaced = text.replace(/\s+/gu, ' ')
+  return caseSensitive ? spaced : spaced.toLowerCase()
 }
 
 export function findMatchesInText(
@@ -91,51 +78,35 @@ export function findMatchesInText(
   pageNumber: number,
   options: SearchOptions
 ): SearchMatch[] {
-  if (!query || !text) return []
-
+  const needle = searchText(query.trim(), options.caseSensitive)
+  if (!needle || !text) return []
+  const folded = searchText(text, options.caseSensitive)
   const matches: SearchMatch[] = []
-  let matchIndexOnPage = 0
+  let cursor = folded.indexOf(needle)
+  if (cursor < 0) return []
 
-  if (options.caseSensitive) {
-    let cursor = 0
-    while (cursor <= text.length - query.length) {
-      const found = text.indexOf(query, cursor)
-      if (found === -1) break
-      const endOffset = found + query.length
-      matches.push({
-        id: `${pageNumber}:${matchIndexOnPage}:${found}:${endOffset}`,
-        pageNumber,
-        matchIndexOnPage,
-        startOffset: found,
-        endOffset
-      })
-      matchIndexOnPage++
-      cursor = endOffset
+  // 普通等长文本直接复用偏移。单个字符转小写后可能扩展，起点与终点须分开映射。
+  const starts: number[] = []
+  const ends: number[] = []
+  if (/\s{2}/u.test(text) || folded.length !== text.length) {
+    for (const part of text.matchAll(/\s+|\S/gu)) {
+      const size = searchText(part[0], options.caseSensitive).length
+      for (let j = 0; j < size; j++) {
+        starts.push(part.index)
+        ends.push(part.index + part[0].length)
+      }
     }
-    return matches
   }
-
-  const foldedQuery = query.toLowerCase()
-  if (!foldedQuery) return []
-  const { folded, toSource } = foldWithOffsets(text)
-  const directOffsets = toSource.length === 0
-
-  let cursor = 0
-  while (cursor <= folded.length - foldedQuery.length) {
-    const found = folded.indexOf(foldedQuery, cursor)
-    if (found === -1) break
-    const foldedEnd = found + foldedQuery.length
-    const startOffset = directOffsets ? found : toSource[found]
-    const endOffset = directOffsets ? foldedEnd : toSource[foldedEnd]
+  while (cursor >= 0) {
+    const end = cursor + needle.length
+    const startOffset = starts[cursor] ?? cursor
+    const endOffset = ends[end - 1] ?? end
+    const matchIndexOnPage = matches.length
     matches.push({
       id: `${pageNumber}:${matchIndexOnPage}:${startOffset}:${endOffset}`,
-      pageNumber,
-      matchIndexOnPage,
-      startOffset,
-      endOffset
+      pageNumber, matchIndexOnPage, startOffset, endOffset
     })
-    matchIndexOnPage++
-    cursor = foldedEnd
+    cursor = folded.indexOf(needle, end)
   }
   return matches
 }
@@ -165,7 +136,7 @@ const yieldToEventLoop = (): Promise<void> => new Promise(resolve => setTimeout(
 export interface SearchRunCallbacks {
   signal?: AbortSignal
   yieldEvery?: number
-  onProgress?(matches: SearchMatch[], done: boolean): void
+  onProgress?(matches: SearchMatch[], done: boolean, skippedPages: number): void
 }
 
 /** 仅按需通过 getTextContent() 惰性缓存整本 PDF 的页内文字，绝不离屏渲染 Canvas。 */
@@ -213,36 +184,39 @@ export class PdfSearchService {
 
   async search(query: string, options: SearchOptions, callbacks?: SearchRunCallbacks): Promise<SearchMatch[]> {
     const signal = callbacks?.signal
-    if (!query || signal?.aborted || this.disposed) {
-      if (!signal?.aborted && !this.disposed) callbacks?.onProgress?.([], true)
+    if (!query.trim() || signal?.aborted || this.disposed) {
+      if (!signal?.aborted && !this.disposed) callbacks?.onProgress?.([], true, 0)
       return []
     }
 
     const yieldEvery = Math.max(1, callbacks?.yieldEvery ?? 20)
     const allMatches: SearchMatch[] = []
     let processedSinceYield = 0
+    let skippedPages = 0
 
     for (let pageNumber = 1; pageNumber <= this.pdf.numPages; pageNumber++) {
       if (signal?.aborted || this.disposed) return []
-      const pageIndex = await this.getPageText(pageNumber)
+      const pageIndex = await this.getPageText(pageNumber).catch(() => null)
       if (signal?.aborted || this.disposed) return []
 
-      const pageMatches = findMatchesInText(pageIndex.text, query, pageNumber, options)
-      if (pageMatches.length > 0) {
-        allMatches.push(...pageMatches)
+      if (!pageIndex) skippedPages++
+      else {
+        for (const match of findMatchesInText(pageIndex.text, query, pageNumber, options)) {
+          allMatches.push(match)
+        }
       }
 
       processedSinceYield++
       if (processedSinceYield >= yieldEvery && pageNumber < this.pdf.numPages) {
         processedSinceYield = 0
-        callbacks?.onProgress?.([...allMatches], false)
+        callbacks?.onProgress?.([...allMatches], false, skippedPages)
         await yieldToEventLoop()
         if (signal?.aborted || this.disposed) return []
       }
     }
 
     if (!signal?.aborted && !this.disposed) {
-      callbacks?.onProgress?.([...allMatches], true)
+      callbacks?.onProgress?.([...allMatches], true, skippedPages)
     }
     return allMatches
   }

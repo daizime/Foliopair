@@ -24,6 +24,7 @@ Function FoliopairDirectoryPage
   ${EndIf}
   ${If} ${FileExists} "$1"
   ${OrIf} ${FileExists} "$2"
+  ${OrIf} ${FileExists} "$0\paperflow.sqlite"
   ${OrIf} ${FileExists} "$0\foliopair.sqlite"
     StrCpy $FoliopairDataDirectory ""
     Abort

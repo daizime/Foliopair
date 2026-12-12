@@ -3,6 +3,34 @@ export interface BatchReferenceBlock {
   text: string
 }
 
+export interface BatchPageFailure {
+  skipReferences: boolean
+  message: string
+}
+
+export type FailedPages = Readonly<Record<number, BatchPageFailure>>
+export type FailedDocuments = Readonly<Record<string, FailedPages>>
+
+/** 仅记录本次会话实际失败的页。取消、尚未尝试的页、已命中缓存的成功页均不进入队列。 */
+export function updateFailedPages(
+  previous: FailedDocuments, documentId: string, page: number, failure: BatchPageFailure | null
+): FailedDocuments {
+  const current = previous[documentId]
+  if (!failure && !current?.[page]) return previous
+  const pages = { ...current }
+  if (failure) pages[page] = failure
+  else delete pages[page]
+  const next = { ...previous }
+  if (Object.keys(pages).length) next[documentId] = pages
+  else delete next[documentId]
+  return next
+}
+
+export function canContinueAfterPageFailure(message: string): boolean {
+  // 只跳过明确的单页内容错误。网络、额度、鉴权及未知错误均停止，等待用户决定。
+  return /^块 .+ 译文解析失败或公式标记不完整，未保存该批译文。/.test(message)
+}
+
 /**
  * 解析批量翻译页码范围（例如 "1-5, 8"）；为空时回退为 fallbackStart..totalPages。
  */

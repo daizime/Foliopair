@@ -77,6 +77,78 @@ describe('数据目录迁移', () => {
     expect(existsSync(join(target, 'paperflow.sqlite'))).toBe(false)
   })
 
+  it('合成 v0.2.1 结构的 v7 库原地升级至 v9，重开仍可读取原 PDF、笔记和进度', async () => {
+    const { document, bytes, validate } = await createLegacyLibrary()
+    const filename = join(source, 'paperflow.sqlite')
+    const fixture = new Database(filename)
+    try {
+      // 在本用例专属临时库中还原 v7 表结构，不读取真实用户目录。
+      fixture.exec(`
+        DROP TABLE document_rag_embeddings;
+        DROP TABLE document_rag_chunks;
+        DROP TABLE document_rag_fts;
+        ALTER TABLE chat_messages DROP COLUMN citations_json;
+        DROP INDEX idx_documents_temporary;
+        ALTER TABLE documents DROP COLUMN source_url;
+        ALTER TABLE documents DROP COLUMN is_temporary;
+        PRAGMA user_version = 7;
+      `)
+      const now = new Date().toISOString()
+      fixture.prepare(`INSERT INTO annotations
+        (id, document_id, page_number, color, quote_text, note, rects_json, sentence_ids_json, created_at, updated_at)
+        VALUES (?, ?, 1, 'yellow', 'synthetic', '合成旧笔记', '[]', '[]', ?, ?)`)
+        .run(crypto.randomUUID(), document.id, now, now)
+    } finally { fixture.close() }
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const { directory } = openStorage().prepareStartup()
+      expect(libraryDatabasePath(directory)).toBe(filename)
+      const upgraded = new LibraryDatabase(filename, { fileMustExist: true })
+      try {
+        upgraded.verifyIntegrity()
+        expect(upgraded.listDocuments()).toEqual([document])
+        expect(upgraded.getReaderState(document.id)?.scale).toBe(1.5)
+        expect(upgraded.searchLibrary('旧笔记', 'annotation')).toHaveLength(1)
+        expect(Buffer.from(await new DocumentService(upgraded, join(source, 'library'), validate).readPdfBytes(document.id))).toEqual(bytes)
+      } finally { upgraded.close() }
+    }
+    const check = new Database(filename, { readonly: true })
+    try { expect(check.pragma('user_version', { simple: true })).toBe(9) } finally { check.close() }
+  })
+
+  it('同目录双库或仅剩空数据库时拒绝启动，保护既有 PDF', async () => {
+    const { document, bytes } = await createLegacyLibrary()
+    writeFileSync(join(source, LIBRARY_DATABASE_FILENAME), '')
+    expect(() => openStorage().prepareStartup()).toThrow('同时存在')
+    mkdirSync(join(target, 'library'))
+    writeFileSync(join(target, 'library', document.id + '.pdf'), bytes)
+    writeFileSync(join(target, LIBRARY_DATABASE_FILENAME), '')
+    expect(() => libraryDatabasePath(target)).toThrow('数据库为空')
+    expect(readFileSync(join(source, 'library', document.id + '.pdf'))).toEqual(bytes)
+  })
+
+  it('一并迁移手动放入的未索引 PDF 并允许随后再次迁移', async () => {
+    const { bytes } = await createLegacyLibrary()
+    writeFileSync(join(source, 'library', 'extra.pdf'), bytes)
+    openStorage().requestMove(source, target)
+    const restarted = openStorage()
+    expect(restarted.prepareStartup().directory).toBe(target)
+    expect(restarted.finishMove()).toContain('已迁移文献库')
+    expect(readFileSync(join(target, 'library', 'extra.pdf'))).toEqual(bytes)
+    mkdirSync(source)
+    expect(() => openStorage().requestMove(target, source)).not.toThrow()
+  })
+
+  it('迁移完成到确认之间目标 PDF 损坏时不删除原件', async () => {
+    const { document, bytes } = await createLegacyLibrary()
+    openStorage().requestMove(source, target)
+    const restarted = openStorage()
+    expect(restarted.prepareStartup().directory).toBe(target)
+    writeFileSync(join(target, 'library', document.id + '.pdf'), '损坏的合成副本')
+    expect(restarted.finishMove()).toContain('待清理')
+    expect(readFileSync(join(source, 'library', document.id + '.pdf'))).toEqual(bytes)
+    expect(existsSync(join(source, 'paperflow.sqlite'))).toBe(true)
+  })
+
   it('发现原 PDF 损坏时保留原数据库和目录配置，清理本次临时副本', async () => {
     const { document } = await createLegacyLibrary()
     writeFileSync(join(source, 'library', `${document.id}.pdf`), '损坏的合成内容')

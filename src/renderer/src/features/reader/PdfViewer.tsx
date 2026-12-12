@@ -67,6 +67,8 @@ export interface PdfViewerProps {
   layoutKey?: string
   translationPageNumbers?: readonly number[]
   onKeyboardNavigate?(pageNumber: number): void
+  onRevealSearch?(): void
+  onActivePage?(documentId: string, pageNumber: number): void | (() => void)
   onPageData?(pageNumber: number, data: PdfPageData | null): void
   onPageLayout?(pageNumber: number, result: PageLayoutResult | null): void
   onPageBackdrop?(pageNumber: number, backdrop: PageBackdropSnapshot | null): void
@@ -124,6 +126,8 @@ export function PdfViewer({
   layoutKey,
   translationPageNumbers = EMPTY_TRANSLATION_PAGES,
   onKeyboardNavigate,
+  onRevealSearch,
+  onActivePage,
   onPageData,
   onPageLayout,
   onPageBackdrop,
@@ -173,6 +177,7 @@ export function PdfViewer({
   const [searchMatches, setSearchMatches] = useState<SearchMatch[]>([])
   const [activeMatchIndex, setActiveMatchIndex] = useState(0)
   const [searching, setSearching] = useState(false)
+  const [skippedSearchPages, setSkippedSearchPages] = useState(0)
 
   const [cropMargins, setCropMargins] = useState(false)
   const [cropCommit, setCropCommit] = useState(0)
@@ -672,6 +677,13 @@ export function PdfViewer({
     }
   }, [navigateToPageRef, navigate])
 
+  // 只接受当前 PDF 实例加载后的页码，避免切换文献时用上一份 PDF 的状态消费跳转。
+  useEffect(() => {
+    if (isActivePane && pdf && !loading && !error && activePdf.current === pdf) {
+      return onActivePage?.(record.id, pageNumber)
+    }
+  }, [isActivePane, pdf, loading, error, record.id, pageNumber, onActivePage])
+
   useLayoutEffect(() => {
     if (!analyzePageRef) return
     const analyze = async (targetPage: number): Promise<PageLayoutResult | null> => {
@@ -904,11 +916,12 @@ export function PdfViewer({
 
   useEffect(() => {
     const service = searchServiceRef.current
-    if (!pdf || loading || error || !service || !searchOpen || searchQuery.length === 0) {
-      setSearchMatches([])
-      setActiveMatchIndex(0)
+    setSkippedSearchPages(0)
+    setSearchMatches([])
+    setActiveMatchIndex(0)
+    pendingScrollMatchIdRef.current = null
+    if (!pdf || loading || error || !service || !searchOpen || !searchQuery.trim()) {
       setSearching(false)
-      pendingScrollMatchIdRef.current = null
       return
     }
     const controller = new AbortController()
@@ -917,8 +930,9 @@ export function PdfViewer({
 
     void service.search(searchQuery, { caseSensitive }, {
       signal: controller.signal,
-      onProgress: (matches, done) => {
+      onProgress: (matches, done, skippedPages) => {
         if (controller.signal.aborted || activePdf.current !== pdf) return
+        setSkippedSearchPages(skippedPages)
         setSearchMatches(matches)
         if (!jumpedInitial) {
           const forwardIndex = matches.findIndex(match => match.pageNumber >= current.current)
@@ -964,6 +978,7 @@ export function PdfViewer({
   }, [searchMatches, activeMatchIndex, navigate, scrollElementIntoReader])
 
   const openAndFocusSearch = useCallback((): void => {
+    onRevealSearch?.()
     setSearchOpen(true)
     const input = searchInputRef.current
     if (input) {
@@ -974,7 +989,7 @@ export function PdfViewer({
       searchInputRef.current?.focus({ preventScroll: true })
       searchInputRef.current?.select()
     })
-  }, [])
+  }, [onRevealSearch])
 
   const closeSearch = useCallback((): void => {
     setSearchOpen(false)
@@ -1236,7 +1251,7 @@ export function PdfViewer({
     const actions: ReaderToolbarActions = {
       toggleOutline: () => setOutlineOpen(open => !open),
       toggleSearch: () => {
-        if (searchOpenRef.current) closeSearch()
+        if (searchOpenRef.current && !onRevealSearch) closeSearch()
         else openAndFocusSearch()
       },
       setScale: applyScale,
@@ -1254,7 +1269,7 @@ export function PdfViewer({
         toolbarActionsRef.current = null
       }
     }
-  }, [toolbarActionsRef, applyScale, fitWidth, cancelNavigation, closeSearch, openAndFocusSearch])
+  }, [toolbarActionsRef, applyScale, fitWidth, cancelNavigation, closeSearch, openAndFocusSearch, onRevealSearch])
 
   useLayoutEffect(() => {
     onMirrorStateChangeRef.current?.(mirrorState)
@@ -1294,6 +1309,8 @@ export function PdfViewer({
         activeIndex={activeMatchIndex}
         totalMatches={searchMatches.length}
         searching={searching}
+        activePage={activeMatch?.pageNumber}
+        skippedPages={skippedSearchPages}
         inputRef={searchInputRef}
         onQueryChange={setSearchQuery}
         onToggleCaseSensitive={() => setCaseSensitive(value => !value)}

@@ -11,6 +11,7 @@ files:
   - package.json
   - LICENSE
   - docs/third-party-licenses.md
+  - '!**/node_modules/better-sqlite3/build/**'
 asar: true
 asarUnpack:
   - '**/*.node'

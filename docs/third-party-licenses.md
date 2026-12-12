@@ -56,6 +56,7 @@
 | `eslint-plugin-react-hooks` | 7.1.1 | MIT | [LICENSE](../resources/licenses/npm/eslint-plugin-react-hooks-7.1.1/LICENSE) |
 | `pdf-lib` | 1.17.1 | MIT | [LICENSE.md](../resources/licenses/npm/pdf-lib-1.17.1/LICENSE.md) |
 | `tailwindcss` | 4.3.3 | MIT | [LICENSE](../resources/licenses/npm/tailwindcss-4.3.3/LICENSE) |
+| `tar`（跨平台 Debian 打包，2026-12-12 核验） | 7.5.22 | BlueOak-1.0.0 | [LICENSE](../resources/licenses/npm/tar-7.5.22/LICENSE.md) |
 | `tsx` | 4.23.15 | MIT | [LICENSE](../resources/licenses/npm/tsx-4.23.15/LICENSE) |
 | `typescript` | 5.9.3 | Apache-2.0 | [LICENSE.txt](../resources/licenses/npm/typescript-5.9.3/LICENSE.txt) |
 | `typescript-eslint` | 8.72.0 | MIT | [LICENSE](../resources/licenses/npm/typescript-eslint-8.72.0/LICENSE) |

@@ -154,6 +154,7 @@ export interface SplitPdfPaneProps {
   onOpenSettings(): void
   onClose(): void
   onPageCount(): Promise<void>
+  onActivePage(documentId: string, pageNumber: number): void | (() => void)
   onResizerPointerDown(event: ReactPointerEvent<HTMLDivElement>): void
   onResizerPointerMove(event: ReactPointerEvent<HTMLDivElement>): void
   onResizerPointerUp(event: ReactPointerEvent<HTMLDivElement>): void
@@ -216,6 +217,7 @@ export function SplitPdfPane({
   onOpenSettings,
   onClose,
   onPageCount,
+  onActivePage,
   onResizerPointerDown,
   onResizerPointerMove,
   onResizerPointerUp,
@@ -716,7 +718,6 @@ export function SplitPdfPane({
             disabled={mirror.toolbarDisabled}
             onClick={() => {
               onFocus()
-              if (paneViewMode === 'translation') onChangeViewMode('dual')
               toolbarActionsRef.current?.toggleSearch()
             }}
           >
@@ -753,9 +754,11 @@ export function SplitPdfPane({
             layoutKey={paneViewMode}
             translationPageNumbers={paneViewMode === 'source' ? undefined : paneTranslation.visiblePageNumbers}
             onKeyboardNavigate={paneViewMode === 'translation' ? navigateVisiblePage : undefined}
+            onRevealSearch={paneViewMode === 'translation' ? () => onChangeViewMode('dual') : undefined}
             isActivePane={isFocused}
             shortcuts={shortcuts}
             onPageCount={onPageCount}
+            onActivePage={onActivePage}
             onPageLayout={paneTranslation.handlePageLayout}
             onPageBackdrop={paneTranslation.handlePageBackdrop}
             onScrollRootChange={paneTranslation.setPdfScrollEl}

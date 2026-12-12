@@ -23,7 +23,7 @@ function fakeRelease(contents: string = syntheticInstaller) {
     if (url.endsWith('/latest')) return redirect(`${releases}/tag/v0.10.0`)
     if (url.endsWith('SHA256SUMS-v0.10.0.txt')) return new Response(`${digest}  ${installerName}\n`)
     if (url.endsWith(installerName)) return redirect('https://release-assets.githubusercontent.com/synthetic-installer')
-    if (url.endsWith('/synthetic-installer') && init?.method !== 'HEAD') return new Response(contents)
+    if (url.endsWith('/synthetic-installer')) return new Response(init?.method === 'HEAD' ? null : contents)
     throw new Error('未预期的请求')
   })
 }
@@ -35,16 +35,37 @@ describe('启动检查与安装包下载', () => {
     const check = updates.check()
     expect(updates.check()).toBe(check)
     await expect(check).resolves.toEqual({ status: 'available', currentVersion: '0.9.9', latestVersion: '0.10.0', canInstall: true })
-    expect(request).toHaveBeenCalledTimes(3)
+    expect(request).toHaveBeenCalledTimes(4)
     expect(request.mock.calls[2][1]?.method).toBe('HEAD')
+    expect(request.mock.calls[3][1]?.method).toBe('HEAD')
     const root = await mkdtemp(join(tmpdir(), 'foliopair-update-test-'))
     try {
       const installer = join(root, 'installer.exe')
       await updates.downloadInstaller(installer)
       expect(await readFile(installer, 'utf8')).toBe(syntheticInstaller)
-      expect(request).toHaveBeenCalledTimes(5)
+      expect(request).toHaveBeenCalledTimes(6)
     } finally {
       await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('同名摘要冲突或最终地址失效时不提供更新，不获取安装包正文', async () => {
+    for (const conflict of [true, false]) {
+      const fake = fakeRelease()
+      const updates = new ApplicationUpdates('0.9.9', 'win-x64-setup.exe', true, async (input, init) => {
+        if (conflict && String(input).endsWith('.txt')) {
+          return new Response(['1', '2'].map(ch => ch.repeat(64) + '  ' + installerName).join('\n'))
+        }
+        if (String(input).endsWith('/synthetic-installer')) {
+          expect(init?.method).toBe('HEAD')
+          return new Response(null, { status: 404 })
+        }
+        return fake(input, init)
+      })
+      await expect(updates.check()).resolves.toMatchObject({
+        status: 'error', message: expect.stringContaining(conflict ? '冲突' : '不可下载')
+      })
+      expect(updates.downloadUrl).toBeUndefined()
     }
   })
 

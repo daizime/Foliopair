@@ -25,6 +25,7 @@ import type {
   ExportFolderPdfsInput,
   ExportTranslationPage,
   ExportTranslationPageBlock,
+  LibrarySearchHit,
   ProviderBalanceSnapshot,
   ResearchProfile,
   TranslatePageResult,
@@ -89,8 +90,13 @@ import {
   type UsageToastState
 } from './features/translation/usage-format'
 import {
+  canContinueAfterPageFailure,
   findReferencesHeadingBlockIndex,
-  parseBatchPageRange
+  parseBatchPageRange,
+  updateFailedPages,
+  type BatchPageFailure,
+  type FailedDocuments,
+  type FailedPages
 } from './features/translation/batch-translation'
 import {
   SelectionCompanionBar,
@@ -316,6 +322,10 @@ export default function App(): React.JSX.Element {
   const [translationsByPage, setTranslationsByPage] = useState<Map<number, Map<string, TranslatedBlockRecord>>>(() => new Map())
   const [translatingPagesByDocId, setTranslatingPagesByDocId] = useState<Record<string, number>>({})
   const [batchQueuesByDocId, setBatchQueuesByDocId] = useState<Record<string, BatchQueueProgress>>({})
+  const [failedByDocument, setFailedByDocument] = useState<FailedDocuments>({})
+  const recordPageResult = useCallback((id: string, page: number, failure: BatchPageFailure | null) => {
+    setFailedByDocument(prev => updateFailedPages(prev, id, page, failure))
+  }, [])
   const [batchOptionsOpen, setBatchOptionsOpen] = useState(false)
   const [batchRangeDraft, setBatchRangeDraft] = useState('')
   const [batchSkipReferences, setBatchSkipReferences] = useState(true)
@@ -577,7 +587,7 @@ export default function App(): React.JSX.Element {
   const prefetchedPagesRef = useRef<Set<string>>(new Set())
   const explainRequestIdRef = useRef(0)
   const peekRequestIdRef = useRef(0)
-  const pendingJumpRef = useRef<{ documentId: string; pageNumber: number } | null>(null)
+  const [pendingHit, setPendingHit] = useState<LibrarySearchHit | null>(null)
   const explainAnchorRef = useRef<{
     paneId: string
     documentId: string
@@ -641,6 +651,7 @@ export default function App(): React.JSX.Element {
 
   const translatingPage = selectedDocumentId ? (translatingPagesByDocId[selectedDocumentId] ?? null) : null
   const batchQueue = selectedDocumentId ? (batchQueuesByDocId[selectedDocumentId] ?? null) : null
+  const failedPages = selectedDocumentId ? failedByDocument[selectedDocumentId] : undefined
 
   const handlePrefetchNextPageChange = useCallback((enabled: boolean): void => {
     setPrefetchNextPage(enabled)
@@ -756,6 +767,11 @@ export default function App(): React.JSX.Element {
   useEffect(() => {
     if (library.loading || library.loadError) return
     const validIds = new Set(library.allDocuments.map(doc => doc.id))
+    for (const [id, token] of batchAbortMapRef.current) {
+      if (!validIds.has(id)) token.aborted = true
+    }
+    setFailedByDocument(prev => Object.keys(prev).every(id => validIds.has(id))
+      ? prev : Object.fromEntries(Object.entries(prev).filter(([id]) => validIds.has(id))))
     setTranslatingPagesByDocId(prev => {
       const staleIds = Object.keys(prev).filter(id => !validIds.has(id))
       if (staleIds.length === 0) return prev
@@ -991,6 +1007,7 @@ export default function App(): React.JSX.Element {
 
   const handleOpenDocument = useCallback(
     (docId: string): void => {
+      setPendingHit(null)
       setActiveWebTabId(null)
       setOpenTabIds(prev => (prev.includes(docId) ? prev : [...prev, docId]))
       if (resolvedPanes.length >= 2) {
@@ -1426,6 +1443,8 @@ export default function App(): React.JSX.Element {
         })
         .catch(() => {
           loadedAnnotationDocsRef.current.delete(docId)
+          // 无法加载批注矩形时仍提供按页定位。
+          setPendingHit(hit => hit?.documentId === docId ? { ...hit, annotationId: undefined } : hit)
         })
     }
   }, [openAnnotationDocIds, openAnnotationDocIdsKey, library.documents])
@@ -1504,20 +1523,6 @@ export default function App(): React.JSX.Element {
   }, [theme])
 
   const updateLocalProgress = library.updateLocalProgress
-  useEffect(() => {
-    if (selectedDocumentId && mirrorState.pageCount > 0 && mirrorState.currentPage >= 1) {
-      updateLocalProgress(selectedDocumentId, mirrorState.currentPage)
-    }
-  }, [selectedDocumentId, mirrorState.pageCount, mirrorState.currentPage, updateLocalProgress])
-
-  useEffect(() => {
-    const pending = pendingJumpRef.current
-    if (!pending || pending.documentId !== selectedDocumentId || mirrorState.pageCount <= 0 || mirrorState.toolbarDisabled) {
-      return
-    }
-    pendingJumpRef.current = null
-    navigateToPageRef.current?.(pending.pageNumber)
-  }, [selectedDocumentId, mirrorState.pageCount, mirrorState.toolbarDisabled])
 
   useEffect(() => {
     return window.paperflow.onTranslationProgress(event => {
@@ -1624,12 +1629,14 @@ export default function App(): React.JSX.Element {
           force,
           ...(context ? { context } : {})
         })
+        recordPageResult(targetDocumentId, pageNumber, null)
         void handleTranslationCompleted(targetDocumentId, result)
         if (selectedDocumentIdRef.current !== targetDocumentId) return
         setTranslationsByPage(prev => mergePageTranslationRecords(prev, pageNumber, result.items))
       } catch (err: unknown) {
         const message = formatTranslationErrorMessage(err)
         if (!/已取消/.test(message)) {
+          if (!force) recordPageResult(targetDocumentId, pageNumber, { message, skipReferences: false })
           handleTranslationErrorToast(message)
         }
         if (selectedDocumentIdRef.current === targetDocumentId) {
@@ -1647,7 +1654,7 @@ export default function App(): React.JSX.Element {
         })
       }
     },
-    [selectedDocumentId, layouts, loadPageCache, setDocTranslatingPage, handleTranslationCompleted, handleTranslationErrorToast]
+    [selectedDocumentId, layouts, loadPageCache, setDocTranslatingPage, handleTranslationCompleted, handleTranslationErrorToast, recordPageResult]
   )
 
   const setDocBatchQueue = useCallback((docId: string, progress: BatchQueueProgress | null): void => {
@@ -1776,13 +1783,16 @@ export default function App(): React.JSX.Element {
   const handleTranslateBatch = useCallback(
     async (
       startPage: number,
-      options?: { rangeText?: string; skipReferences?: boolean }
+      options?: { rangeText?: string; skipReferences?: boolean; retry?: FailedPages }
     ): Promise<void> => {
       const targetDocumentId = selectedDocumentId
       const totalPageCount = mirrorState.pageCount
       if (!targetDocumentId || totalPageCount <= 0) return
 
-      const pagePlan = parseBatchPageRange(options?.rangeText ?? '', totalPageCount, startPage)
+      const retry = options?.retry
+      const pagePlan = retry
+        ? Object.keys(retry).map(Number).filter(page => page >= 1 && page <= totalPageCount)
+        : parseBatchPageRange(options?.rangeText ?? '', totalPageCount, startPage)
       if (pagePlan.length === 0) {
         library.reportError(`页码范围无效，请输入 1-${totalPageCount} 之间的页码（如 1-5, 8）。`)
         return
@@ -1793,7 +1803,8 @@ export default function App(): React.JSX.Element {
       const token = { aborted: false }
       batchAbortMapRef.current.set(targetDocumentId, token)
 
-      const skipReferences = Boolean(options?.skipReferences)
+      let failures = 0
+      let firstError = ''
       const totalPages = pagePlan.length
       setBatchOptionsOpen(false)
       setTranslationError(null)
@@ -1823,10 +1834,11 @@ export default function App(): React.JSX.Element {
       try {
         for (let idx = 0; idx < pagePlan.length; idx += 1) {
           const pageNumber = pagePlan[idx]
+          const skipReferences = retry?.[pageNumber]?.skipReferences ?? Boolean(options?.skipReferences)
           if (token.aborted) break
           setDocBatchQueue(targetDocumentId, {
             currentPage: pageNumber,
-            completedPages: idx,
+            completedPages: idx - failures,
             totalPages
           })
 
@@ -1862,11 +1874,8 @@ export default function App(): React.JSX.Element {
               allBlocks.map(b => ({ kind: b.kind, text: b.sourceText }))
             )
             if (refHeadingIdx >= 0) {
-              skippedFromPage = pageNumber
+              if (!retry) skippedFromPage = pageNumber
               allBlocks = allBlocks.slice(0, refHeadingIdx)
-              if (allBlocks.length === 0) {
-                break
-              }
             }
           }
           if (allBlocks.length === 0) {
@@ -1889,6 +1898,7 @@ export default function App(): React.JSX.Element {
               }
             }
           }
+          if (token.aborted) break
           if (pageMap) loopTranslations.set(pageNumber, pageMap)
 
           const allCached = allBlocks.every(block =>
@@ -1897,13 +1907,30 @@ export default function App(): React.JSX.Element {
           if (!allCached) {
             setDocTranslatingPage(targetDocumentId, pageNumber)
             const context = buildPageTranslationContext(loopLayouts, pageNumber, loopTranslations)
-            const result = await window.paperflow.translatePage({
-              documentId: targetDocumentId,
-              pageNumber,
-              blocks: allBlocks,
-              force: false,
-              ...(context ? { context } : {})
-            })
+            let result: TranslatePageResult
+            try {
+              result = await window.paperflow.translatePage({
+                documentId: targetDocumentId,
+                pageNumber,
+                blocks: allBlocks,
+                force: false,
+                ...(context ? { context } : {})
+              })
+            } catch (err) {
+              const message = formatTranslationErrorMessage(err)
+              if (token.aborted || /已取消/.test(message)) break
+              recordPageResult(targetDocumentId, pageNumber, { skipReferences, message })
+              failures++
+              firstError ||= message
+              if (!canContinueAfterPageFailure(message)) {
+                handleTranslationErrorToast(message)
+                firstError = message
+                break
+              }
+              if (skippedFromPage !== null) break
+              continue
+            }
+            if (token.aborted) break
             const updatedPageMap = new Map(loopTranslations.get(pageNumber) ?? [])
             for (const row of result.items) updatedPageMap.set(row.blockId, row)
             loopTranslations.set(pageNumber, updatedPageMap)
@@ -1921,10 +1948,12 @@ export default function App(): React.JSX.Element {
             }
           }
 
+          recordPageResult(targetDocumentId, pageNumber, null)
           if (skippedFromPage !== null) {
             break
           }
         }
+        if (token.aborted) return
         if (lastBatchResult && batchTranslatedPages > 0) {
           const aggregated: TranslatePageResult = {
             ...lastBatchResult,
@@ -1944,7 +1973,11 @@ export default function App(): React.JSX.Element {
             pageCountOverride: batchTranslatedPages > 1 ? batchTranslatedPages : undefined
           })
         }
-        if (skippedFromPage !== null && !token.aborted) {
+        if (failures && selectedDocumentIdRef.current === targetDocumentId) {
+          setTranslationError(`${failures} 页翻译失败，可在「连续译」菜单重试。\n${firstError}`)
+        } else if (retry && !failures && selectedDocumentIdRef.current === targetDocumentId) {
+          library.reportNotice('失败页已重新处理。')
+        } else if (!failures && skippedFromPage !== null) {
           library.reportNotice(`连续翻译已完成（已自动跳过自第 ${skippedFromPage} 页起的参考文献页）。`)
         }
       } catch (err: unknown) {
@@ -1974,6 +2007,7 @@ export default function App(): React.JSX.Element {
       handlePageLayout,
       analyzeStandalonePdfPage,
       setDocTranslatingPage,
+      recordPageResult,
       handleTranslationCompleted,
       handleTranslationErrorToast
     ]
@@ -2080,7 +2114,7 @@ export default function App(): React.JSX.Element {
       return
     }
     const nextPage = mirrorState.currentPage + 1
-    if (nextPage > mirrorState.pageCount) return
+    if (nextPage > mirrorState.pageCount || failedPages) return
     const currentLayout = layouts.get(mirrorState.currentPage)
     const currentProgress = countTranslatedBlocks(currentLayout, translationsByPage.get(mirrorState.currentPage))
     if (currentProgress.total === 0 || currentProgress.translated < currentProgress.total) {
@@ -2149,6 +2183,7 @@ export default function App(): React.JSX.Element {
     mirrorState.pageCount,
     translatingPage,
     batchQueue,
+    failedPages,
     layouts,
     translationsByPage,
     handlePageLayout,
@@ -2160,6 +2195,7 @@ export default function App(): React.JSX.Element {
     if (
       !selectedDocumentId ||
       autoTranslateRequestedDocumentRef.current !== selectedDocumentId ||
+      failedPages ||
       viewMode !== 'dual' ||
       isCompareMode ||
       mirrorState.pageCount <= 0 ||
@@ -2433,6 +2469,7 @@ export default function App(): React.JSX.Element {
     mirrorState.toolbarDisabled,
     translationSettings,
     autoTranslateRetryTick,
+    failedPages,
     handlePageLayout,
     analyzeStandalonePdfPage,
     setDocBatchQueue,
@@ -3488,19 +3525,48 @@ export default function App(): React.JSX.Element {
     setReturnTarget(null)
   }, [returnTarget, resolvePaneHandle])
 
-  const selectDocument = library.select
   const handleJumpToSearchHit = useCallback(
-    (documentId: string, pageNumber: number | null): void => {
-      if (documentId !== selectedDocumentIdRef.current) {
-        pendingJumpRef.current = pageNumber !== null ? { documentId, pageNumber } : null
-        selectDocument(documentId)
-        return
+    (hit: LibrarySearchHit): void => {
+      if (!docByIdRef.current.has(hit.documentId)) return
+      setExpandedPaneId(null)
+      handleOpenDocument(hit.documentId)
+      const pane = resolvedPanes.find(item => item.document.id === hit.documentId)?.pane ?? activePaneItem?.pane
+      const mode = isCompareMode && pane ? getPaneViewMode(pane) : resolveDocumentViewMode(docViewModes, hit.documentId)
+      if ((hit.source === 'translation' && mode === 'source') || (hit.source === 'annotation' && mode === 'translation')) {
+        if (isCompareMode && pane) handleChangePaneViewMode(pane.id, 'dual')
+        else persistDocViewMode(hit.documentId, 'dual')
       }
-      if (pageNumber !== null) {
-        navigatePrimaryReader(pageNumber)
-      }
+      setPendingHit(hit)
     },
-    [selectDocument, navigatePrimaryReader]
+    [handleOpenDocument, resolvedPanes, activePaneItem, isCompareMode, docViewModes, handleChangePaneViewMode, persistDocViewMode]
+  )
+
+  const handleActivePage = useCallback((documentId: string, page: number): void | (() => void) => {
+    if (activeWebTabId || activeDocumentId !== documentId) return
+    if (!docByIdRef.current.get(documentId)?.isTemporary) updateLocalProgress(documentId, page)
+    if (!pendingHit?.pageNumber || pendingHit.documentId !== documentId) return
+    if (pendingHit.annotationId && !annotationsByDocId.has(documentId)) return
+    const target = pendingHit.pageNumber
+    // 等待新栏注册导航句柄、译文区根据新页数完成布局。切换标签时撤销旧请求。
+    const frame = requestAnimationFrame(() => {
+      const handle = resolvePaneHandle(effectiveActivePaneId)
+      if (handle?.documentId !== documentId) return
+      handle.navigateToPage(target)
+      if (pendingHit.source === 'translation' && handle.getViewMode() === 'dual' && !handle.getScrollSyncLocked()) {
+        const { translation } = handle.getScrollElements()
+        translation?.querySelector<HTMLElement>(`.translation-page[data-page-number="${target}"]`)
+          ?.scrollIntoView({ block: 'start' })
+      }
+      const annotation = annotationsByDocId.get(documentId)?.find(item => item.id === pendingHit.annotationId)
+      if (annotation?.rects.length) handle.highlightAnnotation(annotation)
+      setPendingHit(null)
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [activeWebTabId, activeDocumentId, updateLocalProgress, pendingHit, resolvePaneHandle, effectiveActivePaneId, annotationsByDocId])
+
+  const searchRevision = useMemo(
+    () => ({ documents: library.documents, annotationsByDocId, translationsByPage, translationRevision }),
+    [library.documents, annotationsByDocId, translationsByPage, translationRevision]
   )
 
   const handleRightDrivingLeft = useCallback((): void => {
@@ -4472,7 +4538,7 @@ export default function App(): React.JSX.Element {
   let summaryText = ''
   if (hasDocument) {
     if (batchQueue) {
-      summaryText = `连续翻译 第 ${batchQueue.currentPage}/${batchQueue.totalPages} 页 (已完成 ${batchQueue.completedPages} 页)…`
+      summaryText = `连续翻译第 ${batchQueue.currentPage} 页 · 已完成 ${batchQueue.completedPages}/${batchQueue.totalPages} 页…`
     } else if (isCurrentNoText) {
       summaryText = `第 ${mirrorState.currentPage} 页 · 扫描页`
     } else if (!currentLayout) {
@@ -4885,6 +4951,10 @@ export default function App(): React.JSX.Element {
           fullSummary={fullSummary}
           translatingPage={translatingPage}
           batchQueue={batchQueue}
+          failedPages={failedPages}
+          onRetryFailed={() => {
+            if (failedPages) void handleTranslateBatch(1, { retry: failedPages })
+          }}
           isCurrentFullyTranslated={isCurrentFullyTranslated}
           hasCurrentLayout={Boolean(currentLayout)}
           currentProgressTotal={currentProgress.total}
@@ -4912,7 +4982,6 @@ export default function App(): React.JSX.Element {
             toolbarActionsRef.current?.toggleOutline()
           }}
           onToggleSearch={() => {
-            if (viewMode === 'translation') setViewMode('dual')
             toolbarActionsRef.current?.toggleSearch()
           }}
           onChangeViewMode={mode => setViewMode(mode, true)}
@@ -4962,6 +5031,8 @@ export default function App(): React.JSX.Element {
           folders={library.folders}
           activeFolderId={activeFolderId}
           readerProgress={library.readerProgress}
+          recentIds={library.recentIds}
+          searchRevision={searchRevision}
           recommendedTags={researchProfile?.recommendedTags ?? []}
           selectedId={library.selected?.id}
           secondarySelectedId={isCompareMode ? resolvedPanes[1]?.document.id : undefined}
@@ -5253,9 +5324,6 @@ export default function App(): React.JSX.Element {
                     disabled={mirrorState.toolbarDisabled}
                     onClick={() => {
                       setActivePaneId(primaryPane.pane.id)
-                      if (primaryPaneViewMode === 'translation') {
-                        handleChangePaneViewMode(primaryPane.pane.id, 'dual')
-                      }
                       toolbarActionsRef.current?.toggleSearch()
                     }}
                   >
@@ -5299,9 +5367,11 @@ export default function App(): React.JSX.Element {
                     layoutKey={primaryPaneViewMode}
                     translationPageNumbers={primaryPaneViewMode === 'source' ? undefined : visibleTranslationPages}
                     onKeyboardNavigate={primaryPaneViewMode === 'translation' ? navigatePrimaryReader : undefined}
+                    onRevealSearch={primaryPaneViewMode === 'translation' ? () => handleChangePaneViewMode(primaryPane.pane.id, 'dual') : undefined}
                     isActivePane={effectiveActivePaneId === primaryPane.pane.id}
                     shortcuts={shortcuts}
                     onPageCount={library.refresh}
+                    onActivePage={handleActivePage}
                     onPageLayout={handlePageLayout}
                     onPageBackdrop={handlePageBackdrop}
                     onScrollRootChange={setPdfScrollEl}
@@ -5426,6 +5496,7 @@ export default function App(): React.JSX.Element {
                     syncPrimarySelected(next)
                   }}
                   onPageCount={library.refresh}
+                  onActivePage={handleActivePage}
                   onResizerPointerDown={event => handlePaneResizerPointerDown(item.pane.id, event)}
                   onResizerPointerMove={handlePaneResizerPointerMove}
                   onResizerPointerUp={handlePaneResizerPointerUp}
@@ -5457,9 +5528,11 @@ export default function App(): React.JSX.Element {
                   layoutKey={viewMode}
                   translationPageNumbers={viewMode === 'source' ? undefined : visibleTranslationPages}
                   onKeyboardNavigate={viewMode === 'translation' ? navigatePrimaryReader : undefined}
+                  onRevealSearch={viewMode === 'translation' ? () => setViewMode('dual') : undefined}
                   isActivePane
                   shortcuts={shortcuts}
                   onPageCount={library.refresh}
+                  onActivePage={handleActivePage}
                   onPageLayout={handlePageLayout}
                   onPageBackdrop={handlePageBackdrop}
                   onScrollRootChange={setPdfScrollEl}
@@ -5494,12 +5567,17 @@ export default function App(): React.JSX.Element {
                   importing={library.importing}
                   libraryCollapsed={libraryCollapsed}
                   resumeDocument={
+                    docById.get(library.recentIds[0]) ??
                     (lastClosedDocumentId ? docById.get(lastClosedDocumentId) : null) ??
                     library.documents[0] ??
                     library.allDocuments[0] ??
                     null
                   }
                   initialQuoteIndex={emptyStageVisitSeq}
+                  recent={library.recentIds.slice(0, 3).flatMap(id => {
+                    const document = docById.get(id)
+                    return document ? [{ document, page: library.readerProgress[id] }] : []
+                  })}
                   onImportPdf={importPdf}
                   onOpenWebPdf={() => setWebPdfModal({ open: true })}
                   onResumeDocument={handleOpenDocument}

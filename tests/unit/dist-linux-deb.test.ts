@@ -1,5 +1,9 @@
-import { readFile } from 'node:fs/promises'
-import { resolve } from 'node:path'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { gunzipSync } from 'node:zlib'
+import { Header } from 'tar'
+import { writePortableDeb } from '../../scripts/portable-deb'
 import { describe, expect, it } from 'vitest'
 import {
   LINUX_DEB_DEPENDS,
@@ -13,6 +17,45 @@ import {
 } from '../../scripts/dist-linux-deb'
 
 describe('scripts/dist-linux-deb 辅助逻辑', () => {
+  it('合成载荷验证 deb 2.0 成员顺序、对齐、root 所有权和可执行位，拒绝越界路径', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'foliopair-deb-unit-'))
+    const target = join(root, 'test.deb')
+    const file = { path: 'opt/Foliopair/foliopair', contents: Buffer.from('synthetic'), mode: 0o755 }
+    try {
+      await writePortableDeb(target, [{ ...file, path: 'control', mode: 0o644 }], [file])
+      const bytes = await readFile(target)
+      expect(bytes.subarray(0, 8).toString()).toBe('!<arch>\n')
+      let offset = 8
+      for (const name of ['debian-binary', 'control.tar.gz', 'data.tar.gz']) {
+        expect(bytes.subarray(offset, offset + 16).toString().trim()).toBe(name)
+        expect(bytes.subarray(offset + 58, offset + 60).toString()).toBe('`\n')
+        const size = Number(bytes.subarray(offset + 48, offset + 58).toString())
+        const payload = bytes.subarray(offset + 60, offset + 60 + size)
+        if (name === 'debian-binary') expect(payload.toString()).toBe('2.0\n')
+        else {
+          const tar = gunzipSync(payload)
+          const control = name === 'control.tar.gz'
+          if (!control) {
+            expect(new Header(tar)).toMatchObject({ path: './opt/', mode: 0o755, type: 'Directory' })
+            expect(new Header(tar, 512)).toMatchObject({ path: './opt/Foliopair/', mode: 0o755, type: 'Directory' })
+          }
+          const start = control ? 0 : 1024
+          expect(new Header(tar, start)).toMatchObject({
+            cksumValid: true, path: control ? './control' : './' + file.path,
+            mode: control ? 0o644 : 0o755, uid: 0, gid: 0, size: file.contents.length
+          })
+          expect(tar.subarray(start + 512, start + 512 + file.contents.length)).toEqual(file.contents)
+        }
+        offset += 60 + size + size % 2
+      }
+      expect(offset).toBe(bytes.length)
+      await expect(writePortableDeb(target, [], [{ ...file, path: '../escape' }])).rejects.toThrow('归档成员')
+      expect(await readFile(target)).toEqual(bytes)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   it('parseDebCliArgs 返回默认路径并支持自定义参数与 --help', () => {
     expect(parseDebCliArgs([], '0.1.0')).toEqual({
       fromTar: 'release/Foliopair-0.1.0-linux-x64.tar.gz',

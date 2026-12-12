@@ -7,6 +7,7 @@ import {
   type SplitPane
 } from '../reader/split-panes'
 import { LockIcon, type BatchQueueProgress } from '../translation/TranslationPanel'
+import type { FailedPages } from '../translation/batch-translation'
 
 export type ReaderViewMode = 'source' | 'dual' | 'translation'
 
@@ -27,6 +28,8 @@ export interface WorkspaceTabsBarProps {
   fullSummary: string
   translatingPage: number | null
   batchQueue: BatchQueueProgress | null
+  failedPages?: FailedPages
+  onRetryFailed(): void
   isCurrentFullyTranslated: boolean
   hasCurrentLayout: boolean
   currentProgressTotal: number
@@ -82,6 +85,8 @@ export function WorkspaceTabsBar({
   fullSummary,
   translatingPage,
   batchQueue,
+  failedPages,
+  onRetryFailed,
   isCurrentFullyTranslated,
   hasCurrentLayout,
   currentProgressTotal,
@@ -122,6 +127,7 @@ export function WorkspaceTabsBar({
   const [tempBusy, setTempBusy] = useState<'promote' | 'discard' | null>(null)
   const isViewingWebTab = activeWebTabId !== null
   const totalTabCount = openTabs.length + webTabs.length
+  const retryPages = Object.keys(failedPages ?? {})
 
   const handlePromoteTemp = async (): Promise<void> => {
     if (!activeDocument?.isTemporary || !onPromoteTemporaryDocument || tempBusy) return
@@ -357,14 +363,25 @@ export function WorkspaceTabsBar({
                             data-testid="batch-translate-options-btn"
                             aria-label="连续翻译范围与选项"
                             aria-expanded={batchOptionsOpen}
-                            title="设置连续翻译页码范围与跳过参考文献"
+                            title={retryPages.length ? `${retryPages.length} 页失败，展开重试` : '设置连续翻译页码范围与跳过参考文献'}
                             onClick={onToggleBatchOptions}
                           >
-                            ▾
+                            {retryPages.length ? `失败 ${retryPages.length} ▾` : '▾'}
                           </button>
                         </div>
                         {batchOptionsOpen ? (
                           <div className="translation-toolbar-popover" data-testid="batch-translate-popover">
+                            {failedPages && retryPages.length > 0 && (
+                              <div className="translation-toolbar-popover__field">
+                                <span title={failedPages[Number(retryPages[0])].message}>
+                                  第 {retryPages.slice(0, 8).join('、')}{retryPages.length > 8 ? '…' : ''} 页失败
+                                </span>
+                                <button type="button" className="translation-header__btn" onClick={onRetryFailed}
+                                  title="仅重试本次会话中失败的页，保留各页原有的参考文献选项，复用有效缓存">
+                                  重试失败页（{retryPages.length}）
+                                </button>
+                              </div>
+                            )}
                             <div className="translation-toolbar-popover__title">连续翻译选项（后台不中断）</div>
                             <label className="translation-toolbar-popover__field">
                               <span>页码范围（总 {pageCount} 页）</span>

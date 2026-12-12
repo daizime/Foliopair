@@ -27,6 +27,8 @@ Foliopair 基于 **Electron 44 + React 19 + TypeScript + PDF.js 6.4 + SQLite（b
 - **多篇并排对比分栏**：支持从标签页或分栏标题拖放至阅读区左/中/右边缘动态并排、互换位置，每栏支持独立视图模式与临时放大精读。
 - **三套语义全局主题（明亮 / 护眼 / 深色）**：基于纸墨档案 / 暖棉纸 / 石墨暗桌设计令牌；**护眼暖纸**通过 `mix-blend-mode: multiply` 自然着色，**深色模式**统一反色底图、暗调译文覆写底色、行内公式混色与高饱和批注标识。
 - **科研排版细节**：支持 `裁剪白边` 联动适宽阅读、`Ctrl+F` 取消式全文搜索、`Ctrl+滚轮` 缩放、跨页/双栏/公式/旋转页连续高亮与 `forced-colors` 高对比度适配。
+- **查找与回到原文**。文内搜索可跨行匹配带空格的短语，并显示命中所在页和读取失败的页数。左栏输入关键词后可选择批注或译文，并跳到相应文献和页码。只搜索本地数据。关闭全部标签后，工作台显示最多三篇最近阅读的正式文献。
+- **重试失败页**。在「连续译」下拉菜单中手动重试本次会话失败的页面。保留各页的参考文献选项，复用有效缓存。译文解析或公式标记校验失败时继续下一页，服务或配置异常时暂停，尚未尝试的页面需重新选择范围。
 
 ### 3. 单/双栏版面保真翻译、跨页上下文连贯与多格式导出
 - **单/双栏识别、右边界对齐与零遮挡排版**：右侧基于原页 `ImageBitmap` 底图完整保留矢量图表、表格与公式块（自动跳过 `formula` 块与图形表格区域），区分原文单栏、双栏与跨栏区域逐段拆译；译文框自动吸附右边界并纵向防重叠重排，保持零上下覆盖与零纵向漂移，支持左右点击/拖选句段实时双向联动，以及鼠标悬停译文块右上角胶囊直接手工修订或单段重译。
@@ -85,9 +87,10 @@ pnpm dev
 | `pnpm test:e2e` | 运行 Playwright 真实 Electron 桌面端到端测试（需先执行 `pnpm build`） |
 | `pnpm build` | 生产构建到 `out/` |
 | `pnpm dist:win` | 构建 Windows x64 NSIS 安装包 `release/Foliopair-<version>-win-x64-setup.exe`（`--publish never`） |
+| `pnpm dist:win:signed` | 要求使用有效签名配置构建 Windows 安装包，缺少签名时构建失败。仅在本机或受控构建环境提供凭据 |
 | `pnpm pack:win` | 构建 Windows 解包版 `release/win-unpacked/Foliopair.exe`（`--publish never`） |
 | `pnpm dist:linux` | 构建 Linux x64 便携 `.tar.gz`（`release/Foliopair-<version>-linux-x64.tar.gz`，支持跨平台构建并校验 Electron SHA-256 与 POSIX 权限） |
-| `pnpm dist:linux:deb` | 在 Ubuntu/Debian 上封装 `release/Foliopair-<version>-linux-x64.deb`（包名维持 `paperflow`、桌面入口显示为 `Foliopair`） |
+| `pnpm dist:linux:deb` | 基于同版本 Linux 归档生成 `release/Foliopair-<version>-linux-x64.deb`。Linux 使用 dpkg-deb，其他平台按 [Debian 格式](https://manpages.debian.org/bookworm/dpkg-dev/deb.5.en.html) 封装。保留包名 `paperflow` 以兼容升级，桌面入口为 `Foliopair` |
 | `pnpm fixtures` | 重新生成可再分发的原创合成测试 PDF |
 | `pnpm rebuild:electron` | 在真实 Electron 中验证 `better-sqlite3` Node-API 兼容性 |
 

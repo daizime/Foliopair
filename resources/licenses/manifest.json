@@ -157,6 +157,15 @@
       ]
     },
     {
+      "name": "tar",
+      "version": "7.5.22",
+      "license": "BlueOak-1.0.0",
+      "kind": "dev",
+      "licenses": [
+        "../resources/licenses/npm/tar-7.5.22/LICENSE.md"
+      ]
+    },
+    {
       "name": "tsx",
       "version": "4.23.15",
       "license": "MIT",
@@ -362,6 +371,12 @@
       "destination": "resources/licenses/npm/tailwindcss-4.3.3/LICENSE",
       "sha256": "60e0b68c0f35c078eef3a5d29419d0b03ff84ec1df9c3f9d6e39a519a5ae7985",
       "bytes": 1071
+    },
+    {
+      "source": "node_modules/.pnpm/tar@7.5.22/node_modules/tar/LICENSE.md",
+      "destination": "resources/licenses/npm/tar-7.5.22/LICENSE.md",
+      "sha256": "8a1af140fdfbf5afd3df27f7e662f989c5b963a300020dfafce42033cae9e004",
+      "bytes": 1552
     },
     {
       "source": "node_modules/.pnpm/tsx@4.23.15/node_modules/tsx/LICENSE",

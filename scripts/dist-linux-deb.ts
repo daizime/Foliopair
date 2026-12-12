@@ -15,6 +15,8 @@ import {
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { verifyTarGzArchive } from './dist-linux'
+import { writePortableDeb, type PackageEntry } from './portable-deb'
 
 export interface DebCliOptions {
   fromTar: string
@@ -246,15 +248,6 @@ async function main(): Promise<void> {
     return
   }
 
-  if (process.platform !== 'linux') {
-    throw new Error(
-      `dist-linux-deb 仅支持在 Ubuntu/Debian Linux 环境运行（当前平台: ${process.platform}）。请先在本地运行 pnpm dist:linux 生成 tar.gz，再将其传至 Ubuntu/Debian 后执行: tsx scripts/dist-linux-deb.ts --from-tar release/Foliopair-${pkg.version}-linux-x64.tar.gz`
-    )
-  }
-
-  runCommand('dpkg-deb', ['--version'])
-  runCommand('tar', ['--version'])
-
   const fromTarPath = resolve(options.fromTar)
   const outputPath = resolve(options.output)
   const iconPath = resolve(options.icon)
@@ -264,6 +257,43 @@ async function main(): Promise<void> {
   }
   const iconBytes = await readFile(iconPath)
   validatePng256(iconBytes)
+  const existingOutput = await stat(outputPath).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error
+    return null
+  })
+  if (existingOutput) {
+    const sources = await Promise.all([stat(fromTarPath), stat(iconPath)])
+    if (sources.some(file => file.dev === existingOutput.dev && file.ino === existingOutput.ino)) {
+      throw new Error('输出不能覆盖输入文件。')
+    }
+  }
+  const data: PackageEntry[] = []
+  const portable = process.platform !== 'linux'
+  const { topDir } = await verifyTarGzArchive(fromTarPath, (entry, contents) => {
+    if (portable) data.push({
+      path: 'opt/Foliopair/' + entry.relPath, directory: entry.typeflag === '5', mode: entry.mode, contents
+    })
+  })
+  if (topDir !== `Foliopair-${pkg.version}-linux-x64`) throw new Error('Linux 归档版本或架构不匹配。')
+  if (portable) {
+    data.push(
+      { path: 'usr/bin/foliopair', contents: Buffer.from(buildWrapperScript()), mode: 0o755 },
+      { path: 'usr/share/applications/foliopair.desktop', contents: Buffer.from(buildDesktopEntry()), mode: 0o644 },
+      { path: 'usr/share/icons/hicolor/256x256/apps/foliopair.png', contents: iconBytes, mode: 0o644 },
+      { path: 'usr/share/pixmaps/foliopair.png', contents: iconBytes, mode: 0o644 }
+    )
+    const size = data.reduce((sum, entry) => sum + Math.max(1, Math.ceil(entry.contents.length / 1024)), 0)
+    await writePortableDeb(outputPath, [
+      { path: 'control', contents: Buffer.from(buildControlFile(pkg.version, size)), mode: 0o644 },
+      { path: 'postinst', contents: Buffer.from(buildPostinstScript()), mode: 0o755 },
+      { path: 'postrm', contents: Buffer.from(buildPostrmScript()), mode: 0o755 }
+    ], data)
+    console.log(`[dist:linux:deb] 跨平台封装完成，尚需 Linux 安装验证。sha256=${await sha256File(outputPath)}`)
+    return
+  }
+
+  runCommand('dpkg-deb', ['--version'])
+  runCommand('tar', ['--version'])
 
   const workRoot = await mkdtemp(join(tmpdir(), 'foliopair-deb-'))
   try {

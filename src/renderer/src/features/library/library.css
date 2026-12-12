@@ -374,6 +374,10 @@
 }
 
 /* ========== 浮动通知 / 进度 / 错误提示（0px 固定高度占位） ========== */
+.library-current-section:not(.is-empty) {
+  anchor-name: --library-current;
+}
+
 .library-toast-overlay {
   position: absolute;
   left: 10px;
@@ -384,6 +388,11 @@
   flex-direction: column;
   gap: 6px;
   pointer-events: none;
+}
+
+/* 成功提示跟随「当前查看」上沿，避免遮住文献卡片的悬停操作。 */
+.library-toast-overlay:has(> .library-feedback--success:only-child) {
+  bottom: calc(anchor(--library-current top, 4px) + 6px);
 }
 
 .library-toast {
@@ -715,9 +724,39 @@
 }
 
 .library-cross-hits {
+  flex: 0 1 auto;
+  min-height: 66px;
+  max-height: 32vh;
+  overflow-y: auto;
   margin-bottom: 12px;
   padding-bottom: 10px;
   border-bottom: 1px dashed #dce3ee;
+}
+
+.library-cross-filters {
+  display: flex;
+  gap: 4px;
+  padding: 4px 0;
+}
+
+.library-cross-filters button {
+  border: 0;
+  border-radius: 5px;
+  padding: 4px 9px;
+  font-size: 12px;
+  background: transparent;
+  color: var(--pf-text);
+}
+
+.library-cross-filters button[aria-pressed='true'] {
+  color: white;
+  background: #315fb5;
+}
+
+.library-cross-hit-snippet mark {
+  background: #ffe199;
+  color: #442b06;
+  border-radius: 2px;
 }
 
 .library-cross-hit-list {

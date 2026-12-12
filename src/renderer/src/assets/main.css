@@ -679,6 +679,41 @@ h2 {
   gap: 10px;
 }
 
+.reader-recent {
+  display: grid;
+  gap: 2px;
+  margin: 16px auto 0;
+  width: min(390px, 95%);
+  text-align: left;
+}
+
+.reader-recent button {
+  display: flex;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 7px 10px;
+  font-size: 12px;
+  color: var(--pf-text);
+  background: transparent;
+  border: 0;
+  border-radius: var(--pf-radius-md);
+}
+
+.reader-recent button:hover {
+  background: var(--pf-accent-soft);
+}
+
+.reader-recent span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.reader-recent small {
+  flex-shrink: 0;
+  color: var(--pf-text-muted);
+}
+
 .reader-placeholder .reader-placeholder__detail {
   margin: 18px 0 0;
   font-size: 12px;

@@ -35,6 +35,7 @@ function writeJson(res: ServerResponse, status: number, payload: unknown): void 
 test('方案三固定顶栏防抖动、连续译、单段重译、术语表、划句解释与批注持久化导出', async () => {
   const recordedPrompts: string[] = []
   let singleRetranslateMode = false
+  let failNextBatch = false
 
   const server = createServer(async (req, res) => {
     const url = req.url ?? '/'
@@ -75,6 +76,11 @@ test('方案三固定顶栏防抖动、连续译、单段重译、术语表、�
 
       const rawJson = userMsg.slice(userMsg.lastIndexOf('\n') + 1)
       const items = JSON.parse(rawJson) as Array<{ id: string; text: string }>
+      if (failNextBatch) {
+        failNextBatch = false
+        writeJson(res, 429, { error: { message: '合成限流' } })
+        return
+      }
       const translations = items.map(item => ({
         id: item.id,
         text:
@@ -194,11 +200,18 @@ test('方案三固定顶栏防抖动、连续译、单段重译、术语表、�
     const translateBtn = page.getByRole('button', { name: '翻译本页', exact: true })
     await expect(translateBtn).toHaveClass(/translation-header__btn--primary/)
 
-    // 3. 点击「连续译」，验证两页均译出且提示词包含术语表，且已译后「重译本页」不再占主蓝高亮
+    // 合成限流应暂停。重试只处理已失败的第一页，不能擅自发送第二页。
+    failNextBatch = true
     await page.getByRole('button', { name: '连续翻译后续页', exact: true }).click()
+    await page.getByTestId('batch-translate-options-btn').filter({ hasText: '失败 1' }).click()
+    await page.getByRole('button', { name: '重试失败页（1）' }).click()
     await expect(page.locator('.translation-page[data-page-number="1"] .translation-overlay-block.is-translated').first()).toBeVisible({
       timeout: 15000
     })
+    await expect(page.getByTestId('batch-translate-options-btn')).toHaveText('▾')
+    await expect(page.locator('.translation-page[data-page-number="2"] .translation-overlay-block.is-translated')).toHaveCount(0)
+    // 3. 继续原范围，验证第二页译出且提示词包含术语表，已译后「重译本页」不再占主蓝高亮
+    await page.getByRole('button', { name: '连续翻译后续页', exact: true }).click()
     await expect(page.locator('.translation-page[data-page-number="2"] .translation-overlay-block.is-translated').first()).toBeVisible({
       timeout: 15000
     })
@@ -316,6 +329,16 @@ test('方案三固定顶栏防抖动、连续译、单段重译、术语表、�
 
     await drawer2.locator('.study-annotation-card').first().getByRole('button', { name: '删除', exact: true }).click()
     await expect(p2.getByRole('button', { name: '批注与笔记', exact: true })).toContainText('批注 (1)')
+
+    // 解锁后检索合成的第二页译文，右侧应独立跳到命中页，同时保持解锁。
+    await drawer2.getByRole('button', { name: '关闭批注面板' }).click()
+    const lock = p2.getByRole('button', { name: '滚动同步锁定' })
+    if (await lock.getAttribute('aria-pressed') === 'true') await lock.click()
+    await p2.getByRole('searchbox', { name: '搜索文献' }).fill('测试译文')
+    const translationHit = p2.locator('.library-cross-hit-btn').filter({ hasText: 'P.2' }).first()
+    await translationHit.click()
+    await expect(lock).toHaveAttribute('aria-pressed', 'false')
+    await expect(p2.locator('.translation-page[data-page-number="2"]')).toBeInViewport()
 
     expect(failures).toEqual([])
   } finally {

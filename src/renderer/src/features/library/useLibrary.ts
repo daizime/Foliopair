@@ -14,6 +14,24 @@ import {
 } from '../../../../shared/contracts'
 
 const LAST_DOCUMENT_KEY = 'paperflow:last-document'
+const RECENT_DOCUMENTS_KEY = 'foliopair:recent-documents'
+
+function loadRecentIds(): string[] {
+  try {
+    const stored: unknown = JSON.parse(localStorage.getItem(RECENT_DOCUMENTS_KEY) ?? '[]')
+    return Array.isArray(stored) ? stored.filter((id): id is string => typeof id === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+/** 分栏关闭会同时写回多个进度。优先采用用户实际聚焦的顺序，老版本再按数据库进度时间补齐。 */
+export function recentDocumentIds(
+  history: readonly string[], documents: readonly DocumentRecord[], progress: Record<string, number>
+): string[] {
+  const available = new Set(documents.filter(doc => !doc.isTemporary).map(doc => doc.id))
+  return [...new Set([...history, ...Object.keys(progress)])].filter(id => available.has(id))
+}
 export const CLOSED_ALL_SENTINEL = '__none__'
 
 /**
@@ -107,6 +125,7 @@ export function useLibrary(): {
   allDocuments: DocumentRecord[]
   folders: LibraryFolder[]
   readerProgress: Record<string, number>
+  recentIds: string[]
   selected: DocumentRecord | null
   importing: boolean
   error: string | null
@@ -140,6 +159,9 @@ export function useLibrary(): {
   const [temporaryDocuments, setTemporaryDocuments] = useState<DocumentRecord[]>([])
   const [folders, setFolders] = useState<LibraryFolder[]>([])
   const [readerProgress, setReaderProgress] = useState<Record<string, number>>({})
+  const [recentHistory, setRecentHistory] = useState(loadRecentIds)
+  const recentIds = useMemo(() => recentDocumentIds(recentHistory, documents, readerProgress),
+    [recentHistory, documents, readerProgress])
   const [selectedId, setSelectedId] = useState<string | null>(() => localStorage.getItem(LAST_DOCUMENT_KEY))
   const [error, setError] = useState<string | null>(null)
   const [errorDetails, setErrorDetails] = useState<ImportFailureDetail[]>([])
@@ -150,6 +172,14 @@ export function useLibrary(): {
   const importingRef = useRef(false)
   const loadedRef = useRef(false)
   const loadErrorRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (loading || loadError) return
+    try {
+      localStorage.setItem(RECENT_DOCUMENTS_KEY, JSON.stringify(recentIds.slice(0, 100)))
+    } catch {
+      // 本地设置不可写时仍可使用当前会话的顺序和 SQLite 阅读进度。
+    }
+  }, [loading, loadError, recentIds])
   const refreshRequestRef = useRef(0)
   const documentsRef = useRef<DocumentRecord[]>([])
   const temporaryDocumentsRef = useRef<DocumentRecord[]>([])
@@ -580,6 +610,7 @@ export function useLibrary(): {
 
   const updateLocalProgress = useCallback((documentId: string, pageNumber: number) => {
     if (!documentId || pageNumber < 1) return
+    setRecentHistory(prev => prev[0] === documentId ? prev : [documentId, ...prev.filter(id => id !== documentId)].slice(0, 100))
     setReaderProgress(prev => (prev[documentId] === pageNumber ? prev : { ...prev, [documentId]: pageNumber }))
   }, [])
 
@@ -666,6 +697,7 @@ export function useLibrary(): {
     allDocuments,
     folders,
     readerProgress,
+    recentIds,
     selected: resolveSelectedLibraryDocument(selectedId, documents, temporaryDocuments),
     importing,
     error,

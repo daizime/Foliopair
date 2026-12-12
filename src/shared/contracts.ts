@@ -59,8 +59,10 @@ export interface UpdateFolderInput {
   inheritGlobalGlossary?: boolean
 }
 export type LibrarySearchHitSource = 'document' | 'annotation' | 'translation'
+export type LibrarySearchScope = 'content' | 'annotation' | 'translation'
 export interface LibrarySearchHit {
   documentId: string
+  annotationId?: string
   displayTitle: string
   originalFilename: string
   source: LibrarySearchHitSource
@@ -888,7 +890,7 @@ export interface PaperFlowAPI {
   getReaderState(documentId: string): Promise<ReaderState | null>
   saveReaderState(state: ReaderState): Promise<void>
   listReaderProgress(): Promise<Record<string, number>>
-  searchLibrary(query: string): Promise<LibrarySearchHit[]>
+  searchLibrary(query: string, scope?: LibrarySearchScope): Promise<LibrarySearchHit[]>
   getTranslationSettings(): Promise<TranslationSettings>
   saveTranslationSettings(input: SaveTranslationSettingsInput): Promise<TranslationSettings>
   getDocumentTranslationScope(documentId: string): Promise<DocumentTranslationScope>

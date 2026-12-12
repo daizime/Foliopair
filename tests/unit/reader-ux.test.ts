@@ -5,6 +5,7 @@ import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import type { DocumentRecord } from '../../src/shared/contracts'
 import {
   CLOSED_ALL_SENTINEL,
+  recentDocumentIds,
   resolveSelectedLibraryDocument
 } from '../../src/renderer/src/features/library/useLibrary'
 import { ZERO_CROP_INSETS, measureCanvasCropInsets } from '../../src/renderer/src/features/reader/margin-crop'
@@ -143,6 +144,35 @@ describe('pdf-search pure helpers and cancelable service', () => {
     expect(sensitive.map(m => text.slice(m.startOffset, m.endOffset))).toEqual(['beta'])
   })
 
+  test('合成跨行短语折叠空白后精确映射到两处文字，Unicode 扩展不产生空区间', () => {
+    const index = buildPageTextIndex({ items: [{ str: 'İ Study ', hasEOL: true }, { str: '\t Model' }] })
+    const [match] = findMatchesInText(index.text, 'study model', 2, { caseSensitive: false })
+    expect(index.text.slice(match.startOffset, match.endOffset)).toBe('Study \n\t Model')
+    expect(findTextRangesForMatch(index.spans, match.startOffset, match.endOffset)).toEqual([
+      { divIndex: 0, localStart: 2, localEnd: 8 },
+      { divIndex: 1, localStart: 0, localEnd: 7 }
+    ])
+    expect(findMatchesInText('İ', 'i', 1, { caseSensitive: false })[0]).toMatchObject({ startOffset: 0, endOffset: 1 })
+    expect(findMatchesInText(index.text, 'Study  Model', 2, { caseSensitive: true })).toHaveLength(1)
+    expect(findMatchesInText(index.text, '  ', 2, { caseSensitive: false })).toEqual([])
+  })
+
+  test('单页提取失败时继续查找并报告，下一轮仍可重新读取失败页', async () => {
+    let fail = true
+    const service = new PdfSearchService({ numPages: 3, getPage: async page => ({
+      getTextContent: async () => {
+        if (fail && page === 2) throw new Error('合成页面错误')
+        return { items: [{ str: 'test' }] }
+      }
+    }) })
+    const onProgress = vi.fn()
+    const result = await service.search('test', { caseSensitive: false }, { onProgress })
+    expect(result.map(hit => hit.pageNumber)).toEqual([1, 3])
+    expect(onProgress).toHaveBeenLastCalledWith(result, true, 1)
+    fail = false
+    await expect(service.search('test', { caseSensitive: false })).resolves.toHaveLength(3)
+  })
+
   test('PdfSearchService caches pages lazily, yields across batches, and cancels via AbortSignal', async () => {
     const getTextContent = vi.fn(async (pageNumber: number) => ({
       items: [{ str: `Page ${pageNumber} QUANTUM_BENCHMARK`, hasEOL: false }]
@@ -278,6 +308,11 @@ describe('空工作台鼓励语与关闭全部 PDF 状态解析', () => {
     folderId: null,
     readingStatus: 'unread',
     ...(isTemporary ? { isTemporary: true } : {})
+  })
+
+  test('最近阅读按聚焦顺序去重，过滤已删除及临时文献并保留旧进度', () => {
+    expect(recentDocumentIds(['b', 'removed', 'b', 'temp'], [makeDoc('a'), makeDoc('b'), makeDoc('temp', true)],
+      { a: 4, temp: 3, b: 1 })).toEqual(['b', 'a'])
   })
 
   test('resolveSelectedLibraryDocument 尊重 __none__ 关闭哨兵并兼容初始空值与失效 ID 回退', () => {
