@@ -1,4 +1,5 @@
 import type { TranslationActions } from '../translation/translation-jobs'
+import type { SaveReadingProgress } from '../library/document-writes'
 import {
   useCallback,
   useEffect,
@@ -124,6 +125,7 @@ export interface PaneSelectionSnapshot {
 }
 
 export interface SplitPdfPaneProps {
+  saveProgress: SaveReadingProgress
   pane: SplitPane
   index: number
   totalPanes: number
@@ -185,6 +187,7 @@ const PANE_VIEW_MODES: ReadonlyArray<{ id: SplitPaneViewMode; short: string; ful
 ]
 
 export function SplitPdfPane({
+  saveProgress,
   pane,
   index,
   totalPanes,
@@ -743,6 +746,7 @@ export function SplitPdfPane({
       <div className={`split-pane-body split-pane-body--${paneViewMode}`}>
         <div className="split-pane-source-slot">
           <PdfViewer
+            saveProgress={saveProgress}
             key={`${pane.id}-${document.id}`}
             document={document}
             layoutKey={paneViewMode}

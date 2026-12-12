@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { DocumentWrites } from './document-writes'
 import {
   formatPdfByteSize,
   hasControlCharacters,
@@ -119,7 +120,8 @@ async function importSingleDroppedFile(file: File): Promise<{ result?: ImportRes
   }
 }
 
-export function useLibrary(): {
+export function useLibrary(forgetIndex: (id: string) => void): {
+  writes: DocumentWrites
   documents: DocumentRecord[]
   temporaryDocuments: DocumentRecord[]
   allDocuments: DocumentRecord[]
@@ -184,6 +186,11 @@ export function useLibrary(): {
   const documentsRef = useRef<DocumentRecord[]>([])
   const temporaryDocumentsRef = useRef<DocumentRecord[]>([])
   const selectedIdRef = useRef<string | null>(selectedId)
+  const [writes] = useState(() => new DocumentWrites(
+    id => documentsRef.current.some(doc => doc.id === id) || temporaryDocumentsRef.current.some(doc => doc.id === id),
+    state => window.paperflow.saveReaderState(state),
+    forgetIndex
+  ))
 
   useEffect(() => { documentsRef.current = documents }, [documents])
   useEffect(() => { temporaryDocumentsRef.current = temporaryDocuments }, [temporaryDocuments])
@@ -544,8 +551,9 @@ export function useLibrary(): {
   const clearTemporaryDocuments = useCallback(async (): Promise<number> => {
     setError(null)
     setErrorDetails([])
+    const tempIdSet = new Set(temporaryDocumentsRef.current.map(item => item.id))
+    const finish = writes.beginRemoval(tempIdSet)
     try {
-      const tempIdSet = new Set(temporaryDocumentsRef.current.map(item => item.id))
       const count = await window.paperflow.clearTemporaryDocuments()
       temporaryDocumentsRef.current = []
       setTemporaryDocuments([])
@@ -566,8 +574,10 @@ export function useLibrary(): {
     } catch (err: unknown) {
       setError(cleanIpcError(err, '清空临时阅览失败，请重试。'))
       return 0
+    } finally {
+      finish()
     }
-  }, [refresh])
+  }, [refresh, writes])
 
   const createFolder = useCallback(async (input: CreateFolderInput): Promise<LibraryFolder | null> => {
     setError(null)
@@ -617,6 +627,7 @@ export function useLibrary(): {
   const deleteDocument = useCallback(async (documentId: string, temporaryOnly = false): Promise<boolean> => {
     setError(null)
     setErrorDetails([])
+    const finish = writes.beginRemoval([documentId])
     try {
       const isTemporaryDoc = temporaryDocumentsRef.current.some(item => item.id === documentId)
       await window.paperflow.deleteDocument(documentId, temporaryOnly)
@@ -661,37 +672,47 @@ export function useLibrary(): {
       await refresh()
       return true
     } catch (err: unknown) {
+      // 文件删除可能晚于数据库提交，恢复进度写入前以在库记录为准。
+      await refresh()
       setError(cleanIpcError(err, '删除文献失败，请重试。'))
       return false
+    } finally {
+      finish()
     }
-  }, [refresh])
+  }, [refresh, writes])
 
   const resetLibrary = useCallback(async (): Promise<boolean> => {
     setError(null)
     setErrorDetails([])
     setNotice(null)
+    const finish = writes.beginRemoval([...documentsRef.current, ...temporaryDocumentsRef.current].map(doc => doc.id))
     try {
       const res = await window.paperflow.resetLibrary()
+      ++refreshRequestRef.current
       documentsRef.current = []
+      temporaryDocumentsRef.current = []
       setDocuments([])
+      setTemporaryDocuments([])
       setFolders([])
       setReaderProgress({})
-      if (!selectedIdRef.current || !temporaryDocumentsRef.current.some(item => item.id === selectedIdRef.current)) {
-        selectedIdRef.current = null
-        setSelectedId(null)
-      }
+      selectedIdRef.current = null
+      setSelectedId(null)
       localStorage.removeItem(LAST_DOCUMENT_KEY)
       setNotice(
         `已重置文献库（清空 ${res.deletedDocuments} 篇文献与 ${res.deletedFolders} 个分类，已保留翻译配置）`
       )
       return true
     } catch (err: unknown) {
+      await refresh()
       setError(cleanIpcError(err, '重置文献库失败，请重试。'))
       return false
+    } finally {
+      finish()
     }
-  }, [])
+  }, [refresh, writes])
 
   return {
+    writes,
     documents,
     temporaryDocuments,
     allDocuments,

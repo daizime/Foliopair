@@ -214,7 +214,9 @@ function getBlockPlainText(block: PageLayoutResult['blocks'][number]): string {
 }
 
 export default function App(): React.JSX.Element {
-  const library = useLibrary()
+  const [ragIndexer] = useState(createDocumentRagIndexer)
+  const library = useLibrary(ragIndexer.forgetDocument)
+  const { writes } = library
   const { loading: libraryLoading, loadError: libraryLoadError, reportNotice: reportLibraryNotice } = library
   const confirmedLibraryLoad = useRef(false)
   useEffect(() => {
@@ -434,9 +436,8 @@ export default function App(): React.JSX.Element {
   >(null)
   const outlineRequestIdRef = useRef(0)
   const citationFocusReqIdRef = useRef(0)
-  const ragIndexerRef = useRef(createDocumentRagIndexer())
   const suppressSyncRef = useRef<(durationMs?: number) => void>(() => {})
-  useEffect(() => () => ragIndexerRef.current.dispose(), [])
+  useEffect(() => () => ragIndexer.dispose(), [ragIndexer])
   const toolbarActionsRef = useRef<ReaderToolbarActions | null>(null)
   const paneToolbarRefs = useRef<Map<string, MutableRefObject<ReaderToolbarActions | null>>>(new Map())
   const paneExtractTextRefs = useRef<Map<string, MutableRefObject<((pageNumber: number) => Promise<string | null>) | null>>>(new Map())
@@ -674,6 +675,9 @@ export default function App(): React.JSX.Element {
   } = useWorkspacePanes({
     library, docById, viewMode, persistDocViewMode, beforeOpenDocument, leaveWebTab, closeWebTabs, resetOpenReaderOverlays
   })
+  const primaryReaderId = isCompareMode && primaryPane ? primaryPane.document.id : selectedDocumentId
+  const primaryReaderIdRef = useRef(primaryReaderId)
+  primaryReaderIdRef.current = primaryReaderId
   const getPaneToolbarRef = useCallback((paneId: string): MutableRefObject<ReaderToolbarActions | null> => {
     let ref = paneToolbarRefs.current.get(paneId)
     if (!ref) {
@@ -928,9 +932,9 @@ export default function App(): React.JSX.Element {
 
   const handlePageLayout = useCallback((pageNumber: number, result: PageLayoutResult | null): void => {
     if (!result) return
-    const docId = selectedDocumentIdRef.current
-    if (docId) {
-      ragIndexerRef.current.indexAnalyzedPage(docId, pageNumber, result)
+    const docId = primaryReaderIdRef.current
+    if (docId && writes.canIndex(docId)) {
+      ragIndexer.indexAnalyzedPage(docId, pageNumber, result)
     }
     setRawLayouts(prev => {
       if (isSamePageLayout(prev.get(pageNumber), result)) {
@@ -940,7 +944,7 @@ export default function App(): React.JSX.Element {
       next.set(pageNumber, result)
       return next
     })
-  }, [])
+  }, [ragIndexer, writes])
 
   const handlePageBackdrop = useCallback((pageNumber: number, snapshot: PageBackdropSnapshot | null): void => {
     const existing = backdropMapRef.current.get(pageNumber)
@@ -1503,11 +1507,14 @@ export default function App(): React.JSX.Element {
   const resolvePaneHandle = useCallback((paneId: string): PaneStudyHandle | null => {
     const primaryId = primaryPaneIdRef.current
     if (paneId === primaryId || (!paneId && selectedDocumentIdRef.current)) {
-      const docId = resolvedPanesRef.current[0]?.document.id ?? selectedDocumentIdRef.current
+      const docId = primaryReaderIdRef.current
       if (!docId) return null
       return {
         paneId: primaryId,
-        documentId: docId,
+        // 与副栏一样实时读取，避免上一文献的索引任务在换栏后继续读取新页面。
+        get documentId() {
+          return primaryReaderIdRef.current ?? ''
+        },
         getPageNumber: () => mirrorStateRef.current.currentPage,
         getPageCount: () => mirrorStateRef.current.pageCount,
         getViewMode: () => effectivePrimaryViewModeRef.current,
@@ -1903,9 +1910,9 @@ export default function App(): React.JSX.Element {
       void (async () => {
         if (mode !== 'translate') {
           const handle = resolvePaneHandle(targetPaneId)
-          if (handle && handle.documentId === targetDocumentId) {
+          if (handle && handle.documentId === targetDocumentId && writes.canIndex(targetDocumentId)) {
             await Promise.race([
-              ragIndexerRef.current
+              ragIndexer
                 .ensureDocumentIndexed(handle, { priorityPages: [snapshot.pageNumber] })
                 .catch(() => {}),
               new Promise<void>(resolve => window.setTimeout(resolve, 1200))
@@ -1945,7 +1952,7 @@ export default function App(): React.JSX.Element {
         }
       })()
     },
-    [selectionCompanion, effectiveSelection, resolvePaneHandle, refreshUsageAndBalance]
+    [selectionCompanion, effectiveSelection, resolvePaneHandle, refreshUsageAndBalance, ragIndexer, writes]
   )
 
   const handleSaveExplainAsNote = useCallback(async (): Promise<void> => {
@@ -3528,13 +3535,13 @@ export default function App(): React.JSX.Element {
       for (const item of targets) {
         if (!item) continue
         const handle = resolvePaneHandle(item.pane.id)
-        if (!handle) continue
-        await ragIndexerRef.current
+        if (!handle || !writes.canIndex(handle.documentId)) continue
+        await ragIndexer
           .ensureDocumentIndexed(handle, { priorityPages: [handle.getPageNumber()] })
           .catch(() => {})
       }
     },
-    [effectiveActivePaneId, resolvePaneHandle]
+    [effectiveActivePaneId, resolvePaneHandle, writes, ragIndexer]
   )
 
   const handleJumpToCitation = useCallback(
@@ -4239,6 +4246,7 @@ export default function App(): React.JSX.Element {
               <div className={`split-pane-body split-pane-body--${primaryPaneViewMode}`}>
                 <div className="split-pane-source-slot">
                   <PdfViewer
+                    saveProgress={writes.saveProgress}
                     key={primaryPane.document.id}
                     document={primaryPane.document}
                     layoutKey={primaryPaneViewMode}
@@ -4326,6 +4334,7 @@ export default function App(): React.JSX.Element {
               const index = offset + 1
               return (
                 <SplitPdfPane
+                  saveProgress={writes.saveProgress}
                   key={item.pane.id}
                   pane={item.pane}
                   index={index}
@@ -4344,7 +4353,7 @@ export default function App(): React.JSX.Element {
                   shortcuts={shortcuts}
                   translationActions={translationActions}
                   onAnalyzedPageLayout={(docId, pageNum, layout) => {
-                    ragIndexerRef.current.indexAnalyzedPage(docId, pageNum, layout)
+                    if (writes.canIndex(docId)) ragIndexer.indexAnalyzedPage(docId, pageNum, layout)
                   }}
                   toolbarActionsRef={getPaneToolbarRef(item.pane.id)}
                   extractPageTextRef={getPaneExtractTextRef(item.pane.id)}
@@ -4396,6 +4405,7 @@ export default function App(): React.JSX.Element {
             >
               {library.selected ? (
                 <PdfViewer
+                  saveProgress={writes.saveProgress}
                   key={library.selected.id}
                   document={library.selected}
                   layoutKey={viewMode}

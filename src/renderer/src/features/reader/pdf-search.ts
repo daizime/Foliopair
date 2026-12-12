@@ -30,6 +30,8 @@ export interface TextRangeSegment {
 export interface SearchDocumentLike {
   numPages: number
   getPage(pageNumber: number): Promise<{
+    readonly destroyed?: boolean
+    cleanup?(): unknown
     getTextContent(params?: { includeMarkedContent?: boolean }): Promise<{ items: ReadonlyArray<unknown> }>
   }>
 }
@@ -43,8 +45,12 @@ function isTextContentItem(item: unknown): item is { str: string; hasEOL?: boole
  * divIndex 与 PDF.js TextLayer.textDivs 保持严格一一对应（仅计入含 str 的项）。
  */
 export function buildPageTextIndex(content: { items: ReadonlyArray<unknown> }): PageTextIndex {
-  const parts: string[] = []
   const spans: TextSpan[] = []
+  return { text: collectPageText(content, spans), spans }
+}
+
+function collectPageText(content: { items: ReadonlyArray<unknown> }, spans?: TextSpan[]): string {
+  const parts: string[] = []
   let divIndex = 0
   let offset = 0
 
@@ -55,7 +61,7 @@ export function buildPageTextIndex(content: { items: ReadonlyArray<unknown> }): 
       const startOffset = offset
       parts.push(item.str)
       offset += item.str.length
-      spans.push({ divIndex: currentDivIndex, startOffset, endOffset: offset })
+      spans?.push({ divIndex: currentDivIndex, startOffset, endOffset: offset })
     }
     if (item.hasEOL) {
       parts.push('\n')
@@ -63,7 +69,7 @@ export function buildPageTextIndex(content: { items: ReadonlyArray<unknown> }): 
     }
   }
 
-  return { text: parts.join(''), spans }
+  return parts.join('')
 }
 
 /** 匹配时折叠换行和空格，绘制时仍用 PDF.js 原文的 UTF-16 区间。 */
@@ -139,41 +145,48 @@ export interface SearchRunCallbacks {
   onProgress?(matches: SearchMatch[], done: boolean, skippedPages: number): void
 }
 
-/** 仅按需通过 getTextContent() 惰性缓存整本 PDF 的页内文字，绝不离屏渲染 Canvas。 */
+/** 仅缓存字符串。字符与 TextLayer 的映射由当前挂载的 PdfPage 持有。 */
 export class PdfSearchService {
-  private readonly cache = new Map<number, PageTextIndex>()
-  private readonly pending = new Map<number, Promise<PageTextIndex>>()
+  private readonly cache = new Map<number, string>()
+  private readonly pending = new Map<number, Promise<string>>()
+  private cachedUnits = 0
   private disposed = false
 
-  constructor(private readonly pdf: SearchDocumentLike) {}
+  constructor(private readonly pdf: SearchDocumentLike, private readonly maxUnits = 4 * 1024 * 1024) {}
 
   dispose(): void {
     this.disposed = true
     this.cache.clear()
+    this.cachedUnits = 0
     this.pending.clear()
   }
 
-  seedPage(pageNumber: number, content: { items: ReadonlyArray<unknown> }): PageTextIndex {
-    const existing = this.cache.get(pageNumber)
-    if (existing) return existing
-    const built = buildPageTextIndex(content)
-    if (!this.disposed) this.cache.set(pageNumber, built)
-    return built
+  // 按 UTF-16 码元限制每栏缓存，超出预算时仍搜索该页，不存储额外副本。
+  seedPage(pageNumber: number, text: string): void {
+    if (this.disposed || this.cache.has(pageNumber) || this.cachedUnits + text.length > this.maxUnits) return
+    this.cache.set(pageNumber, text)
+    this.cachedUnits += text.length
   }
 
-  async getPageText(pageNumber: number): Promise<PageTextIndex> {
+  private async getPageText(pageNumber: number): Promise<string> {
     const cached = this.cache.get(pageNumber)
-    if (cached) return cached
+    if (cached !== undefined) return cached
 
     const inflight = this.pending.get(pageNumber)
     if (inflight) return inflight
 
-    const task = (async (): Promise<PageTextIndex> => {
+    const task = (async (): Promise<string> => {
       const page = await this.pdf.getPage(pageNumber)
-      const content = await page.getTextContent({ includeMarkedContent: true })
-      const index = buildPageTextIndex(content)
-      if (!this.disposed) this.cache.set(pageNumber, index)
-      return index
+      try {
+        if (this.disposed) return ''
+        const ready = this.cache.get(pageNumber)
+        if (ready !== undefined) return ready
+        const text = collectPageText(await page.getTextContent({ includeMarkedContent: true }))
+        this.seedPage(pageNumber, text)
+        return text
+      } finally {
+        if (!page.destroyed) page.cleanup?.()
+      }
     })().finally(() => {
       this.pending.delete(pageNumber)
     })
@@ -196,12 +209,12 @@ export class PdfSearchService {
 
     for (let pageNumber = 1; pageNumber <= this.pdf.numPages; pageNumber++) {
       if (signal?.aborted || this.disposed) return []
-      const pageIndex = await this.getPageText(pageNumber).catch(() => null)
+      const pageText = await this.getPageText(pageNumber).catch(() => null)
       if (signal?.aborted || this.disposed) return []
 
-      if (!pageIndex) skippedPages++
+      if (pageText === null) skippedPages++
       else {
-        for (const match of findMatchesInText(pageIndex.text, query, pageNumber, options)) {
+        for (const match of findMatchesInText(pageText, query, pageNumber, options)) {
           allMatches.push(match)
         }
       }

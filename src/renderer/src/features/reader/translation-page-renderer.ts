@@ -1,6 +1,6 @@
 import { analyzePageLayout, sampleBlockBackgroundColors, type PageLayoutResult } from './layout-analysis'
 import { measureCanvasCropInsets, ZERO_CROP_INSETS, type CropInsets } from './margin-crop'
-import { computeCanvasRenderRatio, type PageGeometry } from './pdf-geometry'
+import { computeCanvasRenderRatio, fitCanvasSize, type PageGeometry } from './pdf-geometry'
 import { extractPageGraphicHints, type PdfOperatorListLike } from './pdf-graphics'
 import type { PDFDocumentProxy, PDFPageProxy, RenderTask } from './pdf-engine'
 import type { PageBackdropSnapshot } from './PdfViewer'
@@ -10,6 +10,34 @@ export interface RenderedTranslationPage {
   backdrop: PageBackdropSnapshot
   size: { width: number; height: number }
   insets: CropInsets
+}
+
+const BACKDROP_PIXELS = 8 * 1024 * 1024
+
+export interface RenderedSourcePage {
+  canvas: HTMLCanvasElement
+  geometry: PageGeometry
+  layout: PageLayoutResult
+  devicePixelRatio: number
+}
+
+/** 原文已经按目标倍率绘制时，可直接复用像素，不再请求一次 PDF.js 渲染。 */
+export async function copySourceBackdrop(
+  source: RenderedSourcePage, scale: number, dpr: number
+): Promise<PageBackdropSnapshot | null> {
+  const { canvas, geometry, layout, devicePixelRatio } = source
+  if (geometry.viewport.scale !== scale || devicePixelRatio !== dpr || !canvas.width || !canvas.height) return null
+  try {
+    const blockColors = sampleBlockBackgroundColors(canvas, layout, geometry)
+    const size = fitCanvasSize(canvas.width, canvas.height, 1, BACKDROP_PIXELS)
+    const bitmap = size.width === canvas.width && size.height === canvas.height
+      ? await createImageBitmap(canvas)
+      : await createImageBitmap(canvas, { resizeWidth: size.width, resizeHeight: size.height, resizeQuality: 'high' })
+    return { bitmap, blockColors }
+  } catch {
+    // 滚动或缩放时源画布可能已释放，仍可用后台渲染补齐。
+    return null
+  }
 }
 
 /** 使用阅读器已加载的本地 PDF；后台只生成可视译文页的底图，不创建隐藏 TextLayer。 */
@@ -33,11 +61,11 @@ export async function renderTranslationPage(
     const viewport = page.getViewport({ scale })
     const natural = page.getViewport({ scale: 1 })
     if (!Number.isFinite(viewport.width * viewport.height) || viewport.width <= 0 || viewport.height <= 0) return null
-    const ratio = Math.min(computeCanvasRenderRatio(viewport.width, viewport.height, scale, devicePixelRatio),
-      Math.sqrt(8 * 1024 * 1024 / (viewport.width * viewport.height)), 8192 / viewport.width, 8192 / viewport.height)
+    const ratio = computeCanvasRenderRatio(viewport.width, viewport.height, scale, devicePixelRatio)
+    const pixels = fitCanvasSize(viewport.width, viewport.height, ratio, BACKDROP_PIXELS)
     canvas = document.createElement('canvas')
-    canvas.width = Math.max(1, Math.floor(viewport.width * ratio))
-    canvas.height = Math.max(1, Math.floor(viewport.height * ratio))
+    canvas.width = pixels.width
+    canvas.height = pixels.height
     const outputScale = { x: canvas.width / viewport.width, y: canvas.height / viewport.height }
     render = page.render({ canvas, viewport, transform: [outputScale.x, 0, 0, outputScale.y, 0, 0] })
     await render.promise

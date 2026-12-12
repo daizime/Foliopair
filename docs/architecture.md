@@ -287,22 +287,26 @@ better-sqlite3 **13.0.3** 的本机 `binding.gyp` 使用 `NAPI_VERSION=10`，并
 
 `PdfViewer` 从 IPC 获取字节与保存状态，维护 `PDFDocumentProxy`、当前页、缩放、加载/错误状态，并在顶部栏按自定义标题优先展示文献名（`displayTitle`）。首次未保存状态时按可用宽度计算倍率，普通缩放限制在 50%–300%。连续纵向滚动更新当前页；工具栏与快捷键支持：
 - **目录书签抽屉**（`pdf-outline.ts`、`PdfOutline.tsx`）：仅解析 PDF 内部目标（`getDestination` + `getPageIndex`），忽略纯外部 `item.url` 链接，空目录显式提示“此 PDF 未包含目录书签”。
-- **文内检索**（`pdf-search.ts`、`PdfSearchBar.tsx`，`Ctrl+F`）：`PdfSearchService` 按页通过 `getTextContent()` 惰性缓存 UTF-16 索引与 `spans`，不触发离屏 Canvas 渲染；支持异步取消、`yieldEvery` 分片让出事件循环、大小写切换、`Enter`/`Shift+Enter`/`Escape` 切换与关闭，并在每页 `.pdf-highlight-layer` 绘制 `.pdf-search-match` / `.pdf-search-match--active` 与自动居中滚动。
+- **文内检索**（`pdf-search.ts`、`PdfSearchBar.tsx`，`Ctrl+F`）复用已渲染页的原始 UTF-16 文本，未命中时通过 `getTextContent()` 提取。同页并发请求合并。每栏最多缓存 4,194,304 个 UTF-16 码元，超预算的页仍参与匹配。只有已挂载页保存 TextLayer 的字符偏移映射。支持跨行匹配、异步取消、大小写切换、`Enter` / `Shift+Enter` / `Escape` 导航与关闭。
 - **缩放与键盘操作**：支持阅读区 `Ctrl/Meta + 滚轮`缩放，以及焦点在 `.reader-panel` 时的 `Ctrl+=`/`-`/`0`、`ArrowLeft`/`ArrowRight`/`PageUp`/`PageDown`/`Home`/`End`（输入框等可编辑元素内保持原行为）。
 - **白边裁剪阅读**（`margin-crop.ts`）：在页面首个可用 Canvas 上执行 `measureCanvasCropInsets` 扫描非空白 ink 包围盒（单边上限 `0.35`、单轴上限 `0.65`），开启“裁剪白边”时仅调整 `.pdf-page` 裁剪视框与 `.pdf-page-mount` 偏移，并在「适合宽度」计算中折减水平白边，不改动 `PageViewport` 与双坐标投影。
 - **多篇并排分栏**（`SplitPdfPane.tsx`、`split-panes.ts`）：每个分栏独立持有 `source` / `dual` / `translation` 视图模式与权重，分栏之间通过拖放进行拆分、互换与合并。
 
 阅读器目录下另有若干纯函数模块服务于选区与版面分析：`pdf-graphics.ts` 从页面操作列表提取图片、矢量图与分隔线区域；`pdf-title-extract.ts` 离网解析首页文本与元数据以提炼论文标题；`highlight-polygon.ts` 生成高亮多边形路径；`selection-ink.ts` 从已渲染画布把选框收紧到字形边界；`text-layer-layout.ts` 补齐单字符 advance；`translation-page-renderer.ts` 为译文侧离屏渲染页面并一次产出版面分析、底图快照与裁剪内边距。
 
-`PdfPage` 用 IntersectionObserver 在阅读视口上下 800px 范围内渲染，离屏销毁物理像素与文字层 DOM。每页保留布局占位，按实际 page viewport 修正不同尺寸；当前实现是 Canvas 按需渲染，并非完整的页面 DOM 虚拟列表。极端超长文档的占位 DOM 开销仍需后续性能验收。
+`page-visibility.ts` 为每个原文滚动容器共用一个 IntersectionObserver 和一个负责折叠状态的 ResizeObserver。上下预加载范围各 800 CSS 像素，折叠时只保留当前页及相邻页，最后一页注销后断开观察器。离屏页面释放画布和文字层，仍保留占位 DOM。每栏的占位数量随总页数增长。
 
 混合页的真实尺寸可能改变前方占位高度。程序跳页、恢复和缩放使用可取消的目标锚定，由一个 ResizeObserver 观察逐页尺寸并补偿位置；只在锚定期间关闭浏览器自动滚动锚定，避免两者同时调整。用户滚轮、指针、触摸、导航键或其他非本次补偿的滚动会取消旧目标；文献身份与命令序号防止过期缩放提交重新定位。Canvas 懒渲染范围未因此放大，onPageData 借用语义保持不变。DPR3 的四秒被动位置观察、真实滚轮与最新跳页回归见补充验收报告；未以静态审阅代替物理输入测试。
 
-单页 Canvas 与官方 `TextLayer` 使用同一个 `PageViewport`。Canvas 物理像素按设备像素比缩放，并受 8 Mi 像素与 8192 单边限制；文字、选区和未来覆盖层始终使用 CSS 像素，不误乘 DPR。文本来自 `getTextContent`，交给官方 TextLayer 构造 DOM，不通过不可信 HTML 注入。Canvas 字体加载完成后再测量文字层，支持真实文字选择与复制。无可提取文字的页面正常显示图像并提示暂不支持 OCR。
+单页 Canvas 与官方 `TextLayer` 使用同一个 `PageViewport`。`fitCanvasSize` 限制实际分配的像素，单边不超过 8192，原文和图表速览整页上限为 16 × 1024² 像素，译文底图上限为 8 × 1024² 像素。极大页面允许物理画布倍率低于 1。原文 CSS 尺寸、字形位置和选区仍使用原始视口，图表裁剪使用实际绘制倍率。Canvas 字体加载完成后再测量文字层，保留原生选字与复制。扫描页仍可阅读，暂不支持 OCR。
 
-每轮渲染使用独立 Canvas/DOM，同页后继任务等待旧任务完成。清理取消 RenderTask 和 TextLayer，等待已启动 Promise 结束后再 page cleanup，避免旧任务覆盖新页面。页面级失败显示错误；文档加载错误、密码文献均有友好提示。
+每轮渲染使用独立 Canvas 和 DOM，同页后继任务等待旧任务完成。清理时取消 RenderTask 和 TextLayer，等待已启动的 Promise 后执行页面清理。后台翻译和阅读器共用 `page-analysis.ts`，同一 PDF 实例的同页并发分析只执行一次，结束即移除任务。Worker 在初始化失败、文献损坏、切换和卸载时均走释放流程。
 
-阅读进度通过 `useReaderPersistence` 以 450ms 防抖串行保存；切换卸载主动 flush。关闭窗口发固定本地事件，等待进度保存，最长 2 秒后继续关闭；数据库在 `will-quit` 阶段关闭。突然终止进程、断电、磁盘写入失败或超过关闭等待时限时，最后未落库状态不作保证。最近文献 ID 存于应用来源 localStorage；页码和缩放在 SQLite。
+译文底图按译文滚动区的可见页与预加载页生成。原文画布倍率匹配时直接复用已有像素，其他页由串行队列补绘。切回纯原文时释放所有译文底图。过期任务不能覆盖当前页，已生成的过期位图立即关闭。
+
+`useReaderPersistence` 以 450 毫秒防抖串行保存进度，卸载时主动提交，关闭窗口最多等待 2 秒。最近文献 ID 存于 localStorage，页码和缩放存于 SQLite。超时、突然断电或磁盘故障可能导致最后一次保存失败。
+
+删除、清空临时阅览及重置前，`DocumentWrites` 暂停目标文献的进度写入，并清除它的检索索引队列。操作结束后复核在库记录，对仍保留的文献继续保存。普通关闭标签不触发删除逻辑。索引按文献串行提交，已发出的 IPC 不可撤回，旧任务返回后不能再触发下一批写入或把旧版面应用到新文献。
 
 ## T04–T08 可复用接口
 
@@ -311,8 +315,8 @@ better-sqlite3 **13.0.3** 的本机 `binding.gyp` 使用 `NAPI_VERSION=10`，并
 | 接口 | 数据与用途 |
 | --- | --- |
 | `PdfViewerProps.onPageData` / `PdfPageProps.onPageData` | 页面就绪时借用 `PdfPageData`；离屏、缩放或卸载时传 null 撤销，调用者不得长期保留过期资源 |
-| `PdfViewerProps.onPageBackdrop` | 页面 Canvas 就绪时回传 `PageBackdropSnapshot`（原页 `ImageBitmap` 与块底色采样）；离屏、缩放或卸载时传 null，调用者须及时 `.close()` 回收 |
-| `PdfPageData` | `geometry`、原始 `textContent`、官方 `TextLayer`、页面 `canvas` 与 `element` |
+| `PdfViewerProps.onPageBackdrop` | 按译文需求回传 `PageBackdropSnapshot`（原页 `ImageBitmap` 与块底色），退出需求范围时传 null。接收方负责替换、移除与卸载时调用 `.close()` |
+| `PdfPageData` | `geometry`、原始 `textContent`、官方 `TextLayer`、页面 `canvas` 与 `element`，另提供 `searchText` 与 `devicePixelRatio` 供检索及底图复用 |
 | `PageTextContent` | `PDFPageProxy.getTextContent` 返回类型，保留 items、文本样式和文字 transform；不能把每个 item 默认等同一句话 |
 | `PageGeometry` | 页码、完整 `PageViewport`、Canvas `outputScale`；统一旋转、CropBox、UserUnit 与缩放信息 |
 | `pdfPointToViewport` / `viewportPointToPdf` | PDF 坐标与页面局部 CSS 坐标双向转换 |

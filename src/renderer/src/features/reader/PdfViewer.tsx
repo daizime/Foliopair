@@ -3,8 +3,8 @@ import type { FirstPageCitationSource, FirstPageTextItem } from '../../../../sha
 import type { AnnotationRecord, DocumentRecord } from '../../../../shared/contracts'
 import { computeTightFigureCropBox } from '../study/figure-crop'
 import { DEFAULT_SHORTCUTS, matchesShortcutEvent, type ShortcutMap } from '../study/shortcuts'
-import { analyzePageLayout, sampleBlockBackgroundColors, type PageLayoutResult } from './layout-analysis'
-import { extractPageGraphicHints, type PdfOperatorListLike } from './pdf-graphics'
+import { analyzePageLayout, type PageLayoutResult } from './layout-analysis'
+import { analyzePdfPage } from './page-analysis'
 import { type CropInsets } from './margin-crop'
 import { computeHeaderOffsetPx } from './header-offset'
 import { PdfOutline } from './PdfOutline'
@@ -14,19 +14,20 @@ import { ReaderToolbar } from './ReaderToolbar'
 import { loadPdf, pdfErrorMessage, type PDFDocumentProxy } from './pdf-engine'
 import {
   clientPointToPdf,
+  fitCanvasSize,
   hitTestPageAnnotation,
   pdfRectToViewport,
   selectionToPdfRects,
   type LeftSourceHoverEvent,
   type LeftSourceInteractEvent,
-  type PageGeometry,
   type PageRect,
   type PdfSelectionRegion
 } from './pdf-geometry'
 import { extractAutoOutlineFromPdf, extractPdfOutline, type PdfOutlineItem } from './pdf-outline'
 import { PdfSearchService, type SearchMatch } from './pdf-search'
 import { useReaderPersistence } from './useReaderPersistence'
-import { renderTranslationPage } from './translation-page-renderer'
+import type { SaveReadingProgress } from '../library/document-writes'
+import { copySourceBackdrop, renderTranslationPage, type RenderedSourcePage } from './translation-page-renderer'
 import { navigateVisibleReaderPage, normalizeTranslationPages } from '../translation/translation-viewport'
 import './reader.css'
 import './reader-ux.css'
@@ -63,6 +64,7 @@ export interface ReaderToolbarActions {
 export type { LeftSourceHoverEvent, LeftSourceInteractEvent }
 
 export interface PdfViewerProps {
+  saveProgress: SaveReadingProgress
   document: DocumentRecord; onPageCount(): Promise<void>
   layoutKey?: string
   translationPageNumbers?: readonly number[]
@@ -121,6 +123,7 @@ function isInsideDialog(target: EventTarget | null): boolean {
 }
 
 export function PdfViewer({
+  saveProgress,
   document: record,
   onPageCount,
   layoutKey,
@@ -255,8 +258,7 @@ export function PdfViewer({
   const pointerDownInRootRef = useRef(false)
   const searchOpenRef = useRef(searchOpen)
   const shortcutsRef = useRef(shortcuts)
-  const backdropTokensRef = useRef<Map<number, number>>(new Map())
-  const renderedPagesRef = useRef<Map<number, { geometry: PageGeometry; surface: HTMLElement }>>(new Map())
+  const renderedPagesRef = useRef(new Map<number, RenderedSourcePage & { surface: HTMLElement }>())
 
   useLayoutEffect(() => {
     rootRef.current = scrollRoot
@@ -296,24 +298,25 @@ export function PdfViewer({
   }, [])
 
   useLayoutEffect(() => {
-    const tokens = backdropTokensRef.current
     const pagesMap = renderedPagesRef.current
+    const ready = translationBackdropReadyRef.current
     activeDocument.current = record.id
     activePdf.current = null
     pageInsetsRef.current = {}
     pageSizesRef.current = {}
-    translationBackdropReadyRef.current.clear()
+    ready.clear()
     autoFitWidthRef.current = true
     lastAutoFitWidthRef.current = 0
-    tokens.clear()
     pagesMap.clear()
     pendingScrollMatchIdRef.current = null
     cancelNavigation()
     return () => {
       activeDocument.current = null
       activePdf.current = null
-      tokens.clear()
       pagesMap.clear()
+      // 同一文献切换分屏时父组件可能保留，需撤销本阅读器已发布的所有底图。
+      for (const number of ready.keys()) onPageBackdropRef.current?.(number, null)
+      ready.clear()
       cancelNavigation()
     }
   }, [record.id, cancelNavigation])
@@ -488,7 +491,15 @@ export function PdfViewer({
         await window.paperflow.updatePageCount(record.id, loaded.numPages)
         if (!cancelled) await onPageCountRef.current()
       } catch (error: unknown) {
-        if (!cancelled && activeDocument.current === record.id) { setError(pdfErrorMessage(error)); setLoading(false) }
+        if (!cancelled && activeDocument.current === record.id) {
+          activePdf.current = null
+          searchServiceRef.current?.dispose()
+          searchServiceRef.current = null
+          setPdf(null)
+          setError(pdfErrorMessage(error))
+          setLoading(false)
+        }
+        await session?.destroy().catch(() => {})
       }
     }
     void open()
@@ -690,25 +701,8 @@ export function PdfViewer({
       const active = activePdf.current
       if (!active || loadingRef.current || targetPage < 1 || targetPage > active.numPages) return null
       try {
-        const pageObj = await active.getPage(targetPage)
-        try {
-          const viewport = pageObj.getViewport({ scale: 1 })
-          const geometry: PageGeometry = {
-            pageNumber: targetPage,
-            viewport,
-            outputScale: { x: 1, y: 1 }
-          }
-          const textContent = (await pageObj.getTextContent({ includeMarkedContent: true })) as Parameters<
-            typeof analyzePageLayout
-          >[0]
-          const operatorList = await pageObj.getOperatorList().catch(() => null)
-          const graphicHints = operatorList
-            ? extractPageGraphicHints(operatorList as unknown as PdfOperatorListLike, geometry)
-            : undefined
-          return analyzePageLayout(textContent, geometry, { graphicHints })
-        } finally {
-          if (!pageObj.destroyed) pageObj.cleanup()
-        }
+        const layout = await analyzePdfPage(active, targetPage)
+        return activePdf.current === active ? layout : null
       } catch {
         return null
       }
@@ -828,12 +822,13 @@ export function PdfViewer({
       if (!active || loadingRef.current || targetPage < 1 || targetPage > active.numPages) return null
       try {
         const pageObj = await active.getPage(targetPage)
+        const fullCanvas = document.createElement('canvas')
+        const cropCanvas = document.createElement('canvas')
         try {
-          const renderScale = 2.4
-          const viewport = pageObj.getViewport({ scale: renderScale })
-          const widthPx = Math.max(1, Math.round(viewport.width))
-          const heightPx = Math.max(1, Math.round(viewport.height))
-          const fullCanvas = document.createElement('canvas')
+          if (activePdf.current !== active) return null
+          const natural = pageObj.getViewport({ scale: 1 })
+          const { width: widthPx, height: heightPx } = fitCanvasSize(natural.width, natural.height, 2.4)
+          const viewport = pageObj.getViewport({ scale: Math.min(2.4, widthPx / natural.width, heightPx / natural.height) })
           fullCanvas.width = widthPx
           fullCanvas.height = heightPx
           const ctx = fullCanvas.getContext('2d', { willReadFrequently: true })
@@ -841,6 +836,7 @@ export function PdfViewer({
           ctx.fillStyle = '#ffffff'
           ctx.fillRect(0, 0, widthPx, heightPx)
           await pageObj.render({ canvas: fullCanvas, canvasContext: ctx, viewport }).promise
+          if (activePdf.current !== active) return null
 
           const geom = { pageNumber: targetPage, viewport, outputScale: { x: 1, y: 1 } }
           const capVp =
@@ -857,7 +853,6 @@ export function PdfViewer({
           const ratio = box.sw > maxOutW ? maxOutW / box.sw : 1
           const outW = Math.max(1, Math.round(box.sw * ratio))
           const outH = Math.max(1, Math.round(box.sh * ratio))
-          const cropCanvas = document.createElement('canvas')
           cropCanvas.width = outW
           cropCanvas.height = outH
           const outCtx = cropCanvas.getContext('2d')
@@ -867,6 +862,8 @@ export function PdfViewer({
           outCtx.drawImage(fullCanvas, box.sx, box.sy, box.sw, box.sh, 0, 0, outW, outH)
           return cropCanvas.toDataURL('image/png')
         } finally {
+          fullCanvas.width = fullCanvas.height = 0
+          cropCanvas.width = cropCanvas.height = 0
           if (!pageObj.destroyed) pageObj.cleanup()
         }
       } catch {
@@ -1130,70 +1127,57 @@ export function PdfViewer({
   }, [])
 
   const handlePageData = useCallback((number: number, data: PdfPageData | null): void => {
-    const nextToken = (backdropTokensRef.current.get(number) ?? 0) + 1
-    if (data || !requestedTranslationPagesRef.current.has(number)) backdropTokensRef.current.set(number, nextToken)
     if (data) {
+      searchServiceRef.current?.seedPage(number, data.searchText)
+      const layout = analyzePageLayout(data.textContent, data.geometry, { graphicHints: data.graphicHints })
       const surface = data.element.querySelector<HTMLElement>('.pdf-page-surface')
       if (surface) {
-        renderedPagesRef.current.set(number, { geometry: data.geometry, surface })
+        renderedPagesRef.current.set(number, {
+          geometry: data.geometry, surface, canvas: data.canvas, layout, devicePixelRatio: data.devicePixelRatio
+        })
       } else {
         renderedPagesRef.current.delete(number)
       }
-      const layoutResult = analyzePageLayout(data.textContent, data.geometry, {
-        graphicHints: data.graphicHints
-      })
-      onPageLayoutRef.current?.(number, layoutResult)
-      if (onPageBackdropRef.current && data.canvas.width > 0 && data.canvas.height > 0 && typeof createImageBitmap === 'function') {
-        const docId = record.id
-        const blockColors = sampleBlockBackgroundColors(data.canvas, layoutResult, data.geometry)
-        void createImageBitmap(data.canvas)
-          .then(bitmap => {
-            if (backdropTokensRef.current.get(number) !== nextToken || activeDocument.current !== docId) {
-              bitmap.close()
-              return
-            }
-            translationBackdropReadyRef.current.set(number, `${data.geometry.viewport.scale}:${devicePixelRatioRef.current}`)
-            onPageBackdropRef.current?.(number, { bitmap, blockColors })
-          })
-          .catch(() => {})
-      }
+      onPageLayoutRef.current?.(number, layout)
     } else {
       renderedPagesRef.current.delete(number)
-      if (!requestedTranslationPagesRef.current.has(number)) {
-        translationBackdropReadyRef.current.delete(number)
-        onPageBackdropRef.current?.(number, null)
-      }
     }
     onPageDataRef.current?.(number, data)
-  }, [record.id])
+  }, [])
 
   useEffect(() => {
     if (!pdf || loading || error) return
     const wanted = new Set(requestedTranslationPages)
     for (const number of translationBackdropReadyRef.current.keys()) {
-      if (!wanted.has(number) && !renderedPagesRef.current.has(number)) {
+      if (!wanted.has(number)) {
         translationBackdropReadyRef.current.delete(number)
         onPageBackdropRef.current?.(number, null)
       }
     }
+    if (!wanted.size || !onPageBackdropRef.current) return
     const controller = new AbortController()
     const signature = `${scale}:${devicePixelRatio}`
     const documentId = record.id
-    // 按需任务串行执行，快速滚动取消旧轮次；只保留源栏或译文可视范围内的底图。
+    // 只为右栏可见页及预加载范围保留底图。纯原文不采样颜色，也不复制画布。
     const work = translationRenderQueueRef.current.then(async () => {
       for (const number of requestedTranslationPages) {
         if (controller.signal.aborted || activePdf.current !== pdf) return
         if (translationBackdropReadyRef.current.get(number) === signature) continue
-        const result = await renderTranslationPage(pdf, number, scale, devicePixelRatio, controller.signal)
-        if (!result) continue
+        const source = renderedPagesRef.current.get(number)
+        const copy = source && await copySourceBackdrop(source, scale, devicePixelRatio)
+        const result = copy ? null : await renderTranslationPage(pdf, number, scale, devicePixelRatio, controller.signal)
+        const backdrop = copy ?? result?.backdrop
+        if (!backdrop) continue
         if (controller.signal.aborted || activePdf.current !== pdf || activeDocument.current !== documentId ||
-            !requestedTranslationPagesRef.current.has(number) || scaleRef.current !== scale) {
-          result.backdrop.bitmap.close()
+            !requestedTranslationPagesRef.current.has(number) || scaleRef.current !== scale ||
+            devicePixelRatioRef.current !== devicePixelRatio || !onPageBackdropRef.current) {
+          backdrop.bitmap.close()
           continue
         }
         translationBackdropReadyRef.current.set(number, signature)
+        onPageBackdropRef.current(number, backdrop)
+        if (!result) continue
         onPageLayoutRef.current?.(number, result.layout)
-        onPageBackdropRef.current?.(number, result.backdrop)
         sizeCallback(number, result.size)
         // 后台只补缺；源栏按首次像素测得的裁剪比例同时决定其本地页框与镜像，不能被其他倍率覆盖。
         if (pageInsetsRef.current[number] === undefined) insetsCallback(number, result.insets)
@@ -1295,7 +1279,7 @@ export function PdfViewer({
     () => (pdf && !loading ? { documentId: record.id, pageNumber, scale } : null),
     [pdf, loading, record.id, pageNumber, scale]
   )
-  const saveError = useReaderPersistence(persistenceState)
+  const saveError = useReaderPersistence(persistenceState, saveProgress)
 
   useLayoutEffect(() => {
     measureHeaderOffset()

@@ -256,6 +256,32 @@ export function selectionToPdfRects(selection: Selection | null, pageElement: HT
 export const MAX_CANVAS_PIXELS = 16 * 1024 * 1024
 export const MAX_CANVAS_DIMENSION = 8192
 
+function canvasRatioLimit(width: number, height: number, budget: number): number {
+  // 极细长页面的短边至少占 1px，长边也不能超过总预算。
+  const side = Math.min(MAX_CANVAS_DIMENSION, budget)
+  return Math.min(side / width, side / height, Math.sqrt(budget / (width * height)))
+}
+
+/** 只限制 Canvas 的物理像素。PDF 视口和文字层仍使用原始 CSS 尺寸。 */
+export function fitCanvasSize(
+  width: number,
+  height: number,
+  ratio: number,
+  maxPixels = MAX_CANVAS_PIXELS
+): { width: number; height: number } {
+  const budget = Math.min(MAX_CANVAS_PIXELS, Math.floor(maxPixels))
+  if (![width, height, ratio, budget].every(n => Number.isFinite(n) && n > 0)) {
+    throw new RangeError('无效的画布尺寸或像素预算。')
+  }
+  const scale = Math.min(ratio, canvasRatioLimit(width, height, budget))
+  const w = width * scale
+  const h = height * scale
+  const rounded = { width: Math.max(1, Math.round(w)), height: Math.max(1, Math.round(h)) }
+  if (rounded.width * rounded.height <= budget) return rounded
+  // 面积恰好触顶时，四舍五入可能把实际像素数推到上限之外。
+  return { width: Math.max(1, Math.floor(w)), height: Math.max(1, Math.floor(h)) }
+}
+
 /**
  * 计算 PDF.js 画布物理像素倍率：在低 DPR 屏与窄分栏缩放下自动启用 2x–3x 过采样以消除锯齿发虚，
  * 同时受限于最大总像素（16M）与最大单边（8192px）安全阈值。
@@ -278,9 +304,7 @@ export function computeCanvasRenderRatio(
     desired = scale > 0 && scale < 0.9 ? Math.min(4, dpr * 1.5) : Math.min(3, dpr)
   }
 
-  const pixelCap = Math.sqrt(MAX_CANVAS_PIXELS / (safeW * safeH))
-  const dimCap = Math.min(MAX_CANVAS_DIMENSION / safeW, MAX_CANVAS_DIMENSION / safeH)
-  return Math.max(1, Math.min(desired, pixelCap, dimCap))
+  return Math.min(desired, canvasRatioLimit(safeW, safeH, MAX_CANVAS_PIXELS))
 }
 
 /**

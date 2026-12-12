@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 import { getDocument, type PDFDocumentProxy } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import {
   MAX_CANVAS_DIMENSION, MAX_CANVAS_PIXELS,
-  clientPointToPdf, computeCanvasRenderRatio, hitTestPageAnnotation, pdfPointToViewport, pdfRectToViewport, viewportPointToPdf, viewportRectToPdf,
+  clientPointToPdf, computeCanvasRenderRatio, fitCanvasSize, hitTestPageAnnotation, pdfPointToViewport, pdfRectToViewport, viewportPointToPdf, viewportRectToPdf,
   type PageGeometry, type PagePoint
 } from '../../src/renderer/src/features/reader/pdf-geometry'
 import manifest from '../fixtures/verification/reader/manifest.json'
@@ -30,6 +30,8 @@ beforeAll(async () => {
 })
 afterAll(async () => {
   await geometryTask?.destroy()
+  // 仅运行独立尺寸计算用例时，不用空的度量覆盖完整回归报告。
+  if (metrics.viewportCases === 0 && metrics.longPages === 0) return
   await mkdir(resolve('.cache/reader'), { recursive: true })
   await writeFile(resolve('.cache/reader/geometry-metrics.json'), JSON.stringify(metrics, null, 2) + '\n')
 })
@@ -131,6 +133,32 @@ test('600-page fixture has valid operator lists on every page and distinct first
 }, 30000)
 
 describe('HiDPI canvas supersampling ratio', () => {
+  test('合成页面保持常规过采样，超出物理上限时允许低于 1 倍绘制', () => {
+    expect(fitCanvasSize(612.4, 792, 2)).toEqual({ width: 1225, height: 1584 })
+    expect(computeCanvasRenderRatio(9000, 500, 3, 2)).toBeLessThan(1)
+    expect(computeCanvasRenderRatio(5000, 5000, 3, 2)).toBeLessThan(1)
+    expect(fitCanvasSize(5000, 5000, 2)).toEqual({ width: 4096, height: 4096 })
+    expect(fitCanvasSize(12000, 600, 3)).toEqual({ width: 8192, height: 410 })
+    expect(fitCanvasSize(0.5, 12000, 3)).toEqual({ width: 1, height: 8192 })
+  })
+
+  test('合成大图经整数化后仍满足原文和译文各自的像素预算', () => {
+    for (const budget of [MAX_CANVAS_PIXELS, 8 * 1024 * 1024]) {
+      for (const [width, height] of [[4096.5, 4095.5], [12000, 6000], [1600, 24000], [9000, 0.25]]) {
+        const pixels = fitCanvasSize(width, height, 2.4, budget)
+        for (const side of [pixels.width, pixels.height]) {
+          expect(Number.isInteger(side)).toBe(true)
+          expect(side).toBeGreaterThanOrEqual(1)
+          expect(side).toBeLessThanOrEqual(MAX_CANVAS_DIMENSION)
+        }
+        expect(pixels.width * pixels.height).toBeLessThanOrEqual(budget)
+      }
+    }
+    expect(fitCanvasSize(9000, 1, 1, 128)).toEqual({ width: 128, height: 1 })
+    expect(() => fitCanvasSize(Number.NaN, 50, 2)).toThrow(RangeError)
+    expect(() => fitCanvasSize(100, 50, 0)).toThrow(RangeError)
+  })
+
   test('uses integer-multiple supersampling on low-DPR displays and narrow split panes within safe pixel caps', () => {
     expect(computeCanvasRenderRatio(612, 792, 1.0, 1.0)).toBeCloseTo(2.0, 6)
     expect(computeCanvasRenderRatio(612, 792, 1.0, 1.25)).toBeCloseTo(2.5, 6)

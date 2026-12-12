@@ -220,170 +220,179 @@ export interface RagIndexableDocumentHandle {
   applyAnalyzedLayout?(pageNumber: number, layout: PageLayoutResult): void
 }
 
+interface IndexOptions {
+  priorityPages?: readonly number[]
+  maxPages?: number
+}
+
 export interface DocumentRagIndexCoordinator {
   indexAnalyzedPage(documentId: string, pageNumber: number, layout: PageLayoutResult): void
-  ensureDocumentIndexed(
-    handle: RagIndexableDocumentHandle,
-    options?: { priorityPages?: readonly number[]; maxPages?: number }
-  ): Promise<DocumentRagStatus | null>
+  ensureDocumentIndexed(handle: RagIndexableDocumentHandle, options?: IndexOptions): Promise<DocumentRagStatus | null>
+  forgetDocument(documentId: string): void
   dispose(): void
 }
 
-/** 创建前端文档 RAG 后台增量索引协调器（去重指纹 + 防抖批量 IPC 落库）。 */
-export function createDocumentRagIndexer(): DocumentRagIndexCoordinator {
-  const fingerprints = new Map<string, string>()
-  const pendingPagesByDoc = new Map<string, Map<number, RagChunkInput[]>>()
-  const flushTimers = new Map<string, number>()
-  const inFlightEnsure = new Map<string, Promise<DocumentRagStatus | null>>()
+interface PendingPage {
+  pageNumber: number
+  chunks: RagChunkInput[]
+  fingerprint: string
+}
 
-  const flushDocument = async (documentId: string): Promise<DocumentRagStatus | null> => {
-    const pending = pendingPagesByDoc.get(documentId)
-    if (!pending || pending.size === 0) return null
-    const entries = Array.from(pending.entries()).sort((a, b) => a[0] - b[0])
-    pending.clear()
-    let latestStatus: DocumentRagStatus | null = null
-    for (let i = 0; i < entries.length; i += UPSERT_PAGE_BATCH_SIZE) {
-      const slice = entries.slice(i, i + UPSERT_PAGE_BATCH_SIZE)
-      try {
-        latestStatus = await window.paperflow.upsertDocumentRagChunks({
-          documentId,
-          pages: slice.map(([pageNumber, chunks]) => ({ pageNumber, chunks }))
-        })
-      } catch {
-        // 文献关闭或正在删除时忽略延迟写入异常
-      }
-    }
-    return latestStatus
+/** 每篇文献独立持有队列。丢弃后，即使复用相同 ID，旧回调也只能访问已失效的队列。 */
+class DocumentIndexQueue {
+  private readonly fingerprints = new Map<number, string>()
+  private readonly pending = new Map<number, PendingPage>()
+  private timer?: number
+  private flushing?: Promise<DocumentRagStatus | null>
+  private ensuring?: Promise<DocumentRagStatus | null>
+  private cancelEnsure?: () => void
+  private disposed = false
+
+  constructor(private readonly documentId: string) {}
+
+  private clearTimer(): void {
+    if (this.timer !== undefined) window.clearTimeout(this.timer)
+    this.timer = undefined
   }
 
-  const indexAnalyzedPage = (documentId: string, pageNumber: number, layout: PageLayoutResult): void => {
-    if (!documentId || pageNumber < 1) return
-    const key = `${documentId}:${pageNumber}`
-    const fp = computePageLayoutFingerprint(layout)
-    if (fingerprints.get(key) === fp) return
-    fingerprints.set(key, fp)
+  dispose(): void {
+    this.disposed = true
+    this.cancelEnsure?.()
+    this.clearTimer()
+    this.pending.clear()
+    this.fingerprints.clear()
+  }
 
+  indexPage(pageNumber: number, layout: PageLayoutResult): void {
+    if (this.disposed || pageNumber < 1) return
+    const fingerprint = computePageLayoutFingerprint(layout)
+    if (this.fingerprints.get(pageNumber) === fingerprint) return
     const chunks = extractRagChunksFromPageLayout(pageNumber, layout)
-    let pageMap = pendingPagesByDoc.get(documentId)
-    if (!pageMap) {
-      pageMap = new Map<number, RagChunkInput[]>()
-      pendingPagesByDoc.set(documentId, pageMap)
-    }
-    pageMap.set(pageNumber, chunks)
-
-    const prevTimer = flushTimers.get(documentId)
-    if (prevTimer !== undefined) {
-      window.clearTimeout(prevTimer)
-    }
-    const timer = window.setTimeout(() => {
-      flushTimers.delete(documentId)
-      void flushDocument(documentId)
-    }, 240)
-    flushTimers.set(documentId, timer)
+    this.fingerprints.set(pageNumber, fingerprint)
+    this.pending.set(pageNumber, { pageNumber, chunks, fingerprint })
+    this.clearTimer()
+    this.timer = window.setTimeout(() => { void this.flush() }, 240)
   }
 
-  const ensureDocumentIndexed = async (
-    handle: RagIndexableDocumentHandle,
-    options?: { priorityPages?: readonly number[]; maxPages?: number }
-  ): Promise<DocumentRagStatus | null> => {
-    const docId = handle.documentId
-    if (!docId) return null
-
-    const existingPromise = inFlightEnsure.get(docId)
-    if (existingPromise) return existingPromise
-
-    const task = (async (): Promise<DocumentRagStatus | null> => {
-      const prevTimer = flushTimers.get(docId)
-      if (prevTimer !== undefined) {
-        window.clearTimeout(prevTimer)
-        flushTimers.delete(docId)
-      }
-      await flushDocument(docId)
-
-      let status: DocumentRagStatus
-      try {
-        status = await window.paperflow.getDocumentRagStatus(docId)
-      } catch {
-        return null
-      }
-
-      const pageCount = handle.getPageCount()
-      if (pageCount <= 0) return status
-
-      const indexedSet = new Set(status.indexedPages)
-      const currentPage = handle.getPageNumber()
-      const defaults = [currentPage, currentPage + 1, currentPage - 1, 1, 2, pageCount]
-      const missingPages = selectPagesToIndex(
-        pageCount,
-        indexedSet,
-        [...(options?.priorityPages ?? []), ...defaults],
-        options?.maxPages ?? 40
-      )
-      if (missingPages.length === 0) return status
-
-      const cachedLayouts = handle.getLayouts()
-      const batchPages: Array<{ pageNumber: number; chunks: RagChunkInput[] }> = []
-
-      for (const pageNum of missingPages) {
-        if (handle.documentId !== docId) break
-        let layout = cachedLayouts.get(pageNum) ?? null
-        if (!layout) {
-          layout = await handle.analyzePage(pageNum).catch(() => null)
-          if (layout && handle.documentId === docId) {
-            handle.applyAnalyzedLayout?.(pageNum, layout)
-          }
-        }
-        if (!layout) continue
-        fingerprints.set(`${docId}:${pageNum}`, computePageLayoutFingerprint(layout))
-        batchPages.push({
-          pageNumber: pageNum,
-          chunks: extractRagChunksFromPageLayout(pageNum, layout)
-        })
-        if (batchPages.length >= 8) {
-          const toUpload = batchPages.splice(0, batchPages.length)
-          try {
-            status = await window.paperflow.upsertDocumentRagChunks({
-              documentId: docId,
-              pages: toUpload
-            })
-          } catch {
-            // 忽略单批失败
-          }
-          await new Promise<void>(resolve => window.setTimeout(resolve, 0))
-        }
-      }
-
-      if (batchPages.length > 0 && handle.documentId === docId) {
-        try {
-          status = await window.paperflow.upsertDocumentRagChunks({
-            documentId: docId,
-            pages: batchPages
-          })
-        } catch {
-          // 忽略尾批失败
-        }
-      }
-      return status
-    })()
-
-    inFlightEnsure.set(docId, task)
+  /** 按文献串行写入，定时器与主动索引共享同一批待写页面。 */
+  private async flush(): Promise<DocumentRagStatus | null> {
+    this.clearTimer()
+    if (this.flushing) return this.flushing
+    if (!this.pending.size || this.disposed) return null
+    this.flushing = this.writePending()
     try {
-      return await task
+      return await this.flushing
     } finally {
-      if (inFlightEnsure.get(docId) === task) {
-        inFlightEnsure.delete(docId)
+      this.flushing = undefined
+    }
+  }
+
+  private async writePending(): Promise<DocumentRagStatus | null> {
+    let latest: DocumentRagStatus | null = null
+    while (!this.disposed && this.pending.size > 0) {
+      const batch = Array.from(this.pending.values())
+        .sort((a, b) => a.pageNumber - b.pageNumber)
+        .slice(0, UPSERT_PAGE_BATCH_SIZE)
+      for (const page of batch) this.pending.delete(page.pageNumber)
+      try {
+        latest = await window.paperflow.upsertDocumentRagChunks({
+          documentId: this.documentId,
+          pages: batch.map(({ pageNumber, chunks }) => ({ pageNumber, chunks }))
+        })
+      } catch {
+        // 允许失败页下次重新入队，保留等待期间到达的新版面。
+        for (const { pageNumber, fingerprint } of batch) {
+          if (!this.pending.has(pageNumber) && this.fingerprints.get(pageNumber) === fingerprint) {
+            this.fingerprints.delete(pageNumber)
+          }
+        }
       }
     }
+    return this.disposed ? null : latest
   }
 
-  const dispose = (): void => {
-    for (const timer of flushTimers.values()) {
-      window.clearTimeout(timer)
+  async ensure(handle: RagIndexableDocumentHandle, options?: IndexOptions): Promise<DocumentRagStatus | null> {
+    if (this.ensuring) return this.ensuring
+    // 已发出的 IPC 和 PDF 分析不能撤回。先解除调用者等待，迟到结果由队列失效检查拦截。
+    const cancelled = new Promise<null>(resolve => { this.cancelEnsure = () => resolve(null) })
+    this.ensuring = Promise.race([cancelled, this.indexMissingPages(handle, options)])
+    try {
+      return await this.ensuring
+    } finally {
+      this.cancelEnsure = undefined
+      this.ensuring = undefined
     }
-    flushTimers.clear()
-    pendingPagesByDoc.clear()
-    inFlightEnsure.clear()
   }
 
-  return { indexAnalyzedPage, ensureDocumentIndexed, dispose }
+  private async indexMissingPages(
+    handle: RagIndexableDocumentHandle,
+    options?: IndexOptions
+  ): Promise<DocumentRagStatus | null> {
+    const isCurrent = (): boolean => !this.disposed && handle.documentId === this.documentId
+    await this.flush()
+    if (!isCurrent()) return null
+
+    let status: DocumentRagStatus
+    try {
+      status = await window.paperflow.getDocumentRagStatus(this.documentId)
+    } catch {
+      return null
+    }
+    if (!isCurrent()) return null
+    const pageCount = handle.getPageCount()
+    if (pageCount <= 0) return status
+    const current = handle.getPageNumber()
+    const missing = selectPagesToIndex(
+      pageCount,
+      new Set(status.indexedPages),
+      [...(options?.priorityPages ?? []), current, current + 1, current - 1, 1, 2, pageCount],
+      options?.maxPages ?? 40
+    )
+    if (!missing.length) return status
+    const cached = handle.getLayouts()
+    for (const pageNumber of missing) {
+      if (!isCurrent()) return null
+      const known = cached.get(pageNumber)
+      const layout = known ?? await handle.analyzePage(pageNumber).catch(() => null)
+      if (!isCurrent()) return null
+      if (!layout) continue
+      // 先登记指纹，避免 applyAnalyzedLayout 回调再次调度相同的页面。
+      this.indexPage(pageNumber, layout)
+      if (!known) handle.applyAnalyzedLayout?.(pageNumber, layout)
+      if (this.pending.size >= 8) status = (await this.flush()) ?? status
+    }
+    if (!isCurrent()) return null
+    const latest = await this.flush()
+    return isCurrent() ? latest ?? status : null
+  }
+}
+
+export function createDocumentRagIndexer(): DocumentRagIndexCoordinator {
+  const documents = new Map<string, DocumentIndexQueue>()
+  const queueFor = (documentId: string): DocumentIndexQueue => {
+    let queue = documents.get(documentId)
+    if (!queue) {
+      queue = new DocumentIndexQueue(documentId)
+      documents.set(documentId, queue)
+    }
+    return queue
+  }
+
+  return {
+    indexAnalyzedPage(documentId, pageNumber, layout) {
+      if (documentId) queueFor(documentId).indexPage(pageNumber, layout)
+    },
+    ensureDocumentIndexed(handle, options) {
+      const id = handle.documentId
+      return id ? queueFor(id).ensure(handle, options) : Promise.resolve(null)
+    },
+    forgetDocument(documentId) {
+      documents.get(documentId)?.dispose()
+      documents.delete(documentId)
+    },
+    dispose() {
+      for (const queue of documents.values()) queue.dispose()
+      documents.clear()
+    }
+  }
 }

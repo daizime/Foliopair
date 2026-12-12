@@ -243,13 +243,14 @@ const MirrorBackdropCanvas = memo(function MirrorBackdropCanvas({
 
   useLayoutEffect(() => {
     const canvas = canvasRef.current
-    if (!canvas || !bitmap) return
+    if (!canvas || !bitmap?.width || !bitmap.height) return
     canvas.width = bitmap.width
     canvas.height = bitmap.height
     const ctx = canvas.getContext('2d')
     if (!ctx) return
     ctx.clearRect(0, 0, canvas.width, canvas.height)
     ctx.drawImage(bitmap, 0, 0)
+    return () => { canvas.width = 0; canvas.height = 0 }
   }, [bitmap])
 
   if (!bitmap) return null

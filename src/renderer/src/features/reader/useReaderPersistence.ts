@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ReaderState } from '../../../../shared/contracts'
 import { ReaderStateWriter } from './reader-state-writer'
+import type { SaveReadingProgress } from '../library/document-writes'
 export interface CloseFlushDetail { promises: Promise<void>[] }
 export type ReaderStateInput = Omit<ReaderState, 'updatedAt'>
 
-export function useReaderPersistence(state: ReaderState | ReaderStateInput | null): string | null {
+export function useReaderPersistence(state: ReaderState | ReaderStateInput | null, save: SaveReadingProgress): string | null {
   const latest = useRef(state)
-  const [writer] = useState(() => new ReaderStateWriter(snapshot => window.paperflow.saveReaderState(snapshot)))
+  const [writer] = useState(() => new ReaderStateWriter(save))
   const [error, setError] = useState<string | null>(null)
   useLayoutEffect(() => { latest.current = state }, [state])
   const flush = useCallback((): Promise<void> => {

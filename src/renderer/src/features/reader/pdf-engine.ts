@@ -6,21 +6,34 @@ export function loadPdf(bytes: Uint8Array): { promise: Promise<PDFDocumentProxy>
   const assets = new URL('pdfjs/', document.baseURI)
   // app:// 在标准 URL API 中 origin 为 null；显式提供本地 Worker，避免 PDF.js 的跨源包装降级。
   const port = new Worker(workerUrl, { type: 'module', name: 'foliopair-pdf' })
-  const worker = PDFWorker.create({ port })
-  const task = getDocument({
-    worker,
-    data: bytes, cMapUrl: new URL('cmaps/', assets).href, cMapPacked: true,
-    standardFontDataUrl: new URL('standard_fonts/', assets).href,
-    iccUrl: new URL('iccs/', assets).href,
-    wasmUrl: new URL('wasm/', assets).href,
-    enableXfa: false, stopAtErrors: true, useSystemFonts: false
-  })
-  let destroyed = false
-  return { promise: task.promise, async destroy() {
-    if (destroyed) return
-    destroyed = true
-    try { await task.destroy() } finally { worker.destroy(); port.terminate() }
-  } }
+  let worker: PDFWorker | undefined
+  const releaseWorker = (): void => {
+    try { worker?.destroy() } finally { port.terminate() }
+  }
+  try {
+    worker = PDFWorker.create({ port })
+    const task = getDocument({
+      worker,
+      data: bytes, cMapUrl: new URL('cmaps/', assets).href, cMapPacked: true,
+      standardFontDataUrl: new URL('standard_fonts/', assets).href,
+      iccUrl: new URL('iccs/', assets).href,
+      wasmUrl: new URL('wasm/', assets).href,
+      enableXfa: false, stopAtErrors: true, useSystemFonts: false
+    })
+    let closing: Promise<void> | undefined
+    return {
+      promise: task.promise,
+      destroy() {
+        closing ??= (async () => {
+          try { await task.destroy() } finally { releaseWorker() }
+        })()
+        return closing
+      }
+    }
+  } catch (error) {
+    releaseWorker()
+    throw error
+  }
 }
 export function pdfErrorMessage(error: unknown): string {
   const name = error instanceof Error ? error.name : ''

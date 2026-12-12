@@ -3,9 +3,10 @@ import type { AnnotationRecord } from '../../../../shared/contracts'
 import { ZERO_CROP_INSETS, measureCanvasCropInsets, type CropInsets } from './margin-crop'
 import { buildHighlightPolygons } from './highlight-polygon'
 import { TextLayer, type PDFDocumentProxy, type PDFPageProxy, type RenderTask } from './pdf-engine'
-import { computeCanvasRenderRatio, pdfRectToViewport, type PageGeometry, type PageRect, type PageTextContent } from './pdf-geometry'
+import { computeCanvasRenderRatio, fitCanvasSize, pdfRectToViewport, type PageGeometry, type PageRect, type PageTextContent } from './pdf-geometry'
 import { extractPageGraphicHints, type PageGraphicHints, type PdfOperatorListLike } from './pdf-graphics'
 import { buildPageTextIndex, findTextRangesForMatch, type SearchMatch, type TextSpan } from './pdf-search'
+import { observePageVisibility } from './page-visibility'
 import { attachSelectionHighlight } from './selection-highlight'
 import { alignSingleCharacterAdvances } from './text-layer-layout'
 import { attachTextSelection } from './text-selection'
@@ -13,6 +14,8 @@ import 'pdfjs-dist/web/pdf_viewer.css'
 import './page.css'
 
 export interface PdfPageData {
+  searchText: string
+  devicePixelRatio: number
   geometry: PageGeometry
   textContent: PageTextContent
   graphicHints?: PageGraphicHints
@@ -150,8 +153,6 @@ export function PdfPage({
   const measuredRef = useRef<{ pdf: PDFDocumentProxy; pageNumber: number } | null>(null)
   const renderedRef = useRef<RenderedHighlightContext | null>(null)
   const committedSurfaceRef = useRef<CommittedPageSurface | null>(null)
-  const fallbackActiveRef = useRef(isFallbackActive)
-  fallbackActiveRef.current = isFallbackActive
   const [nearViewport, setNearViewport] = useState(false)
   const [hasPaintedFrame, setHasPaintedFrame] = useState(false)
   const [size, setSize] = useState(estimatedSize)
@@ -186,47 +187,7 @@ export function PdfPage({
   useEffect(() => {
     const element = elementRef.current
     if (!element || !scrollRoot) return
-    if (scrollRoot.clientWidth <= 2 || scrollRoot.clientHeight <= 2) {
-      setNearViewport(isFallbackActive)
-    }
-    const observer = new IntersectionObserver(entries => {
-      const entry = entries[entries.length - 1]
-      if (!entry) return
-      if (!entry.isIntersecting && (scrollRoot.clientWidth <= 2 || scrollRoot.clientHeight <= 2)) {
-        if (fallbackActiveRef.current) {
-          setNearViewport(true)
-        }
-        return
-      }
-      setNearViewport(entry.isIntersecting)
-    }, { root: scrollRoot, rootMargin: '800px 0px' })
-    observer.observe(element)
-
-    let wasCollapsed = scrollRoot.clientWidth <= 2 || scrollRoot.clientHeight <= 2
-    const resizeObserver =
-      typeof ResizeObserver !== 'undefined'
-        ? new ResizeObserver(() => {
-            const collapsed = scrollRoot.clientWidth <= 2 || scrollRoot.clientHeight <= 2
-            if (collapsed) {
-              if (fallbackActiveRef.current) {
-                setNearViewport(true)
-              }
-            } else if (wasCollapsed) {
-              const rootRect = scrollRoot.getBoundingClientRect()
-              const elRect = element.getBoundingClientRect()
-              if (elRect.bottom >= rootRect.top - 800 && elRect.top <= rootRect.bottom + 800) {
-                setNearViewport(true)
-              }
-            }
-            wasCollapsed = collapsed
-          })
-        : null
-    resizeObserver?.observe(scrollRoot)
-
-    return () => {
-      observer.disconnect()
-      resizeObserver?.disconnect()
-    }
+    return observePageVisibility(scrollRoot, element, isFallbackActive, setNearViewport)
   }, [scrollRoot, isFallbackActive])
 
   useEffect(() => {
@@ -294,8 +255,9 @@ export function PdfPage({
         canvas.style.height = viewport.height + 'px'
         const dpr = devicePixelRatio ?? (window.devicePixelRatio || 1)
         const ratio = computeCanvasRenderRatio(viewport.width, viewport.height, scale, dpr)
-        canvas.width = Math.max(1, Math.round(viewport.width * ratio))
-        canvas.height = Math.max(1, Math.round(viewport.height * ratio))
+        const pixels = fitCanvasSize(viewport.width, viewport.height, ratio)
+        canvas.width = pixels.width
+        canvas.height = pixels.height
         const outputScale = { x: canvas.width / viewport.width, y: canvas.height / viewport.height }
         const textElement = document.createElement('div')
         textElement.className = 'textLayer'
@@ -356,16 +318,20 @@ export function PdfPage({
           releaseSelection,
           releaseHighlight
         }
+        const index = buildPageTextIndex(textContent)
         renderedRef.current = {
           surface,
           highlightLayer,
           geometry,
-          spans: buildPageTextIndex(textContent).spans,
+          spans: index.spans,
           textDivs: textLayer.textDivs
         }
         committedThisRun = true
         callbacks.current.onTextStatus(pageNumber, textContent.items.some(item => 'str' in item && item.str.trim().length > 0))
-        callbacks.current.onPageData?.(pageNumber, { geometry, textContent, graphicHints, textLayer, element, canvas })
+        callbacks.current.onPageData?.(pageNumber, {
+          geometry, textContent, graphicHints, textLayer, element, canvas,
+          searchText: index.text, devicePixelRatio: dpr
+        })
         setHasPaintedFrame(true)
         setRenderVersion(version => version + 1)
         setStatus('ready')
