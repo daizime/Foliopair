@@ -176,6 +176,11 @@ export function useDualScrollSync({
     const releaseReset = attachManualScrollReset(leftEl, clearSuppression)
 
     const handleLeftScroll = (): void => {
+      // 翻页锚点代表新的显式导航，不能让上一次句子居中的抑制期吞掉翻页。
+      if (leftEl.dataset.navigationAnchor === 'true') {
+        clearSuppression()
+        expectedLeftEchoRef.current = null
+      }
       if (performance.now() < suppressUntilRef.current) {
         expectedLeftEchoRef.current = null
         lastLeftPosRef.current = { top: leftEl.scrollTop, left: leftEl.scrollLeft }

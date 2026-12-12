@@ -4,7 +4,7 @@ test('T01 真实桌面启动、安全隔离与导航阻止', async () => {
   const { app, page } = await launchApp(await createTestData())
   try {
     await expect(page.getByText('Foliopair', { exact: true })).toBeVisible()
-    await expect(page.getByText('尚未翻译', { exact: true })).toBeVisible()
+    await expect(page.getByTestId('empty-reader-stage')).toContainText('Foliopair 双栏对照阅读工作台')
     expect(await page.evaluate(() => typeof (globalThis as Record<string, unknown>).require)).toBe('undefined')
     expect(await page.evaluate(() => Object.keys(window.paperflow).sort())).toEqual([
       'applyApplicationUpdate',
@@ -13,7 +13,11 @@ test('T01 真实桌面启动、安全隔离与导航阻止', async () => {
       'checkApplicationUpdate',
       'clearChatMessages',
       'clearDocumentTranslations',
+      'clearTemporaryDocuments',
+      'clearWebFetchSession',
+      'closeWebTab',
       'confirmLibraryLoaded',
+      'consumePendingProtocolOpen',
       'copyImageDataUrl',
       'copyText',
       'createAnnotation',
@@ -33,6 +37,7 @@ test('T01 真实桌面启动、安全隔离与导航阻止', async () => {
       'exportSlideDeckPptx',
       'exportTranslationDocument',
       'getApplicationStorage',
+      'getDocumentRagStatus',
       'getDocumentTranslationScope',
       'getPageTranslations',
       'getProviderBalance',
@@ -40,6 +45,7 @@ test('T01 真实桌面启动、安全隔离与导航阻止', async () => {
       'getResearchProfile',
       'getTranslationSettings',
       'getUsageSummary',
+      'getWebPdfSettings',
       'importBackup',
       'importFolder',
       'importLiteraturePdf',
@@ -52,12 +58,20 @@ test('T01 真实桌面启动、安全隔离与导航阻止', async () => {
       'listDocuments',
       'listFolders',
       'listReaderProgress',
+      'listTemporaryDocuments',
       'moveApplicationStorage',
+      'navigateWebTab',
       'onAiChatStream',
+      'onProtocolOpenUrl',
       'onTranslationProgress',
+      'onWebTabEvent',
       'openApplicationStorage',
       'openExternalUrl',
+      'openWebFetchWindow',
+      'openWebPdf',
+      'openWebTab',
       'pickCliExecutable',
+      'promoteTemporaryDocument',
       'readPdfBytes',
       'renameDocument',
       'resetLibrary',
@@ -68,9 +82,11 @@ test('T01 真实桌面启动、安全隔离与导航阻止', async () => {
       'saveResearchProfile',
       'saveTranslationSettings',
       'saveUsagePreferences',
+      'saveWebPdfSettings',
       'searchLibrary',
       'searchLiterature',
       'sendChatMessage',
+      'setWebTabBounds',
       'setWindowTheme',
       'summarizeLiteratureAbstract',
       'testTranslationConnection',
@@ -79,13 +95,14 @@ test('T01 真实桌面启动、安全隔离与导航阻止', async () => {
       'updateBlockTranslation',
       'updateDocumentMeta',
       'updateFolder',
-      'updatePageCount'
+      'updatePageCount',
+      'upsertDocumentRagChunks'
     ])
     const preferences = await app.evaluate(({ BrowserWindow }) => (BrowserWindow.getAllWindows()[0].webContents as unknown as { getLastWebPreferences(): Record<string, unknown> }).getLastWebPreferences())
     expect(preferences).toMatchObject({ sandbox: true, nodeIntegration: false, contextIsolation: true, webSecurity: true })
     await page.evaluate(() => { window.open('https://example.com'); window.location.href = 'https://example.com' })
     expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.getURL())).toBe('app://bundle/index.html')
-    expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.executeJavaScript('document.body.innerText'))).toContain('尚未翻译')
+    expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.executeJavaScript('document.body.innerText'))).toContain('Foliopair 双栏对照阅读工作台')
     expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(1)
   } finally { await app.close() }
 })

@@ -37,6 +37,7 @@ export const readerStateSchema = z.object({
 export const pageCountArgsSchema = z.tuple([documentIdSchema, pageNumberSchema])
 export const noArgsSchema = z.tuple([])
 export const documentIdArgsSchema = z.tuple([documentIdSchema])
+export const deleteDocumentArgsSchema = z.union([documentIdArgsSchema, z.tuple([documentIdSchema, z.boolean()])])
 export const renameDocumentArgsSchema = z.tuple([documentIdSchema, displayTitleSchema])
 export const importPdfBytesArgsSchema = z.tuple([
   z.object({

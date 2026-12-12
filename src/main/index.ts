@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, net, safeStorage, session, shell, type Session } from 'electron'
+import { app, BrowserWindow, dialog, safeStorage, session, shell } from 'electron'
 import { spawn } from 'node:child_process'
 import { registerAppScheme, installAppProtocol } from './services/app-protocol'
 import { WINDOW_THEME_SETTING_KEY, createWindow, installSessionSecurity, normalizeReadingTheme } from './window'
@@ -13,7 +13,8 @@ import { DocumentService } from './services/document-service'
 import {
   configureLiteratureProxyTransport,
   isDirectProxyRule,
-  validateChromiumLiteratureDestination
+  requestLiteratureResponse,
+  requestViaLiteratureProxy
 } from './services/literature-http'
 import { LiteratureSearchService } from './services/literature-search-service'
 import { validatePdfInSandbox } from './services/pdf-validation'
@@ -36,7 +37,9 @@ let mainWindow: BrowserWindow | null = null
 let quitting = false
 let installerToLaunch: string | undefined
 let movingDirectory = false
-const testLitBase = process.env.PAPERFLOW_TEST_LITERATURE_BASE?.trim()
+const testLitBase = !app.isPackaged || app.commandLine.getSwitchValue('user-data-dir')
+  ? process.env.PAPERFLOW_TEST_LITERATURE_BASE?.trim()
+  : undefined
 let pendingProtocolOpen: ProtocolOpenUrlEvent | null = extractProtocolUrlFromArgv(process.argv, testLitBase)
 
 function deliverProtocolOpen(event: ProtocolOpenUrlEvent): void {
@@ -92,135 +95,6 @@ app.on('second-instance', (_event, argv) => {
   const parsed = extractProtocolUrlFromArgv(argv, testLitBase)
   if (parsed) deliverProtocolOpen(parsed)
 })
-
-function toWebHeaders(raw: Record<string, string | string[]>): Headers {
-  const headers = new Headers()
-  for (const [name, value] of Object.entries(raw)) {
-    if (typeof value === 'string') headers.set(name, value)
-    else if (Array.isArray(value)) for (const entry of value) headers.append(name, entry)
-  }
-  return headers
-}
-
-function sendElectronProxyRequest(
-  proxySession: Session,
-  url: URL,
-  headers: Record<string, string>,
-  signal: AbortSignal,
-  options?: { includeCredentials?: boolean }
-): Promise<Response> {
-  if (signal.aborted) {
-    return Promise.reject(signal.reason instanceof Error ? signal.reason : new Error('请求已取消。'))
-  }
-  return new Promise<Response>((resolve, reject) => {
-    let settled = false
-    let abortStream: (() => void) | null = null
-
-    const req = net.request({
-      method: 'GET',
-      url: url.toString(),
-      session: proxySession,
-      headers,
-      redirect: 'manual',
-      credentials: options?.includeCredentials ? 'include' : 'omit',
-      cache: 'no-store'
-    })
-
-    const onAbort = (): void => {
-      req.abort()
-      if (abortStream) {
-        abortStream()
-      } else if (!settled) {
-        settled = true
-        signal.removeEventListener('abort', onAbort)
-        reject(signal.reason instanceof Error ? signal.reason : new Error('请求已取消。'))
-      }
-    }
-    signal.addEventListener('abort', onAbort, { once: true })
-
-    req.on('redirect', (statusCode, _method, redirectUrl, responseHeaders) => {
-      if (settled) return
-      settled = true
-      signal.removeEventListener('abort', onAbort)
-      const resHeaders = toWebHeaders(responseHeaders)
-      resHeaders.set('location', redirectUrl)
-      resolve(new Response(null, { status: statusCode, headers: resHeaders }))
-    })
-
-    req.on('response', response => {
-      if (settled) return
-      settled = true
-      const resHeaders = toWebHeaders(response.headers)
-      const encoding = resHeaders.get('content-encoding')?.trim().toLowerCase()
-      if (encoding && encoding !== 'identity') {
-        resHeaders.delete('content-encoding')
-        resHeaders.delete('content-length')
-      }
-      if ([204, 205, 304].includes(response.statusCode)) {
-        signal.removeEventListener('abort', onAbort)
-        resolve(new Response(null, { status: response.statusCode, headers: resHeaders }))
-        return
-      }
-
-      let closed = false
-      const finishCleanup = (): void => {
-        signal.removeEventListener('abort', onAbort)
-        abortStream = null
-      }
-
-      const body = new ReadableStream<Uint8Array>({
-        start(controller) {
-          abortStream = () => {
-            if (closed) return
-            closed = true
-            finishCleanup()
-            controller.error(signal.reason instanceof Error ? signal.reason : new Error('请求已取消。'))
-          }
-          response.on('data', (chunk: Buffer) => {
-            if (!closed && chunk.byteLength > 0) {
-              controller.enqueue(new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength))
-            }
-          })
-          response.once('end', () => {
-            if (closed) return
-            closed = true
-            finishCleanup()
-            controller.close()
-          })
-          response.once('error', err => {
-            if (closed) return
-            closed = true
-            finishCleanup()
-            controller.error(err)
-          })
-          response.once('aborted', () => {
-            if (closed) return
-            closed = true
-            finishCleanup()
-            controller.error(new Error('远端连接意外中断。'))
-          })
-        },
-        cancel() {
-          if (closed) return
-          closed = true
-          finishCleanup()
-          req.abort()
-        }
-      })
-
-      resolve(new Response(body, { status: response.statusCode, headers: resHeaders }))
-    })
-
-    req.on('error', err => {
-      if (settled) return
-      settled = true
-      signal.removeEventListener('abort', onAbort)
-      reject(err)
-    })
-
-    req.end()
-  })
-}
 
 async function start(): Promise<void> {
   // 显式目录为便携启动和隔离测试保留，不读写默认用户的数据目录配置。
@@ -285,8 +159,7 @@ async function start(): Promise<void> {
     fetchThroughProxy: async (url, headers, signal) => {
       const rule = await literatureProxySession.resolveProxy(url.toString())
       if (isDirectProxyRule(rule)) return null
-      await validateChromiumLiteratureDestination(url, rule)
-      return sendElectronProxyRequest(literatureProxySession, url, headers, signal)
+      return requestViaLiteratureProxy(url, headers, signal, rule)
     }
   })
   const filename = libraryDatabasePath(userData)
@@ -357,9 +230,11 @@ async function start(): Promise<void> {
       fetchWithCookies: async (url, headers, signal) => {
         const requestSignal = AbortSignal.any([signal, webFetchWindowService.persistedCookieRequestSignal()])
         requestSignal.throwIfAborted()
-        const rule = await persistedWebFetchSession.resolveProxy(url.toString())
-        await validateChromiumLiteratureDestination(url, rule, testLitBase)
-        return sendElectronProxyRequest(persistedWebFetchSession, url, headers, requestSignal, { includeCredentials: true })
+        // WebPdfService 每跳限定同源。只读取当前路径匹配的凭据，仍走与匿名请求相同的地址核验。
+        const cookies = await persistedWebFetchSession.cookies.get({ url: url.toString() })
+        requestSignal.throwIfAborted()
+        const cookie = cookies.map(item => `${item.name}=${item.value}`).join('; ')
+        return requestLiteratureResponse(url, cookie ? { ...headers, Cookie: cookie } : headers, requestSignal, testLitBase)
       },
       getUserAgent: () => persistedWebFetchSession.getUserAgent()
     },

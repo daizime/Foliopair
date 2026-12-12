@@ -32,6 +32,7 @@ import {
   deleteAnnotationArgsSchema,
   deleteCustomAiSkillArgsSchema,
   deleteFolderArgsSchema,
+  deleteDocumentArgsSchema,
   documentIdArgsSchema,
   enrichCitationArgsSchema,
   explainSelectionArgsSchema,
@@ -225,9 +226,9 @@ export function registerIpc(
     return database.updateDocumentMeta(input)
   })
   handle(CHANNELS.deleteDocument, (_window, args) => {
-    const [id] = documentIdArgsSchema.parse(args)
+    const [id, temporaryOnly] = deleteDocumentArgsSchema.parse(args)
     translations?.cancel(id)
-    return documents.deleteDocument(id)
+    return documents.deleteDocument(id, temporaryOnly)
   })
   handle(CHANNELS.resetLibrary, (_window, args) => {
     noArgsSchema.parse(args)

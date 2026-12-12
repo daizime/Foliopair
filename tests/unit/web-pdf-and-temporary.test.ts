@@ -344,6 +344,7 @@ describe('网页 PDF 直开、临时阅览与流式写入隔离（合成素材�
       folderId: folder.id,
       tags: ['RDMA', 'Locking']
     })
+    await expect(documents.deleteDocument(temp.document.id, true)).rejects.toThrow('已保留副本')
     expect(promoted.id).toBe(temp.document.id)
     expect(promoted.displayTitle).toBe('Promoted Systems Paper')
     expect(promoted.folderId).toBe(folder.id)
@@ -359,6 +360,11 @@ describe('网页 PDF 直开、临时阅览与流式写入隔离（合成素材�
     expect(await readFile(join(libraryDir, `${promoted.id}.pdf`))).toEqual(tempPdf)
 
     // 再导入另一个临时文档并写入对话/摘要/残余 .part，验证退出同步清理彻底删除
+    const activePart = join(tempLibraryDir, `.webfetch-${randomUUID()}.part`)
+    await writeFile(activePart, 'synthetic in-flight download')
+    expect(await documents.cleanupTemporaryDocuments()).toBe(0)
+    expect(existsSync(activePart)).toBe(true)
+
     const tempPdf2 = makeSyntheticPdf('ephemeral-exit-cleanup')
     const temp2 = await documents.importStream({
       originalFilename: 'throwaway.pdf',
@@ -867,6 +873,10 @@ describe('网页 PDF 直开、临时阅览与流式写入隔离（合成素材�
     expect(restored[0].id).toBe('p-verifying')
     expect(restored[0].status).toBe('needs-auth')
     expect(restored[0].webTabId).toBeUndefined()
+    const sameTitle = { ...restored[0], id: 'synthetic-other', url: 'https://example.invalid/other.pdf' }
+    expect(findMatchingPendingWebImport(restored, sameTitle)).toBeNull()
+    expect(findMatchingPendingWebImport([...restored, sameTitle], { title: sameTitle.title })).toBeNull()
+    expect(findMatchingPendingWebImport([...restored, sameTitle], sameTitle)?.id).toBe(sameTitle.id)
 
     expect(
       findMatchingPendingWebImport(restored, {

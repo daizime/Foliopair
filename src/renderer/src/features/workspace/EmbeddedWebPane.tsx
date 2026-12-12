@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { EmbeddedWebTabState } from '../../../../shared/contracts'
 
 export interface EmbeddedWebPaneProps {
@@ -22,6 +22,22 @@ export function EmbeddedWebPane({
 }: EmbeddedWebPaneProps): React.JSX.Element {
   const viewportRef = useRef<HTMLDivElement | null>(null)
   const lastBoundsKeyRef = useRef<string>('')
+  const [copyResult, setCopyResult] = useState<{ tabId: string; label: string } | null>(null)
+
+  useEffect(() => {
+    if (!copyResult) return
+    const timer = window.setTimeout(() => setCopyResult(null), 2000)
+    return () => window.clearTimeout(timer)
+  }, [copyResult])
+
+  const copyOriginalLink = async (): Promise<void> => {
+    try {
+      await window.paperflow.copyText(tab.initialUrl)
+      setCopyResult({ tabId: tab.id, label: '已复制' })
+    } catch {
+      setCopyResult({ tabId: tab.id, label: '复制失败' })
+    }
+  }
 
   useEffect(() => {
     let rafId: number | null = null
@@ -159,6 +175,16 @@ export function EmbeddedWebPane({
         </div>
 
         <div className="embedded-web-pane__actions">
+          <button
+            type="button"
+            className="embedded-web-pane__action-btn"
+            data-testid="web-tab-copy-original-btn"
+            title="复制打开验证页时的原始链接"
+            aria-live="polite"
+            onClick={() => void copyOriginalLink()}
+          >
+            {copyResult?.tabId === tab.id ? copyResult.label : '复制原链接'}
+          </button>
           <button
             type="button"
             className="embedded-web-pane__action-btn"

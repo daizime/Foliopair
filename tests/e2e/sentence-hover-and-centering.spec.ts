@@ -85,12 +85,13 @@ test('F01 + F02: 全模式悬停整句高亮、点击轮廓框选、双栏锁定
       .first()
     await expect(page2LowerSpan).toBeVisible({ timeout: 10000 })
 
-    const hoverPtSource = await positionElementNearBottomOfViewport(pdfScroll, page2LowerSpan)
-    await page.mouse.move(hoverPtSource.x, hoverPtSource.y)
+    await positionElementNearBottomOfViewport(pdfScroll, page2LowerSpan)
+    // 等真实文字层位置稳定再移动鼠标，避免使用缩放或重排前的屏幕坐标。
+    await page2LowerSpan.hover()
     await expect(page.locator('.pdf-page[data-page-number="2"] .pdf-highlight-layer .pdf-sentence-hover')).toHaveCount(1)
     await expect(page.locator('.pdf-page[data-page-number="2"] .pdf-highlight-layer .pdf-sentence-highlight')).toHaveCount(0)
 
-    await page.mouse.click(hoverPtSource.x, hoverPtSource.y)
+    await page2LowerSpan.click()
     const activeLeftPath = page.locator('.pdf-page[data-page-number="2"] .pdf-highlight-layer .pdf-sentence-highlight').first()
     await expect(activeLeftPath).toBeVisible()
     await waitForCenterDeltaBelow(pdfScroll, activeLeftPath)

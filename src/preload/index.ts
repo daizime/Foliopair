@@ -15,7 +15,7 @@ const api: PaperFlowAPI = {
   updatePageCount: (id, count) => ipcRenderer.invoke(CHANNELS.updatePageCount, id, count),
   renameDocument: (id, displayTitle) => ipcRenderer.invoke(CHANNELS.renameDocument, id, displayTitle),
   updateDocumentMeta: input => ipcRenderer.invoke(CHANNELS.updateDocumentMeta, input),
-  deleteDocument: id => ipcRenderer.invoke(CHANNELS.deleteDocument, id),
+  deleteDocument: (id, temporaryOnly = false) => ipcRenderer.invoke(CHANNELS.deleteDocument, id, temporaryOnly),
   resetLibrary: () => ipcRenderer.invoke(CHANNELS.resetLibrary),
   listFolders: () => ipcRenderer.invoke(CHANNELS.listFolders),
   createFolder: input => ipcRenderer.invoke(CHANNELS.createFolder, input),

@@ -109,7 +109,7 @@ export class TranslationCliAuthorization {
   /** UI 状态仅作提示；实际执行始终重新读取程序并计算哈希。 */
   hasConfiguredAuthorization(config: CliConfiguration): boolean {
     return this.records().some(record => {
-      if (record.configDigest !== configDigest(config)) return false
+      if (record.configurationFingerprint !== fingerprint(config, record)) return false
       try {
         const current = statSync(realpathSync(record.path))
         return current.isFile() && current.size === record.byteSize && current.mtimeMs === record.mtimeMs

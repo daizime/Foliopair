@@ -128,7 +128,7 @@ export function useLibrary(): {
   updateFolder(input: UpdateFolderInput): Promise<LibraryFolder | null>
   deleteFolder(folderId: string): Promise<boolean>
   updateLocalProgress(documentId: string, pageNumber: number): void
-  deleteDocument(documentId: string): Promise<boolean>
+  deleteDocument(documentId: string, temporaryOnly?: boolean): Promise<boolean>
   resetLibrary(): Promise<boolean>
   dismissErrors(): void
   dismissNotice(): void
@@ -583,12 +583,12 @@ export function useLibrary(): {
     setReaderProgress(prev => (prev[documentId] === pageNumber ? prev : { ...prev, [documentId]: pageNumber }))
   }, [])
 
-  const deleteDocument = useCallback(async (documentId: string): Promise<boolean> => {
+  const deleteDocument = useCallback(async (documentId: string, temporaryOnly = false): Promise<boolean> => {
     setError(null)
     setErrorDetails([])
     try {
       const isTemporaryDoc = temporaryDocumentsRef.current.some(item => item.id === documentId)
-      await window.paperflow.deleteDocument(documentId)
+      await window.paperflow.deleteDocument(documentId, temporaryOnly)
       if (isTemporaryDoc) {
         const remainingTemp = temporaryDocumentsRef.current.filter(item => item.id !== documentId)
         temporaryDocumentsRef.current = remainingTemp

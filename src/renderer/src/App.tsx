@@ -2573,6 +2573,7 @@ export default function App(): React.JSX.Element {
   resolvedPanesRef.current = resolvedPanes
 
   const navigatePrimaryReader = useCallback((pageNumber: number): void => {
+    cancelActiveContainerAnimations(pdfScrollElRef.current, translationScrollElRef.current)
     navigateToPageRef.current?.(pageNumber)
     if (effectivePrimaryViewModeRef.current === 'translation') {
       translationScrollElRef.current
@@ -3496,10 +3497,10 @@ export default function App(): React.JSX.Element {
         return
       }
       if (pageNumber !== null) {
-        navigateToPageRef.current?.(pageNumber)
+        navigatePrimaryReader(pageNumber)
       }
     },
-    [selectDocument]
+    [selectDocument, navigatePrimaryReader]
   )
 
   const handleRightDrivingLeft = useCallback((): void => {
@@ -3675,7 +3676,7 @@ export default function App(): React.JSX.Element {
         return { ok: false, status: 'error', error: '请提供有效的网页链接、DOI 或 arXiv 编号。' }
       }
       const temporary = input.temporary
-      const targetFolder = temporary ? null : (input.folderId ?? targetImportFolderId)
+      const targetFolder = temporary ? null : (input.folderId === undefined ? targetImportFolderId : input.folderId)
       const derivedTitle = derivePendingItemTitle(input.title, targetUrl)
 
       let pendingId: string | null = null
@@ -3713,7 +3714,7 @@ export default function App(): React.JSX.Element {
           url: targetUrl,
           ...(input.title ? { title: input.title } : {}),
           temporary,
-          ...(targetFolder ? { folderId: targetFolder } : {}),
+          folderId: targetFolder,
           ...(input.tags && input.tags.length > 0 ? { tags: input.tags } : {})
         })
 
@@ -3960,7 +3961,7 @@ export default function App(): React.JSX.Element {
       if (openTabIds.includes(documentId) || resolvedPanes.some(p => p.document.id === documentId)) {
         handleCloseTab(documentId)
       }
-      await library.deleteDocument(documentId)
+      await library.deleteDocument(documentId, true)
     },
     [handleCloseTab, library, openTabIds, resolvedPanes]
   )

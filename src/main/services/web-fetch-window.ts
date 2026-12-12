@@ -546,7 +546,8 @@ export class WebFetchWindowService {
       try {
         const safeUrl = validateExternalHttpsUrl(nextUrl, this.allowInsecureTestBase).toString()
         if (!entry.destroyed && !wc.isDestroyed()) {
-          void wc.loadURL(safeUrl)
+          // 加载失败由 did-fail-load 上报，避免拒绝的 Promise 冒泡到主进程。
+          void wc.loadURL(safeUrl).catch(() => {})
         }
       } catch {
         // 拒绝非 HTTPS 或内网协议弹窗
@@ -593,7 +594,8 @@ export class WebFetchWindowService {
       this.emitTabState(entry)
     })
 
-    wc.on('did-navigate-in-page', (_event, url) => {
+    wc.on('did-navigate-in-page', (_event, url, isMainFrame) => {
+      if (!isMainFrame) return
       if (entry.destroyed) return
       entry.currentUrl = url
       this.syncNavigationFlags(entry)

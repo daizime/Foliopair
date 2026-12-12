@@ -41,6 +41,11 @@ describe('本机 CLI 主进程授权（只读取合成文件，绝不执行程�
     expect(await auth.approve(config, program)).toBe(true)
     expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ preset: 'custom', args: ['--synthetic'], timeoutSec: 60, reason: 'settings' }))
     expect(auth.hasConfiguredAuthorization(config)).toBe(true)
+    const saved = db.getSetting(CLI_AUTHORIZATION_KEY)!
+    db.setSetting(CLI_AUTHORIZATION_KEY, saved.replace(/"configurationFingerprint":"[a-f0-9]+"/,
+      '"configurationFingerprint":"' + '0'.repeat(64) + '"'))
+    expect(auth.hasConfiguredAuthorization(config)).toBe(false)
+    db.setSetting(CLI_AUTHORIZATION_KEY, saved)
     const restarted = new TranslationCliAuthorization(db)
     await expect(restarted.requireApproved(config, program)).resolves.toBeTruthy()
     expect(await auth.approve(config, program)).toBe(true)

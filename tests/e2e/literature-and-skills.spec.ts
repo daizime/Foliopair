@@ -621,17 +621,34 @@ test('主窗口内嵌网页标签页防遮挡：悬浮 AI 自动停靠、打开�
     await page.getByTestId('pending-web-import-verify-btn').first().click()
     await expect(page.getByTestId('embedded-web-pane')).toBeVisible({ timeout: 10000 })
     await expect(chatWidget).toHaveClass(/ai-chat-widget--dock-right/)
-    expect(app.windows().length).toBe(1)
+    const copyLink = page.getByTestId('web-tab-copy-original-btn')
+    await copyLink.click()
+    await expect(copyLink).toHaveText('已复制')
+    expect(await app.evaluate(({ clipboard }) => clipboard.readText())).toBe(`${serverOrigin}/interactive-paywall`)
+    // Playwright 也会将 WebContentsView 记为页面。直接核对原生窗口和其子视图。
+    const getEmbeddedState = () => app.evaluate(({ BrowserWindow, WebContentsView }) => {
+      const windows = BrowserWindow.getAllWindows()
+      const tabs = windows[0].contentView.children.filter(child => child instanceof WebContentsView)
+      return {
+        windows: windows.length,
+        tabs: tabs.map(tab => ({ url: tab.webContents.getURL(), visible: tab.getVisible() }))
+      }
+    })
+    const embedded = { windows: 1, tabs: [{ url: `${serverOrigin}/interactive-paywall`, visible: true }] }
+    await expect.poll(getEmbeddedState).toEqual(embedded)
 
     // 点开「应用设置」弹窗：内嵌网页区立即进入防遮挡隐藏态；关闭设置弹窗后恢复
     await page.getByRole('button', { name: '应用设置', exact: true }).click()
     await expect(page.getByTestId('embedded-web-pane-obstructed')).toBeVisible({ timeout: 5000 })
+    await expect.poll(getEmbeddedState).toEqual({ windows: 1, tabs: [{ ...embedded.tabs[0], visible: false }] })
     await page.getByRole('button', { name: '关闭应用设置', exact: true }).click()
     await expect(page.getByTestId('embedded-web-pane-obstructed')).toHaveCount(0, { timeout: 5000 })
+    await expect.poll(getEmbeddedState).toEqual(embedded)
 
     // 关闭内嵌网页标签：不丢失左侧待验证条目，AI 对话框自动恢复原悬浮状态
     await page.getByTestId('web-tab-close-inline-btn').click()
     await expect(page.getByTestId('embedded-web-pane')).toHaveCount(0, { timeout: 5000 })
+    await expect.poll(getEmbeddedState).toEqual({ windows: 1, tabs: [] })
     await expect(page.getByTestId('library-pending-web-imports')).toContainText('待验证获取')
     await expect(chatWidget).toHaveClass(/ai-chat-widget--floating/)
     expect(failures).toEqual([])

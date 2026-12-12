@@ -1188,6 +1188,8 @@ export class TranslationService {
     chatMessages?: ReadonlyArray<{ role: 'system' | 'user' | 'assistant'; content: string }>,
     onDelta?: (delta: string, fullText: string) => void
   ): Promise<{ output: string; usage?: TokenUsageDelta }> {
+    // 检索可能刚因取消而降级返回，已触发的 abort 事件不会再次派发。
+    signal.throwIfAborted()
     const endpoint = `${normalizeBaseUrl(config.openai.baseUrl)}/chat/completions`
     const headers: Record<string, string> = { 'Content-Type': 'application/json' }
     if (apiKey) {

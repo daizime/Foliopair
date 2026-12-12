@@ -878,7 +878,7 @@ export interface PaperFlowAPI {
   updatePageCount(documentId: string, pageCount: number): Promise<void>
   renameDocument(documentId: string, displayTitle: string): Promise<DocumentRecord>
   updateDocumentMeta(input: UpdateDocumentMetaInput): Promise<DocumentRecord>
-  deleteDocument(documentId: string): Promise<void>
+  deleteDocument(documentId: string, temporaryOnly?: boolean): Promise<void>
   resetLibrary(): Promise<ResetLibraryResult>
   listFolders(): Promise<LibraryFolder[]>
   createFolder(input: CreateFolderInput): Promise<LibraryFolder>

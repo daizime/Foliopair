@@ -1,3 +1,4 @@
+import { createServer } from 'node:http'
 import type { LookupAddress, LookupOptions } from 'node:dns'
 import { describe, expect, it, vi } from 'vitest'
 import {
@@ -5,7 +6,7 @@ import {
   createPublicLookup,
   isDirectProxyRule,
   requestLiteratureResponse,
-  validateChromiumLiteratureDestination,
+  requestViaLiteratureProxy,
   validateExternalBrowserUrl,
   validateExternalHttpsUrl,
   type LiteratureProxyTransport,
@@ -203,22 +204,40 @@ describe('学术链接的公网访问边界（合成 DNS）', () => {
     await expect(validateExternalBrowserUrl('https://' + syntheticHost, fakeIpResolver, regularHost)).rejects.toThrow(/拒绝访问/)
   })
 
-  it('Chromium 抓取拒绝非公网 DNS 结果，只对无直连回退的代理保留独立解析', async () => {
-    const destination = new URL('https://' + syntheticHost + '/paper.pdf')
+  it('代理遇到非公网或无法解析的地址时拒绝请求，不降级到未校验的路由', async () => {
+    const request = (rule: string) => requestViaLiteratureProxy(
+      new URL('https://' + syntheticHost + '/paper.pdf'), {}, AbortSignal.timeout(2000), rule
+    )
     resolveDns.mockResolvedValueOnce([{ address: '10.0.0.8', family: 4 }])
-    await expect(validateChromiumLiteratureDestination(destination, 'PROXY proxy.example.invalid:8080'))
-      .rejects.toThrow(/拒绝访问/)
+    await expect(request('PROXY proxy.example.invalid:8080')).rejects.toThrow(/拒绝访问/)
+    for (const suffix of ['; DIRECT', '']) {
+      resolveDns.mockRejectedValueOnce(new Error('synthetic DNS unavailable'))
+      await expect(request('PROXY proxy.example.invalid:8080' + suffix)).rejects.toThrow(/未能解析/)
+    }
+    await expect(request('SOCKS5 127.0.0.1:1080')).rejects.toThrow(/系统代理/)
+  })
 
-    resolveDns.mockResolvedValueOnce(publicAddresses)
-    await expect(validateChromiumLiteratureDestination(destination, 'DIRECT')).resolves.toBeUndefined()
-
-    resolveDns.mockRejectedValueOnce(new Error('synthetic DNS unavailable'))
-    await expect(validateChromiumLiteratureDestination(destination, 'PROXY proxy.example.invalid:8080; DIRECT'))
-      .rejects.toThrow(/未能解析/)
-
-    resolveDns.mockRejectedValueOnce(new Error('synthetic DNS unavailable'))
-    await expect(validateChromiumLiteratureDestination(destination, 'PROXY proxy.example.invalid:8080'))
-      .resolves.toBeUndefined()
+  it('本地合成代理只收到已核验的 IP 和端口，禁止二次解析目标域名', async () => {
+    const server = createServer()
+    let target = ''
+    server.on('connect', (request, socket) => {
+      target = request.url ?? ''
+      socket.end('HTTP/1.1 502 Synthetic\r\n\r\n')
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    try {
+      const address = server.address()
+      if (!address || typeof address === 'string') throw new Error('合成代理未监听')
+      resolveDns.mockClear().mockResolvedValueOnce(publicAddresses)
+      await expect(requestViaLiteratureProxy(
+        new URL('https://' + syntheticHost + ':8443/paper.pdf'), {}, AbortSignal.timeout(2000),
+        'PROXY 127.0.0.1:' + address.port
+      )).rejects.toThrow(/502/)
+      expect(target).toEqual(publicAddresses[0].address + ':8443')
+      expect(resolveDns).toHaveBeenCalledTimes(1)
+    } finally {
+      server.close()
+    }
   })
 
   it('isDirectProxyRule 与系统代理传输器在保障 SSRF 边界的同时支持无本地直连 DNS 的代理环境', async () => {

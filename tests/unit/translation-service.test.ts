@@ -67,6 +67,28 @@ function insertSampleDocument(db: LibraryDatabase): string {
   return id
 }
 
+test('合成论文在检索期间取消对话后不会继续发出模型请求', async () => {
+  const db = new LibraryDatabase(dbPath)
+  const docId = insertSampleDocument(db)
+  const fetchImpl = vi.fn<typeof fetch>(async () => new Response(null, { status: 500 }))
+  const service = new TranslationService({ database: db, safeStorage: fakeSafeStorage, fetchImpl })
+  try {
+    const pending = service.chat({
+      requestId: 'synthetic-cancel',
+      sessionKey: `doc:${docId}`,
+      scope: 'all-open',
+      question: '合成测试',
+      contexts: [{ documentId: docId, title: 'Synthetic paper', excerpt: 'Synthetic passage' }]
+    })
+    service.cancelAiTask('synthetic-cancel')
+    await expect(pending).rejects.toThrow(/取消/)
+    expect(fetchImpl).not.toHaveBeenCalled()
+  } finally {
+    service.cancelAll()
+    db.close()
+  }
+})
+
 describe('SQLite v1 -> v2 无损迁移与缓存级联', () => {
   test('从 user_version=1 老库无损升级到 2，保留原文献与进度并创建翻译缓存表', () => {
     const raw = new Database(dbPath)

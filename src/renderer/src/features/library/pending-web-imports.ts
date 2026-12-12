@@ -38,17 +38,13 @@ export function findMatchingPendingWebImport(
   items: readonly PendingWebImportItem[],
   candidate: { url?: string | null; landingUrl?: string | null; title?: string | null }
 ): PendingWebImportItem | null {
-  const urls = new Set([candidate.url, candidate.landingUrl].filter((u): u is string => Boolean(u && u.trim())))
+  // 不同论文可能共用登录页或标题，优先使用用户提交的原始链接。
+  const url = candidate.url?.trim() || candidate.landingUrl?.trim()
+  if (url) return items.find(item => item.url === url) ?? null
   const titleKey = candidate.title ? normalizePaperMatchKey(candidate.title) : ''
-  for (const item of items) {
-    if (urls.has(item.url) || (item.landingUrl && urls.has(item.landingUrl))) {
-      return item
-    }
-    if (titleKey && normalizePaperMatchKey(item.title) === titleKey) {
-      return item
-    }
-  }
-  return null
+  if (!titleKey) return null
+  const matches = items.filter(item => normalizePaperMatchKey(item.title) === titleKey)
+  return matches.length === 1 ? matches[0] : null
 }
 
 export function loadPersistedPendingWebImports(storage: Storage | null): PendingWebImportItem[] {

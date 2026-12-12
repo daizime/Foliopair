@@ -1,7 +1,7 @@
 import { lookup } from 'node:dns/promises'
 import type { LookupAddress } from 'node:dns'
 import { request as requestHttp, type IncomingMessage } from 'node:http'
-import { request as requestHttps } from 'node:https'
+import { Agent, request as requestHttps } from 'node:https'
 import { BlockList, isIP, type LookupFunction } from 'node:net'
 import { networkInterfaces, type NetworkInterfaceInfo } from 'node:os'
 import { Readable } from 'node:stream'
@@ -208,42 +208,44 @@ export function createPublicLookup(
   }
 }
 
-async function checkBrowserResolution(
+async function resolveDestination(
   url: URL,
   resolve: PublicAddressResolver,
   getInterfaces: LocalInterfacesProvider
-): Promise<void> {
-  if (isIP(unbracket(url.hostname)) !== 0) return
+): Promise<string> {
+  const host = unbracket(url.hostname)
+  if (isIP(host) !== 0) return host
   let timer: ReturnType<typeof setTimeout> | undefined
   const timeout = new Promise<never>((_resolve, reject) => {
     timer = setTimeout(() => reject(new Error('解析学术链接域名超时。')), 5000)
   })
   try {
-    await Promise.race([getPublicAddresses(url.hostname, resolve, getInterfaces), timeout])
+    const addresses = await Promise.race([getPublicAddresses(host, resolve, getInterfaces), timeout])
+    return (addresses.find(entry => entry.family === 4) ?? addresses[0]).address
   } finally {
     clearTimeout(timer)
   }
 }
 
-/** 登录态和系统代理请求每一跳都拒绝已知的非公网解析结果。 */
-export async function validateChromiumLiteratureDestination(
-  destination: URL,
-  proxyRule: string,
-  allowInsecureTestBase?: string
-): Promise<void> {
-  const url = validateExternalHttpsUrl(destination.toString(), allowInsecureTestBase)
-  if (isConfiguredLoopback(url, allowInsecureTestBase)) return
-
-  try {
-    await checkBrowserResolution(url, resolveAddresses, networkInterfaces)
-  } catch (error) {
-    // 仅完全由代理处理的路由允许代理自行解析域名；明确发现内网地址时一律拒绝。
-    const routes = proxyRule.split(';').map(route => route.trim()).filter(Boolean)
-    if (!(error instanceof Error) || error.message === DENIED_ADDRESS ||
-        routes.length === 0 || routes.some(route => isDirectProxyRule(route))) {
-      throw error
-    }
+/** 系统代理只接收已核验的目标 IP，TLS 证书校验和 HTTP Host 仍使用原站域名。 */
+export async function requestViaLiteratureProxy(
+  url: URL,
+  headers: Record<string, string>,
+  signal: AbortSignal,
+  rule: string
+): Promise<Response> {
+  signal.throwIfAborted()
+  const destination = validateExternalHttpsUrl(url.toString())
+  const route = rule.split(';').map(item => item.trim()).find(Boolean) ?? ''
+  const match = /^(PROXY|HTTPS)\s+(\[[\da-f:]+\]|[\w.-]+):(\d{1,5})$/i.exec(route)
+  if (!match || Number(match[3]) < 1 || Number(match[3]) > 65535) {
+    throw new Error('学术抓取需要 HTTP 或 HTTPS 系统代理，请检查代理设置。')
   }
+  const proxy = new URL(`${match[1].toUpperCase() === 'HTTPS' ? 'https' : 'http'}://${match[2]}:${match[3]}`)
+  const hostname = await resolveDestination(destination, resolveAddresses, networkInterfaces)
+  signal.throwIfAborted()
+  const agent = new Agent({ proxyEnv: { HTTPS_PROXY: proxy.href }, keepAlive: false })
+  return sendLiteratureRequest(destination, headers, signal, { agent, hostname })
 }
 
 /** 仅检查交给系统浏览器的首个地址。浏览器自己的解析与重定向不由应用代理。 */
@@ -255,7 +257,7 @@ export async function validateExternalBrowserUrl(
 ): Promise<URL> {
   const url = validateExternalHttpsUrl(rawUrl)
   try {
-    await checkBrowserResolution(url, resolve, getInterfaces)
+    await resolveDestination(url, resolve, getInterfaces)
     return url
   } catch (error) {
     if (error instanceof Error && error.message !== DENIED_ADDRESS && proxyTransport) {
@@ -309,15 +311,25 @@ export async function requestLiteratureResponse(
     const proxied = await configuredProxyTransport.fetchThroughProxy(destination, headers, signal)
     if (proxied !== null) return proxied
   }
+  return sendLiteratureRequest(destination, headers, signal)
+}
+
+function sendLiteratureRequest(
+  destination: URL,
+  headers: Record<string, string>,
+  signal: AbortSignal,
+  proxy?: { agent: Agent; hostname: string }
+): Promise<Response> {
   const request = destination.protocol === 'http:' ? requestHttp : requestHttps
   return new Promise((resolve, reject) => {
     // 使用原 URL 保留 Host 和 TLS 域名校验。禁用池化，确保每次连接核验 DNS。
     const req = request(destination, {
-      agent: false,
+      ...(proxy
+        ? { ...proxy, servername: isIP(unbracket(destination.hostname)) ? '' : destination.hostname }
+        : { agent: false as const, lookup: createPublicLookup() }),
       ...(destination.protocol === 'https:' ? { rejectUnauthorized: true } : {}),
-      headers: { 'Accept-Encoding': 'identity', ...headers },
-      signal,
-      lookup: createPublicLookup()
+      headers: { 'Accept-Encoding': 'identity', ...headers, Host: destination.host },
+      signal
     }, message => {
       try {
         resolve(createResponse(message))

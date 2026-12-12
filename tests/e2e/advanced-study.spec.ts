@@ -185,6 +185,8 @@ test('高级阅读与研究工作流：紧致原图速览/自动收起/一键复
     await expect(citationDialog).toHaveCount(0)
 
     // 5. 添加星标、标签与批注，导出便携 ZIP 备份包并校验内部兼容文件 + Windows 原生解压互通性
+    // 导入成功提示可能仍覆盖首行操作区。确认它自行消失后，再用真实指针触发悬停。
+    await expect(page.getByTestId('library-floating-toast')).toHaveCount(0, { timeout: 6500 })
     const docCard = page.locator('.document-entry').first()
     await docCard.hover()
     await docCard.getByRole('button', { name: /^收藏 / }).click()

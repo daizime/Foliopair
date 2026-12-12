@@ -377,33 +377,25 @@ export class DocumentService {
     return this.enqueue(() => this.promoteTemporaryDocumentInternal(documentId, options))
   }
 
-  deleteDocument(documentId: string): Promise<void> {
-    return this.enqueue(() => this.deleteStoredDocument(documentId))
+  deleteDocument(documentId: string, temporaryOnly = false): Promise<void> {
+    return this.enqueue(() => this.deleteStoredDocument(documentId, temporaryOnly))
   }
 
   cleanupTemporaryDocuments(): Promise<number> {
     return this.enqueue(async () => {
       const removed = this.database.deleteTemporaryDocuments()
+      // 运行期间只清理本次移除的副本，其他下载仍可能正在写入 .part 和 .tmp。
       for (const doc of removed) {
-        const target = resolve(this.tempLibraryDir, doc.storedFilename)
-        await unlink(target).catch(() => {})
+        if (!documentIdSchema.safeParse(doc.id).success) continue
+        const target = await this.resolveSafeStoredTarget(doc.id, doc.storedFilename, true).catch(() => null)
+        if (target) await unlink(target).catch(() => {})
       }
-      await this.cleanTempDirOrphans()
       return removed.length
     })
   }
 
   cleanupTemporaryDocumentsSync(): number {
     const removed = this.database.deleteTemporaryDocuments()
-    for (const doc of removed) {
-      try {
-        unlinkSync(resolve(this.tempLibraryDir, doc.storedFilename))
-      } catch (error: unknown) {
-        if (!isErrno(error, 'ENOENT')) {
-          // 忽略退出前磁盘异常，避免阻塞应用关闭
-        }
-      }
-    }
     try {
       const dirInfo = lstatSync(this.tempLibraryDir, { throwIfNoEntry: false })
       if (dirInfo && dirInfo.isDirectory() && !dirInfo.isSymbolicLink()) {
@@ -713,6 +705,12 @@ export class DocumentService {
     if (storedFilename !== `${id}.pdf`) throw new Error('文献存储记录无效，请检查文献库。')
     const baseDir = this.directoryForDocument(isTemporary)
     const targetPath = resolve(baseDir, storedFilename)
+    const directory = await lstat(baseDir).catch((error: unknown) => {
+      if (isErrno(error, 'ENOENT')) return null
+      throw error
+    })
+    if (!directory) return null
+    if (!directory.isDirectory() || directory.isSymbolicLink()) throw new Error('文献存储目录无效。')
     let info: Awaited<ReturnType<typeof lstat>>
     try {
       info = await lstat(targetPath)
@@ -725,10 +723,12 @@ export class DocumentService {
     return targetPath
   }
 
-  private async deleteStoredDocument(documentId: string): Promise<void> {
+  private async deleteStoredDocument(documentId: string, temporaryOnly: boolean): Promise<void> {
     const id = documentIdSchema.parse(documentId)
     const document = this.database.getDocument(id)
     if (!document) throw new Error('文献不存在，请重新选择文献。')
+    // 与转正共用串行队列，在实际删除时重新判断归属。
+    if (temporaryOnly && !document.isTemporary) throw new Error('该文献已收入正式文献库，已保留副本。')
     try {
       const targetPath = await this.resolveSafeStoredTarget(id, document.storedFilename, document.isTemporary)
       this.database.deleteDocument(id)

@@ -875,6 +875,7 @@ function animateCenterActiveSentence(
     releaseAbort?.()
     releaseAbort = null
     for (const entry of entries) {
+      delete entry.scrollEl.dataset.sentenceCentering
       if (activeContainerCleanups.get(entry.scrollEl) === cancelFn) {
         activeContainerCleanups.delete(entry.scrollEl)
       }
@@ -887,14 +888,24 @@ function animateCenterActiveSentence(
   }
 
   const scrollEls = entries.map(entry => entry.scrollEl)
+  const positions = entries.map(entry => ({ top: entry.startTop, left: entry.startLeft }))
   releaseAbort = attachUserScrollAbort(scrollEls, cancelFn)
   for (const scrollEl of scrollEls) {
+    scrollEl.dataset.sentenceCentering = 'true'
     activeContainerCleanups.set(scrollEl, cancelFn)
   }
 
   const startTime = typeof performance !== 'undefined' ? performance.now() : Date.now()
   const tick = (now: number): void => {
     if (finished) return
+    // 原生定位或另一条导航可直接改写滚动位置，不一定派发 wheel 或 pointerdown。
+    // 比对上帧实际位置，避免旧动画的最后几帧把刚移入视口的文字推回屏幕外。
+    if (scrollEls.some((el, i) =>
+      Math.abs(el.scrollTop - positions[i].top) > 0.5 || Math.abs(el.scrollLeft - positions[i].left) > 0.5
+    )) {
+      stop(true)
+      return
+    }
     const raw = clamp((now - startTime) / durationMs, 0, 1)
     const eased = easeOutQuart(raw)
     for (const entry of entries) {
@@ -902,6 +913,10 @@ function animateCenterActiveSentence(
       entry.scrollEl.scrollTop = entry.startTop + (entry.targetTop - entry.startTop) * eased
       entry.scrollEl.scrollLeft = entry.startLeft + (entry.targetLeft - entry.startLeft) * eased
     }
+    scrollEls.forEach((el, i) => {
+      positions[i].top = el.scrollTop
+      positions[i].left = el.scrollLeft
+    })
     if (raw >= 1) {
       stop(true)
       return
