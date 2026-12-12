@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { TranslationPageError } from '../../src/shared/translation-failure'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -80,7 +81,9 @@ describe('轨道一：批量翻译范围解析、参考文献识别、单段手�
   })
 
   it('只允许跳过确定的内容错误，配置与服务故障必须暂停', () => {
-    expect(canContinueAfterPageFailure('块 b1 译文解析失败或公式标记不完整，未保存该批译文。请重试或切换模型。')).toBe(true)
+    expect(canContinueAfterPageFailure(new TranslationPageError('INVALID_CONTENT', '译文不完整'))).toBe(true)
+    expect(canContinueAfterPageFailure(new TranslationPageError('CANCELLED', '停止'))).toBe(false)
+    expect(canContinueAfterPageFailure(new Error('块 b1 译文解析失败或公式标记不完整，未保存该批译文。'))).toBe(false)
     for (const message of ['HTTP 429', '鉴权失败', '余额不足', '翻译任务已取消。', '请求超时', '意外错误']) {
       expect(canContinueAfterPageFailure(message)).toBe(false)
     }

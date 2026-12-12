@@ -1,11 +1,10 @@
-import type { RefObject, Dispatch, SetStateAction } from 'react'
-import { useCallback } from 'react'
+import { useCallback, type RefObject, type Dispatch, type SetStateAction } from 'react'
 import type { TranslatePageResult, TranslatedBlockRecord } from '../../../../shared/contracts'
 import { canContinueAfterPageFailure, findReferencesHeadingBlockIndex, parseBatchPageRange, type FailedPages } from './batch-translation'
 import { buildPageTranslationContext } from './translation-context'
-import { formatTranslationErrorMessage } from './translation-error'
+import { formatTranslationErrorMessage, isCancelledTranslation, requestPageTranslation } from './translation-error'
 import { buildPageTranslationInputs, isUsableTranslation, mergePageTranslationRecords } from './pane-translation-helpers'
-import { type PageLayoutResult } from '../reader/layout-analysis'
+import type { PageLayoutResult } from '../reader/layout-analysis'
 import { createBackgroundPdf } from './background-pdf'
 import type { useTranslationJobs } from './useTranslationJobs'
 
@@ -168,7 +167,7 @@ export function useBatchTranslation({
             const context = buildPageTranslationContext(loopLayouts, pageNumber, loopTranslations)
             let result: TranslatePageResult
             try {
-              result = await window.paperflow.translatePage({
+              result = await requestPageTranslation({
                 documentId: targetDocumentId,
                 pageNumber,
                 blocks: allBlocks,
@@ -177,12 +176,12 @@ export function useBatchTranslation({
               })
             } catch (err) {
               const message = formatTranslationErrorMessage(err)
-              if (stopped() || /已取消/.test(message)) break
+              if (stopped() || isCancelledTranslation(err)) return
               if (preview) throw err
               recordPageResult(targetDocumentId, pageNumber, { skipReferences, message })
               failures++
               firstError ||= message
-              if (!canContinueAfterPageFailure(message)) {
+              if (!canContinueAfterPageFailure(err)) {
                 handleTranslationErrorToast(message)
                 firstError = message
                 break
@@ -241,12 +240,10 @@ export function useBatchTranslation({
           reportNotice(`连续翻译已完成（已自动跳过自第 ${skippedFromPage} 页起的参考文献页）。`)
         }
       } catch (err: unknown) {
-        if (stopped()) return
+        if (stopped() || isCancelledTranslation(err)) return
         const message = formatTranslationErrorMessage(err)
-        if (!/已取消/.test(message)) {
-          handleTranslationErrorToast(message)
-        }
-        if (selectedDocumentIdRef.current === targetDocumentId && !/已取消/.test(message)) {
+        handleTranslationErrorToast(message)
+        if (selectedDocumentIdRef.current === targetDocumentId) {
           setTranslationError(message)
         }
       } finally {

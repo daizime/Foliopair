@@ -362,7 +362,16 @@ describe('网页 PDF 直开、临时阅览与流式写入隔离（合成素材�
     // 再导入另一个临时文档并写入对话/摘要/残余 .part，验证退出同步清理彻底删除
     const activePart = join(tempLibraryDir, `.webfetch-${randomUUID()}.part`)
     await writeFile(activePart, 'synthetic in-flight download')
-    expect(await documents.cleanupTemporaryDocuments()).toBe(0)
+    const removed: string[] = []
+    expect(await documents.cleanupTemporaryDocuments(id => removed.push(id))).toBe(0)
+    expect(removed).toEqual([])
+    const disposable = await documents.importStream({
+      originalFilename: 'synthetic-removed.pdf',
+      stream: toChunkedStream([makeSyntheticPdf('removed-only')]),
+      temporary: true
+    })
+    expect(await documents.cleanupTemporaryDocuments(id => removed.push(id))).toBe(1)
+    expect(removed).toEqual([disposable.document.id])
     expect(existsSync(activePart)).toBe(true)
 
     const tempPdf2 = makeSyntheticPdf('ephemeral-exit-cleanup')

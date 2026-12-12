@@ -5,8 +5,20 @@ import {
   type EmbeddedWebTabEvent,
   type PaperFlowAPI,
   type ProtocolOpenUrlEvent,
+  type TranslatePageInput,
+  type TranslatePageResult,
   type TranslationProgressEvent
 } from '../shared/contracts'
+import { unwrapTranslation, type TranslationPageResponse } from '../shared/translation-failure'
+
+// 旧调用仍返回译文或抛错。需要按错误码控制队列的调用者接收可序列化的结果。
+function translatePage(input: TranslatePageInput): Promise<TranslatePageResult>
+function translatePage(input: TranslatePageInput, mode: 'outcome'): Promise<TranslationPageResponse>
+async function translatePage(input: TranslatePageInput, mode?: 'outcome') {
+  const response: TranslationPageResponse = await ipcRenderer.invoke(CHANNELS.translatePage, input)
+  return mode === 'outcome' ? response : unwrapTranslation(response)
+}
+
 const api: PaperFlowAPI = {
   importPdf: () => ipcRenderer.invoke(CHANNELS.importPdf),
   importPdfBytes: input => ipcRenderer.invoke(CHANNELS.importPdfBytes, input),
@@ -43,7 +55,7 @@ const api: PaperFlowAPI = {
     ipcRenderer.invoke(CHANNELS.resetUsageStats, ...(scope ? [scope] : [])),
   getPageTranslations: (documentId, pageNumber) => ipcRenderer.invoke(CHANNELS.getPageTranslations, documentId, pageNumber),
   listDocumentTranslations: documentId => ipcRenderer.invoke(CHANNELS.listDocumentTranslations, documentId),
-  translatePage: input => ipcRenderer.invoke(CHANNELS.translatePage, input),
+  translatePage,
   updateBlockTranslation: input => ipcRenderer.invoke(CHANNELS.updateBlockTranslation, input),
   exportTranslationDocument: input => ipcRenderer.invoke(CHANNELS.exportTranslationDocument, input),
   onTranslationProgress: listener => {

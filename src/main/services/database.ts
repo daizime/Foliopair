@@ -39,7 +39,6 @@ import {
   documentIdSchema,
   folderIdSchema,
   glossaryEntrySchema,
-  librarySearchQuerySchema,
   pageNumberSchema,
   readerStateSchema,
   readingStatusSchema,
@@ -48,6 +47,9 @@ import {
   updateFolderInputSchema,
   upsertDocumentRagChunksInputSchema
 } from '../../shared/schemas'
+import { migrateDatabase } from './database/migrations'
+import { parseTagsJson } from './database/document-tags'
+import { searchLibrary } from './database/library-search'
 
 export const DOC_SUMMARY_SETTING_PREFIX = 'doc.summary.v1:'
 
@@ -204,17 +206,6 @@ function toAnnotationRecord(row: AnnotationRow): AnnotationRecord {
   }
 }
 
-function parseTagsJson(raw: string | undefined): string[] {
-  if (!raw) return []
-  try {
-    const parsed = JSON.parse(raw) as unknown
-    if (!Array.isArray(parsed)) return []
-    return parsed.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
-  } catch {
-    return []
-  }
-}
-
 function parseFolderGlossaryJson(raw: string | undefined): GlossaryEntry[] {
   if (!raw) return []
   try {
@@ -355,23 +346,6 @@ function toStoredRagChunk(row: RagChunkRow): StoredRagChunk {
   }
 }
 
-function escapeLikePattern(query: string): string {
-  return query.replace(/[\\%_]/g, ch => `\\${ch}`)
-}
-
-function buildSearchSnippet(text: string, query: string, maxLen = 110): string {
-  const clean = text.replace(/\s+/g, ' ').trim()
-  if (clean.length <= maxLen) return clean
-  const idx = clean.toLowerCase().indexOf(query.toLowerCase())
-  if (idx < 0) return `${clean.slice(0, maxLen - 1).trimEnd()}…`
-  const half = Math.floor((maxLen - query.length) / 2)
-  const start = Math.max(0, idx - half)
-  const end = Math.min(clean.length, start + maxLen)
-  const prefix = start > 0 ? '…' : ''
-  const suffix = end < clean.length ? '…' : ''
-  return `${prefix}${clean.slice(start, end).trim()}${suffix}`
-}
-
 function toStoredDocument(row: DocumentRow): StoredDocumentRecord {
   const readingStatus: ReadingStatus =
     row.reading_status === 'reading' || row.reading_status === 'done' ? row.reading_status : 'unread'
@@ -421,202 +395,11 @@ export class LibraryDatabase {
       this.database.pragma('foreign_keys = ON')
       this.database.pragma('journal_mode = WAL')
       this.database.pragma('busy_timeout = 5000')
-      this.migrate()
+      migrateDatabase(this.database)
     } catch (error: unknown) {
       this.database.close()
       throw error
     }
-  }
-
-  private migrate(): void {
-    const version = this.database.pragma('user_version', { simple: true }) as number
-    if (version > 9) throw new Error('文献数据库版本较新，请使用更新版本的 Foliopair。')
-    if (version === 9) return
-    this.database.transaction(() => {
-      if (version < 1) {
-        this.database.exec(`
-          CREATE TABLE documents (
-            id TEXT PRIMARY KEY NOT NULL,
-            sha256 TEXT NOT NULL UNIQUE,
-            original_filename TEXT NOT NULL,
-            display_title TEXT NOT NULL,
-            stored_filename TEXT NOT NULL UNIQUE,
-            byte_size INTEGER NOT NULL CHECK(byte_size > 0 AND byte_size <= 104857600),
-            page_count INTEGER CHECK(page_count IS NULL OR page_count >= 1),
-            imported_at TEXT NOT NULL
-          );
-          CREATE TABLE reader_state (
-            document_id TEXT PRIMARY KEY NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
-            page_number INTEGER NOT NULL CHECK(page_number >= 1),
-            scale REAL NOT NULL CHECK(scale >= 0.5 AND scale <= 3),
-            updated_at TEXT NOT NULL
-          );
-        `)
-      }
-      if (version < 2) {
-        this.database.exec(`
-          CREATE TABLE IF NOT EXISTS translation_cache (
-            document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
-            page_number INTEGER NOT NULL CHECK(page_number >= 1),
-            block_id TEXT NOT NULL,
-            source_hash TEXT NOT NULL,
-            target_language TEXT NOT NULL,
-            provider_signature TEXT NOT NULL,
-            translated_text TEXT NOT NULL,
-            updated_at TEXT NOT NULL,
-            PRIMARY KEY (document_id, page_number, block_id, target_language)
-          );
-          CREATE INDEX IF NOT EXISTS idx_translation_cache_lookup
-            ON translation_cache (document_id, page_number, target_language);
-          CREATE TABLE IF NOT EXISTS app_settings (
-            key TEXT PRIMARY KEY NOT NULL,
-            value TEXT NOT NULL,
-            updated_at TEXT NOT NULL
-          );
-        `)
-      }
-      if (version < 3) {
-        this.database.exec(`
-          CREATE TABLE IF NOT EXISTS annotations (
-            id TEXT PRIMARY KEY NOT NULL,
-            document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
-            page_number INTEGER NOT NULL CHECK(page_number >= 1),
-            color TEXT NOT NULL,
-            quote_text TEXT NOT NULL,
-            note TEXT NOT NULL,
-            rects_json TEXT NOT NULL,
-            sentence_ids_json TEXT NOT NULL,
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL
-          );
-          CREATE INDEX IF NOT EXISTS idx_annotations_doc_page
-            ON annotations (document_id, page_number, created_at);
-        `)
-      }
-      if (version < 4) {
-        const columns = this.database.prepare('PRAGMA table_info(documents)').all() as Array<{ name: string }>
-        const columnNames = new Set(columns.map(col => col.name))
-        if (!columnNames.has('starred')) {
-          this.database.exec('ALTER TABLE documents ADD COLUMN starred INTEGER NOT NULL DEFAULT 0;')
-        }
-        if (!columnNames.has('tags_json')) {
-          this.database.exec("ALTER TABLE documents ADD COLUMN tags_json TEXT NOT NULL DEFAULT '[]';")
-        }
-      }
-      if (version < 5) {
-        this.database.exec(`
-          CREATE TABLE IF NOT EXISTS folders (
-            id TEXT PRIMARY KEY NOT NULL,
-            parent_id TEXT REFERENCES folders(id) ON DELETE CASCADE,
-            name TEXT NOT NULL,
-            faculty_id TEXT NOT NULL DEFAULT '',
-            context_summary TEXT NOT NULL DEFAULT '',
-            glossary_json TEXT NOT NULL DEFAULT '[]',
-            inherit_global_glossary INTEGER NOT NULL DEFAULT 0,
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL
-          );
-          CREATE INDEX IF NOT EXISTS idx_folders_parent
-            ON folders (parent_id, name);
-        `)
-        const columns = this.database.prepare('PRAGMA table_info(documents)').all() as Array<{ name: string }>
-        const columnNames = new Set(columns.map(col => col.name))
-        if (!columnNames.has('folder_id')) {
-          this.database.exec('ALTER TABLE documents ADD COLUMN folder_id TEXT REFERENCES folders(id) ON DELETE SET NULL;')
-        }
-        this.database.exec(`
-          CREATE INDEX IF NOT EXISTS idx_documents_folder
-            ON documents (folder_id);
-          PRAGMA user_version = 5;
-        `)
-      }
-      if (version < 6) {
-        this.database.exec(`
-          CREATE TABLE IF NOT EXISTS chat_messages (
-            id TEXT PRIMARY KEY NOT NULL,
-            session_key TEXT NOT NULL,
-            role TEXT NOT NULL CHECK(role IN ('user', 'assistant')),
-            content TEXT NOT NULL,
-            quote_text TEXT NOT NULL DEFAULT '',
-            context_summary TEXT NOT NULL DEFAULT '',
-            created_at TEXT NOT NULL
-          );
-          CREATE INDEX IF NOT EXISTS idx_chat_messages_session
-            ON chat_messages (session_key, created_at);
-          PRAGMA user_version = 6;
-        `)
-      }
-      if (version < 7) {
-        const columns = this.database.prepare('PRAGMA table_info(documents)').all() as Array<{ name: string }>
-        const columnNames = new Set(columns.map(col => col.name))
-        if (!columnNames.has('reading_status')) {
-          this.database.exec("ALTER TABLE documents ADD COLUMN reading_status TEXT NOT NULL DEFAULT 'unread';")
-        }
-        this.database.exec('PRAGMA user_version = 7;')
-      }
-      if (version < 8) {
-        const columns = this.database.prepare('PRAGMA table_info(documents)').all() as Array<{ name: string }>
-        const columnNames = new Set(columns.map(col => col.name))
-        if (!columnNames.has('is_temporary')) {
-          this.database.exec('ALTER TABLE documents ADD COLUMN is_temporary INTEGER NOT NULL DEFAULT 0;')
-        }
-        if (!columnNames.has('source_url')) {
-          this.database.exec('ALTER TABLE documents ADD COLUMN source_url TEXT DEFAULT NULL;')
-        }
-        this.database.exec(`
-          CREATE INDEX IF NOT EXISTS idx_documents_temporary
-            ON documents (is_temporary, imported_at DESC);
-          PRAGMA user_version = 8;
-        `)
-      }
-      if (version < 9) {
-        const chatCols = this.database.prepare('PRAGMA table_info(chat_messages)').all() as Array<{ name: string }>
-        const chatColNames = new Set(chatCols.map(col => col.name))
-        if (!chatColNames.has('citations_json')) {
-          this.database.exec("ALTER TABLE chat_messages ADD COLUMN citations_json TEXT NOT NULL DEFAULT '[]';")
-        }
-        this.database.exec(`
-          CREATE TABLE IF NOT EXISTS document_rag_chunks (
-            chunk_id TEXT NOT NULL,
-            document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
-            page_number INTEGER NOT NULL CHECK(page_number >= 1),
-            chunk_order INTEGER NOT NULL CHECK(chunk_order >= 0),
-            block_key TEXT NOT NULL,
-            section_kind TEXT NOT NULL,
-            section_heading TEXT NOT NULL DEFAULT '',
-            text TEXT NOT NULL,
-            search_tokens TEXT NOT NULL DEFAULT '',
-            sentence_ids_json TEXT NOT NULL DEFAULT '[]',
-            rects_json TEXT NOT NULL DEFAULT '[]',
-            source_hash TEXT NOT NULL,
-            updated_at TEXT NOT NULL,
-            PRIMARY KEY (document_id, chunk_id)
-          );
-          CREATE INDEX IF NOT EXISTS idx_rag_chunks_doc_page
-            ON document_rag_chunks (document_id, page_number, chunk_order);
-          CREATE VIRTUAL TABLE IF NOT EXISTS document_rag_fts USING fts5(
-            chunk_id UNINDEXED,
-            document_id UNINDEXED,
-            text,
-            search_tokens,
-            tokenize = 'unicode61 remove_diacritics 2'
-          );
-          CREATE TABLE IF NOT EXISTS document_rag_embeddings (
-            chunk_id TEXT NOT NULL,
-            document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
-            embedding_model TEXT NOT NULL,
-            source_hash TEXT NOT NULL,
-            vector_json TEXT NOT NULL,
-            updated_at TEXT NOT NULL,
-            PRIMARY KEY (document_id, chunk_id, embedding_model),
-            FOREIGN KEY (document_id, chunk_id) REFERENCES document_rag_chunks(document_id, chunk_id) ON DELETE CASCADE
-          );
-          CREATE INDEX IF NOT EXISTS idx_rag_embeddings_doc_model
-            ON document_rag_embeddings (document_id, embedding_model);
-          PRAGMA user_version = 9;
-        `)
-      }
-    })()
   }
 
   verifyIntegrity(): void {
@@ -1358,108 +1141,7 @@ export class LibraryDatabase {
   }
 
   searchLibrary(rawQuery: string, scope?: LibrarySearchScope): LibrarySearchHit[] {
-    const query = librarySearchQuerySchema.parse(rawQuery)
-    const pattern = `%${escapeLikePattern(query)}%`
-    const hits: LibrarySearchHit[] = []
-
-    const docRows = scope ? [] : this.database
-      .prepare(`
-        SELECT id, display_title, original_filename, tags_json
-        FROM documents
-        WHERE is_temporary = 0
-          AND (
-            display_title LIKE ? ESCAPE '\\'
-            OR original_filename LIKE ? ESCAPE '\\'
-            OR tags_json LIKE ? ESCAPE '\\'
-          )
-        ORDER BY imported_at DESC
-        LIMIT 15
-      `)
-      .all(pattern, pattern, pattern) as Array<{
-      id: string
-      display_title: string
-      original_filename: string
-      tags_json: string
-    }>
-
-    for (const row of docRows) {
-      const tags = parseTagsJson(row.tags_json)
-      const matchedTag = tags.find(t => t.toLowerCase().includes(query.toLowerCase()))
-      const snippet = matchedTag ? `标签：#${matchedTag} · ${row.display_title}` : row.display_title
-      hits.push({
-        documentId: row.id,
-        displayTitle: row.display_title,
-        originalFilename: row.original_filename,
-        source: 'document',
-        pageNumber: null,
-        snippet: buildSearchSnippet(snippet, query)
-      })
-    }
-
-    // 先按来源限定查询再截取，避免标题或另一类结果挤掉批注。
-    const limit = !scope ? 15 : scope === 'content' ? 25 : 50
-    const annRows = scope === 'translation' ? [] : this.database
-      .prepare(`
-        SELECT a.id, a.document_id, d.display_title, d.original_filename, a.page_number, a.quote_text, a.note
-        FROM annotations a
-        JOIN documents d ON d.id = a.document_id
-        WHERE d.is_temporary = 0 AND (a.quote_text LIKE ? ESCAPE '\\' OR a.note LIKE ? ESCAPE '\\')
-        ORDER BY a.updated_at DESC, a.id
-        LIMIT ?
-      `)
-      .all(pattern, pattern, limit) as Array<{
-      id: string
-      document_id: string
-      display_title: string
-      original_filename: string
-      page_number: number
-      quote_text: string
-      note: string
-    }>
-
-    for (const row of annRows) {
-      const matchedInNote = row.note.toLowerCase().includes(query.toLowerCase())
-      const text = matchedInNote && row.note.trim() ? row.note : row.quote_text
-      hits.push({
-        documentId: row.document_id,
-        displayTitle: row.display_title,
-        originalFilename: row.original_filename,
-        source: 'annotation',
-        annotationId: row.id,
-        pageNumber: row.page_number,
-        snippet: buildSearchSnippet(text, query)
-      })
-    }
-
-    const transRows = scope === 'annotation' ? [] : this.database
-      .prepare(`
-        SELECT t.document_id, d.display_title, d.original_filename, t.page_number, t.translated_text
-        FROM translation_cache t
-        JOIN documents d ON d.id = t.document_id
-        WHERE d.is_temporary = 0 AND t.translated_text LIKE ? ESCAPE '\\'
-        ORDER BY t.updated_at DESC, t.document_id, t.page_number
-        LIMIT ?
-      `)
-      .all(pattern, limit) as Array<{
-      document_id: string
-      display_title: string
-      original_filename: string
-      page_number: number
-      translated_text: string
-    }>
-
-    for (const row of transRows) {
-      hits.push({
-        documentId: row.document_id,
-        displayTitle: row.display_title,
-        originalFilename: row.original_filename,
-        source: 'translation',
-        pageNumber: row.page_number,
-        snippet: buildSearchSnippet(row.translated_text, query)
-      })
-    }
-
-    return scope ? hits : hits.slice(0, 40)
+    return searchLibrary(this.database, rawQuery, scope)
   }
 
   listChatMessages(sessionKey: string): AiChatMessageRecord[] {

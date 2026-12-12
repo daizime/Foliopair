@@ -149,7 +149,7 @@ describe('公式标记完整性：模拟模型响应，不启动服务', () => {
     const { service, fetchImpl } = syntheticTranslator([{ good: '完整正文', bad: '缺失 ⟪M1⟫' }, { bad: '仍缺少标记' }])
     await expect(service.translatePage({ documentId: id, pageNumber: 1,
       blocks: [block('good', 'Synthetic paragraph.'), block('bad', 'Use ⟪M1⟫ and ⟪M2⟫.')] }, progress))
-      .rejects.toThrow('公式标记不完整')
+      .rejects.toMatchObject({ code: 'INVALID_CONTENT', message: expect.stringContaining('公式标记不完整') })
     expect(fetchImpl).toHaveBeenCalledTimes(2)
     expect(db.getPageTranslations(id, 1, 'zh-CN')).toHaveLength(0)
     expect(progress).not.toHaveBeenCalled()

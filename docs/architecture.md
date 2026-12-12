@@ -34,11 +34,11 @@ flowchart LR
 | `src/main/window.ts` | 按工作区自适应的主窗口（最大 1440×900，最小尺寸随屏幕在 640×440 至 1080×680 间取值）、融合式标题栏叠加层与三套主题色（`applyWindowThemeChrome`）、精简应用菜单、会话级安全策略（权限请求一律拒绝、请求来源白名单、开发态 CSP 响应头）与关闭前进度刷新 |
 | `src/main/services/app-protocol.ts` | 注册 `app://`、构建资源清单与 CSP |
 | `src/main/services/data-directory.ts` · `application-updates.ts` | 数据目录解析与两阶段 SHA-256 校验迁移（兼容 `paperflow.sqlite` 并在重命名前收拢 WAL）；GitHub Releases 最新版探测、`SHA256SUMS` 与 GitHub 官方域名校验及 Windows 安装包按需校验下载 |
-| `src/main/ipc/index.ts` | `ipcMain.handle` 业务处理器；逐一校验受信窗口、`mainFrame`、精确 URL 与 Zod 入参；翻译、学术检索、备份与数据目录/更新 handler 按装配情况条件注册 |
+| `src/main/ipc/index.ts` | 统一校验受信窗口、`mainFrame` 和精确 URL，将同步与异步 Zod 校验错误转换为用户提示。五个业务模块通过同一注册函数接入，分别管理应用、文献库与网页、翻译与对话、检索、导出与备份 |
 | `src/main/services/document-service.ts` | 文件快照/字节导入、扩展名/头/大小检查、SHA-256、去重、临时文件、库副本、删除与孤立文件清理 |
-| `src/main/services/database.ts` | `user_version = 9` 九张业务表（含 v0→v9 非破坏升级）、设置与译文缓存持久化、完整性与外键校验、关闭前 WAL checkpoint 收拢、分类层级校验、跨库检索、级联删除与参数绑定 SQL |
+| `src/main/services/database.ts` · `database/` | `LibraryDatabase` 管理连接、完整性与外键校验、关闭前 WAL checkpoint、设置与译文缓存。`migrations.ts` 按原有版本顺序在同一事务中升级至 v9，`library-search.ts` 复用该连接检索正式文献，`document-tags.ts` 统一标签解析 |
 | `src/main/services/pdf-validation.ts` | 隐藏校验窗口、20 秒超时、专用返回信道与资源销毁 |
-| `src/main/services/translation-service.ts` | 翻译、划句解释、AI 对话与学术技能的统一引擎入口：OpenAI 兼容 HTTP（`fetch`）与本机 AI CLI（Codex / Gemini 预设及自定义 CLI，如 Claude），批处理解析与公式占位符校验、SQLite 块级缓存与单块回退、取消与进程树清理 |
+| `src/main/services/translation-service.ts` · `ai/` | `TranslationService` 协调翻译、划句解释、AI 对话、学术技能、OpenAI 兼容请求、缓存与取消。`ai/` 负责提示词、批次拆分、输出解析、公式占位符校验、本机 CLI 发现、授权后执行与进程树清理 |
 | `src/main/services/translation-credentials.ts` | API Key 按完整 Base URL 绑定的 `safeStorage` 加密凭据库（`translation.openaiCredentials.v2`，迁移旧 `translation.openaiApiKey.v1`），仅向渲染层返回 `hasApiKey` / `apiKeyPreview` |
 | `src/main/services/translation-cli-authorization.ts` | 本机 CLI 程序与参数的系统授权确认（`translation.cliAuthorizations.v1`） |
 | `src/main/services/openai-stream.ts` | OpenAI 兼容流式 / JSON 响应读取与 `usage` 字段归一化 |
@@ -53,7 +53,8 @@ flowchart LR
 | `src/preload/index.ts` | 仅暴露冻结的 `window.paperflow` 成员，没有原始 IPC、路径、密钥读取或 Node API |
 | `src/preload/validation.ts` | 校验窗口专用一次性字节接收与结果报告，不暴露业务 API |
 | `src/renderer/validation.ts` | 调用 PDF.js，逐页获取操作列表，报告页数/友好错误 |
-| `src/renderer/src/App.tsx` | 工作区骨架：文献库侧栏折叠、标签页与多篇并排分栏、三视图切换、译文缓存预加载与多页状态协调、`.workspace` 文件拖拽导入 |
+| `src/renderer/src/App.tsx` | 组装文献库、阅读器、翻译与学习工具，协调三视图切换、译文缓存预加载、跨栏交互和工作区文件拖入 |
+| `features/workspace/useWorkspacePanes.ts` · `useLibraryWidth.ts` · `workspace-storage.ts` | 管理标签、分栏、拖动宽度与布局恢复。沿用 `paperflow:open-tabs` 和 `paperflow:split-panes`，过滤异常记录并保留同一篇文献的不同栏位 |
 | `src/renderer/src/features/workspace/` | 顶栏（视图切换、引擎胶囊、科研向导、应用设置齿轮）、标签页栏、用量提示、统一设置弹窗（数据存储 / 快捷键 / 软件更新）与启动更新悬浮提示 |
 | `src/renderer/src/features/library/` · `onboarding/` | 文献列表、多级分类树、批量整理、内联重命名、跨库检索、学术检索弹窗与首次科研向导 |
 | `src/renderer/src/features/reader/` | PDF 生命周期、Canvas/TextLayer 与 `ImageBitmap` 底图快照回传、目录抽屉、惰性全文搜索、`Ctrl+滚轮`/快捷键、白边裁剪、多栏版面分析与底色采样、跨页/旋转连选 SVG、多篇分栏与 `forced-colors` 适配 |
@@ -146,11 +147,19 @@ flowchart LR
 | `listDocumentTranslations(documentId)` | `translation:list-document` | UUID；按页返回整篇已缓存译文 |
 | `translatePage(input)` | `translation:translate-page` | UUID、页码、1–160 个待译块（`blockId`/`kind`/`sourceText`/`sourceHash`）、可选 `force` 与 `context`（文档摘要 ≤1200 字符、章节标题 ≤300 字符、至多 6 块前序上下文）；优先命中 `translation_cache`，按 ≤3800 字符 / ≤10 块分批调用翻译引擎、失败回退单块并持久化缓存，进度经 `translation:progress` 推送 |
 | `onTranslationProgress(listener)` | `translation:progress` | 订阅主进程推送的 `{ documentId, pageNumber, items, completedCount, totalCount }`，返回取消订阅函数 |
-| `cancelTranslation(documentId?)` | `translation:cancel` | 可选 UUID；中止全部或指定文献的在途 `AbortController` 请求与 CLI 子进程树 |
-| `clearDocumentTranslations(documentId)` | `translation:clear-document` | UUID；清空指定文献的全部本地 SQLite 译文缓存记录 |
+| `cancelTranslation(documentId?)` | `translation:cancel` | 仅停止页面和块翻译，未传 UUID 时覆盖所有文献。保留同篇论文的对话、解释与学术技能 |
+| `clearDocumentTranslations(documentId)` | `translation:clear-document` | 先停止该文献的翻译，再清空本地 SQLite 译文缓存和对应的失败记录 |
 | `updateBlockTranslation(input)` | `translation:update-block` | UUID、页码、块 ID、源哈希与 1–24,000 字符译文；手工修订写回缓存 |
 | `exportTranslationDocument(input)` | `translation:export-document` | UUID、标题、`bilingual-md` / `zh-md` / `zh-pdf` / `bilingual-pdf` 与至多 1000 页（每页 ≤200 块）；系统保存框后写出 Markdown，或在隔离隐藏窗口中渲染为 A4 PDF |
 | `explainSelection(input)` | `translation:explain` | UUID、页码、≤4000 字符选中文本、可选 ≤6000 字符上下文与 `explain` / `formula` / `translate` 模式 |
+
+#### 翻译队列与错误处理
+
+主栏和副栏通过 `useManualTranslation` 共用翻译入口。`useTranslationJobs` 按文献管理任务，整页、连续译和双栏预译互斥，单块重译按页码和块键区分。取消时立即释放任务位置，旧响应无法清除新任务的进度。批量清空临时文献时，主进程仅对事务实际删除的文献终止全部关联任务。
+
+`useBatchTranslation` 统一处理连续译和双栏前两页预译。连续译允许切换文献后通过独立 PDF.js 句柄继续。预译要求用户主动开启双栏，切换文献或离开双栏后停止发起后续页请求。任务和导出结束时释放各自的后台句柄。
+
+原有 `translatePage(input)` 仍返回译文或抛错。队列使用同一接口的 `'outcome'` 选项取得普通数据，避免依赖跨进程异常对象的自定义字段。只有 `INVALID_CONTENT` 允许连续译记录失败并跳过本页。`CANCELLED` 直接停止，鉴权、额度、网络或未知错误暂停队列，不依据服务返回的文案决定是否继续。
 
 ### AI 对话与学术技能
 

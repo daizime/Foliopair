@@ -3,6 +3,7 @@ import type { DocumentRecord, TranslatePageResult } from '../../../../shared/con
 import type { BatchQueueProgress } from './TranslationPanel'
 import { updateFailedPages, type FailedDocuments, type BatchPageFailure } from './batch-translation'
 import { TranslationJobs, type TranslationActions } from './translation-jobs'
+import { requestPageTranslation } from './translation-error'
 
 function removeKey<T>(values: Record<string, T>, id: string): Record<string, T> {
   if (!(id in values)) return values
@@ -69,7 +70,7 @@ export function useTranslationJobs(
     cancel, pendingBlocks,
     async run(input, blockKey) {
       const outcome = await jobs.runManual(
-        input, blockKey, req => window.paperflow.translatePage(req), setDocTranslatingPage, setBlockPending
+        input, blockKey, requestPageTranslation, setDocTranslatingPage, setBlockPending
       )
       const { documentId, pageNumber, force } = input
       if (outcome.status === 'completed') {

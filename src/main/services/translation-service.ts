@@ -1,8 +1,4 @@
-import { spawn, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { extname, isAbsolute, join, resolve } from 'node:path'
 import type {
   AcademicSlideDeck,
   AiMessageCitation,
@@ -58,9 +54,29 @@ import { RagService } from './rag-service'
 import { readOpenAiStreamOrJsonWithUsage } from './openai-stream'
 import { resolveEffectiveTranslationScope } from './research-profile'
 import { detectProviderBillingKind, mergeTokenUsage, UsageService } from './usage-service'
-import { matchesFormulaPlaceholders } from '../../shared/formula-placeholders'
+import { TranslationPageError } from '../../shared/translation-failure'
+import { detectLocalAiClients, resolveConfiguredCli } from './ai/cli-discovery'
+import { invokeCli } from './ai/cli-runner'
+import {
+  type AcademicPromptContext,
+  buildAcademicPrompt,
+  buildExplainPrompt,
+  chunkTranslationBlocks,
+  languageLabel,
+  sanitizePromptSnippet
+} from './ai/translation-prompts'
+import { hasAllExpectedFormulaPlaceholders, parseBatchTranslationOutput } from './ai/translation-output'
 import { normalizeTranslationBaseUrl, TranslationCredentialStore, type SafeStorageAdapter } from './translation-credentials'
-import { cliArgumentTemplate, TranslationCliAuthorization, type CliAuthorizationAdapter } from './translation-cli-authorization'
+import { TranslationCliAuthorization, type CliAuthorizationAdapter } from './translation-cli-authorization'
+
+export { detectLocalAiClients, isStaleWindowsAppxCodexPath, resolveCliExecutable } from './ai/cli-discovery'
+export { extractCliErrorDetail } from './ai/cli-runner'
+export { type AcademicPromptContext, buildAcademicPrompt, buildExplainPrompt } from './ai/translation-prompts'
+export {
+  hasAllExpectedFormulaPlaceholders,
+  normalizeTranslatedBlockText,
+  parseBatchTranslationOutput
+} from './ai/translation-output'
 export type { SafeStorageAdapter } from './translation-credentials'
 export type { CliAuthorizationRequest, CliAuthorizationAdapter } from './translation-cli-authorization'
 
@@ -91,8 +107,6 @@ interface StoredTranslationConfig {
 }
 
 const SETTINGS_KEY = 'translation.config.v1'
-const BATCH_MAX_CHARS = 3800
-const BATCH_MAX_ITEMS = 10
 
 const DEFAULT_CONFIG: StoredTranslationConfig = {
   provider: 'openai-compatible',
@@ -116,15 +130,6 @@ function maskApiKey(rawKey: string | null): string | null {
   if (!rawKey) return null
   if (rawKey.length <= 8) return '已安全保存'
   return `${rawKey.slice(0, 4)}***${rawKey.slice(-4)}`
-}
-
-function languageLabel(code: string): string {
-  const lower = code.trim().toLowerCase()
-  if (lower === 'zh-cn' || lower === 'zh' || lower === 'zh-hans') return '简体中文'
-  if (lower === 'zh-tw' || lower === 'zh-hant') return '繁體中文'
-  if (lower === 'en' || lower.startsWith('en-')) return 'English'
-  if (lower === 'ja') return '日本語'
-  return code
 }
 
 function normalizeBaseUrl(baseUrl: string): string {
@@ -200,735 +205,6 @@ function providerSignatureFor(config: StoredTranslationConfig, scopeFingerprint?
       ? `openai:${normalizeBaseUrl(config.openai.baseUrl)}|${config.openai.model}|${config.targetLanguage}`
       : `cli:${config.cli.preset}|${config.cli.command}|${config.cli.model}|${config.targetLanguage}`
   return scopeFingerprint ? `${base}|scope:${scopeFingerprint}` : base
-}
-
-function isExecutableFile(filePath: string): boolean {
-  try {
-    return existsSync(filePath) && statSync(filePath).isFile()
-  } catch {
-    return false
-  }
-}
-
-/**
- * 纯文件系统扫描 PATH / 标准 Node 工具路径及常见本机客户端安装目录解析可执行命令，
- * 在 Windows 上优先匹配 `.exe`/`.com`，其次匹配 npm 生成的 `.cmd`/`.bat` 包装脚本。
- */
-function resolveCliExecutableInternal(
-  command: string,
-  env: NodeJS.ProcessEnv = process.env,
-  options: { includeCodexRuntimeFallback?: boolean } = {}
-): string | null {
-  const trimmed = command.trim()
-  if (!trimmed) return null
-  const isWindows = process.platform === 'win32'
-  const winExts = ['.exe', '.com', '.cmd', '.bat']
-  const includeCodexRuntimeFallback = options.includeCodexRuntimeFallback !== false
-
-  const probeCandidate = (basePath: string): string | null => {
-    if (!isWindows) return isExecutableFile(basePath) ? basePath : null
-    const ext = extname(basePath).toLowerCase()
-    if (ext) return isExecutableFile(basePath) ? basePath : null
-    for (const candidateExt of winExts) {
-      const withExt = `${basePath}${candidateExt}`
-      if (isExecutableFile(withExt)) return withExt
-    }
-    return isExecutableFile(basePath) ? basePath : null
-  }
-
-  if (isAbsolute(trimmed) || trimmed.includes('/') || trimmed.includes('\\')) {
-    return probeCandidate(resolve(trimmed))
-  }
-
-  const rawEntries = (env.PATH || env.Path || '')
-    .split(isWindows ? ';' : ':')
-    .map(p => p.trim())
-    .filter(Boolean)
-
-  if (isWindows) {
-    if (env.APPDATA) rawEntries.push(join(env.APPDATA, 'npm'))
-    if (env.LOCALAPPDATA) {
-      rawEntries.push(join(env.LOCALAPPDATA, 'pnpm'))
-      rawEntries.push(join(env.LOCALAPPDATA, 'Programs'))
-    }
-    if (env.USERPROFILE) {
-      rawEntries.push(
-        join(env.USERPROFILE, '.local', 'bin'),
-        join(env.USERPROFILE, '.bun', 'bin'),
-        join(env.USERPROFILE, '.volta', 'bin'),
-        join(env.USERPROFILE, 'scoop', 'shims')
-      )
-    }
-    if (trimmed.toLowerCase() === 'codex' && includeCodexRuntimeFallback && env.USERPROFILE) {
-      rawEntries.push(
-        join(env.USERPROFILE, '.codex', '.sandbox-bin'),
-        join(env.USERPROFILE, '.codex', 'plugins', '.plugin-appserver')
-      )
-    }
-  } else {
-    if (env.HOME) {
-      rawEntries.push(
-        join(env.HOME, '.local', 'bin'),
-        join(env.HOME, '.npm-global', 'bin'),
-        join(env.HOME, '.bun', 'bin'),
-        join(env.HOME, '.volta', 'bin')
-      )
-    }
-    rawEntries.push('/opt/homebrew/bin', '/usr/local/bin')
-  }
-
-  const seen = new Set<string>()
-  for (const dir of rawEntries) {
-    const key = isWindows ? dir.toLowerCase() : dir
-    if (seen.has(key)) continue
-    seen.add(key)
-    const hit = probeCandidate(join(dir, trimmed))
-    if (hit) return hit
-  }
-  return null
-}
-
-export function resolveCliExecutable(command: string, env: NodeJS.ProcessEnv = process.env): string | null {
-  return resolveCliExecutableInternal(command, env, { includeCodexRuntimeFallback: true })
-}
-
-function quoteCmdToken(token: string): string {
-  if (/[\r\n&|<>^%"]/.test(token)) {
-    throw new Error('命令行参数包含不支持的控制或特殊字符。')
-  }
-  return `"${token}"`
-}
-
-const WINDOWS_APPX_CODEX_PATH_RE = /[\\/]WindowsApps[\\/]OpenAI\.Codex_[^\\/]+[\\/]app[\\/]resources[\\/]codex\.exe$/i
-
-export function isStaleWindowsAppxCodexPath(command: string): boolean {
-  return WINDOWS_APPX_CODEX_PATH_RE.test(command.trim())
-}
-
-function terminateProcessTree(child: ChildProcess): void {
-  if (child.killed || child.exitCode !== null) return
-  if (process.platform === 'win32' && typeof child.pid === 'number' && Number.isInteger(child.pid) && child.pid > 0) {
-    try {
-      const killer = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
-        windowsHide: true,
-        stdio: 'ignore'
-      })
-      killer.once('error', () => {
-        try {
-          child.kill('SIGTERM')
-        } catch {
-          // ignore
-        }
-      })
-      return
-    } catch {
-      // 回退常规 kill
-    }
-  }
-  try {
-    child.kill('SIGTERM')
-  } catch {
-    // ignore
-  }
-}
-
-/**
- * 从 CLI 退出后的 stderr/stdout 提取真正可读的错误尾部，避免 Codex 启动头部横幅占满前 240 字符。
- */
-export function extractCliErrorDetail(stderr: string, stdout: string): string {
-  const raw = (stderr || stdout).trim()
-  if (!raw) return ''
-
-  let body = raw
-  const bannerMatches = [...raw.matchAll(/^-{6,}\s*$/gm)]
-  if (bannerMatches.length >= 2) {
-    const secondEnd = (bannerMatches[1].index ?? 0) + bannerMatches[1][0].length
-    const afterBanner = raw.slice(secondEnd).trim()
-    if (afterBanner) body = afterBanner
-  }
-
-  if (body.length <= 280) return body
-
-  const lines = body
-    .split(/\r?\n/)
-    .map(line => line.trim())
-    .filter(Boolean)
-  const errorLines = lines.filter(line =>
-    /\b(error|failed|fatal|unauthorized|forbidden|timeout|timed out|invalid|not found|unsupported|exceeded|denied|refused)\b/i.test(
-      line
-    )
-  )
-  if (errorLines.length > 0) {
-    return errorLines.slice(-3).join(' | ').slice(-280)
-  }
-  return body.slice(-280)
-}
-
-async function probeWindowsAppxExecutable(
-  packageName: 'OpenAI.Codex',
-  relativeSegments: readonly string[],
-  env: NodeJS.ProcessEnv = process.env
-): Promise<string | null> {
-  if (process.platform !== 'win32' || env.PAPERFLOW_SKIP_APPX_PROBE === '1') {
-    return null
-  }
-  return new Promise<string | null>(resolvePromise => {
-    let settled = false
-    const finish = (value: string | null): void => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      resolvePromise(value)
-    }
-
-    let child: ChildProcess
-    try {
-      child = spawn(
-        'powershell.exe',
-        ['-NoProfile', '-NonInteractive', '-Command', `(Get-AppxPackage -Name '${packageName}').InstallLocation`],
-        {
-          env,
-          shell: false,
-          stdio: ['ignore', 'pipe', 'ignore'],
-          windowsHide: true
-        }
-      )
-    } catch {
-      finish(null)
-      return
-    }
-
-    let stdout = ''
-    const timer = setTimeout(() => {
-      terminateProcessTree(child)
-      finish(null)
-    }, 8000)
-
-    child.stdout?.setEncoding('utf8')
-    child.stdout?.on('data', (chunk: string) => {
-      stdout += chunk
-    })
-    child.once('error', () => finish(null))
-    child.once('close', () => {
-      const locations = stdout
-        .split(/\r?\n/)
-        .map(line => line.trim())
-        .filter(Boolean)
-      for (const dir of locations) {
-        const candidate = join(dir, ...relativeSegments)
-        if (isExecutableFile(candidate)) {
-          finish(candidate)
-          return
-        }
-      }
-      finish(null)
-    })
-  })
-}
-
-async function probeCliVersion(
-  executablePath: string,
-  env: NodeJS.ProcessEnv = process.env
-): Promise<string | null> {
-  if (env.PAPERFLOW_SKIP_VERSION_PROBE === '1') return null
-  const isWindows = process.platform === 'win32'
-  const ext = extname(executablePath).toLowerCase()
-  const isWinBatch = isWindows && (ext === '.cmd' || ext === '.bat')
-
-  return new Promise<string | null>(resolvePromise => {
-    let settled = false
-    const finish = (value: string | null): void => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      resolvePromise(value)
-    }
-
-    let child: ChildProcess
-    try {
-      if (isWinBatch) {
-        const cmdLine = `"${quoteCmdToken(executablePath)} --version"`
-        child = spawn(env.ComSpec || env.COMSPEC || 'cmd.exe', ['/d', '/s', '/c', cmdLine], {
-          env,
-          stdio: ['ignore', 'pipe', 'pipe'],
-          windowsHide: true,
-          windowsVerbatimArguments: true
-        })
-      } else {
-        child = spawn(executablePath, ['--version'], {
-          env,
-          shell: false,
-          stdio: ['ignore', 'pipe', 'pipe'],
-          windowsHide: true
-        })
-      }
-    } catch {
-      finish(null)
-      return
-    }
-
-    let stdout = ''
-    let stderr = ''
-    const timer = setTimeout(() => {
-      terminateProcessTree(child)
-      finish(null)
-    }, 2500)
-
-    child.stdout?.setEncoding('utf8')
-    child.stderr?.setEncoding('utf8')
-    child.stdout?.on('data', (chunk: string) => {
-      stdout += chunk
-    })
-    child.stderr?.on('data', (chunk: string) => {
-      stderr += chunk
-    })
-    child.once('error', () => finish(null))
-    child.once('close', code => {
-      if (code !== 0) {
-        finish(null)
-        return
-      }
-      const line = `${stdout}\n${stderr}`
-        .split(/\r?\n/)
-        .map(item => item.trim())
-        .find(Boolean)
-      finish(line ? line.slice(0, 80) : null)
-    })
-  })
-}
-
-async function detectGuiOnlyClient(
-  _preset: 'gemini',
-  env: NodeJS.ProcessEnv = process.env
-): Promise<string | null> {
-  if (process.platform === 'win32') {
-    const geminiBase = env.LOCALAPPDATA ? join(env.LOCALAPPDATA, 'Google', 'Gemini') : null
-    if (geminiBase && existsSync(geminiBase)) {
-      try {
-        const entries = readdirSync(geminiBase, { withFileTypes: true })
-          .filter(entry => entry.isDirectory() && entry.name.toLowerCase().startsWith('app-'))
-          .sort((a, b) => b.name.localeCompare(a.name))
-        for (const entry of entries) {
-          const exePath = join(geminiBase, entry.name, 'Gemini.exe')
-          if (isExecutableFile(exePath)) return exePath
-        }
-      } catch {
-        // 忽略目录不可读
-      }
-    }
-    return null
-  }
-
-  if (process.platform === 'darwin') {
-    return existsSync('/Applications/Gemini.app') ? '/Applications/Gemini.app' : null
-  }
-
-  return null
-}
-
-/**
- * 扫描本机已安装的 AI 客户端（OpenAI Codex / Gemini CLI）及仅桌面端应用，
- * 供「翻译引擎设置」中一键识别并设为翻译引擎。
- */
-export async function detectLocalAiClients(
-  env: NodeJS.ProcessEnv = process.env,
-  options: { probeVersion?: boolean } = {}
-): Promise<DetectedLocalAiClient[]> {
-  // 发现文件不等于授权运行，默认不执行 --version 探针。
-  const probeVersion = options.probeVersion === true
-
-  const detectCodex = async (): Promise<DetectedLocalAiClient> => {
-    const pathHit = resolveCliExecutableInternal('codex', env, { includeCodexRuntimeFallback: false })
-    if (pathHit) {
-      return {
-        preset: 'codex',
-        name: 'OpenAI Codex',
-        status: 'ready',
-        command: pathHit,
-        source: 'Codex CLI (PATH)',
-        version: null,
-        hint: '已就绪，可直接点击「设为翻译引擎」使用本机已登录的 Codex CLI。'
-      }
-    }
-    const appxHit = await probeWindowsAppxExecutable('OpenAI.Codex', ['app', 'resources', 'codex.exe'], env)
-    if (appxHit) {
-      return {
-        preset: 'codex',
-        name: 'OpenAI Codex',
-        status: 'ready',
-        command: appxHit,
-        source: 'OpenAI Codex 客户端',
-        version: null,
-        hint: '已从本机 OpenAI Codex 客户端发现内置 CLI，可直接一键设为翻译引擎。'
-      }
-    }
-    const fallbackHit = resolveCliExecutableInternal('codex', env, { includeCodexRuntimeFallback: true })
-    if (fallbackHit) {
-      return {
-        preset: 'codex',
-        name: 'OpenAI Codex',
-        status: 'ready',
-        command: fallbackHit,
-        source: 'Codex 本地运行时',
-        version: null,
-        hint: '已检测到本机 Codex 运行时 CLI，可直接一键设为翻译引擎。'
-      }
-    }
-    return {
-      preset: 'codex',
-      name: 'OpenAI Codex',
-      status: 'not-found',
-      command: null,
-      source: null,
-      version: null,
-      hint: '未检测到 Codex 客户端或 codex CLI，可点击「手动指定…」选择本地可执行程序。'
-    }
-  }
-
-  const detectGemini = async (): Promise<DetectedLocalAiClient> => {
-    const cliHit = resolveCliExecutableInternal('gemini', env, { includeCodexRuntimeFallback: false })
-    if (cliHit) {
-      return {
-        preset: 'gemini',
-        name: 'Gemini CLI',
-        status: 'ready',
-        command: cliHit,
-        source: 'Gemini CLI',
-        version: null,
-        hint: '已就绪，可直接点击「设为翻译引擎」使用本机 Gemini CLI。'
-      }
-    }
-    const guiHit = await detectGuiOnlyClient('gemini', env)
-    if (guiHit) {
-      return {
-        preset: 'gemini',
-        name: 'Gemini CLI',
-        status: 'gui-only',
-        command: null,
-        source: 'Gemini 桌面应用（仅桌面端）',
-        version: null,
-        hint: '检测到本机 Gemini 桌面窗口应用（无 CLI 接口），如需接入请安装 Gemini CLI（gemini）或点击「手动指定…」。'
-      }
-    }
-    return {
-      preset: 'gemini',
-      name: 'Gemini CLI',
-      status: 'not-found',
-      command: null,
-      source: null,
-      version: null,
-      hint: '未检测到 Gemini CLI，安装 gemini 后点击「重新扫描」或「手动指定…」。'
-    }
-  }
-
-  const detected = await Promise.all([detectCodex(), detectGemini()])
-  if (probeVersion) {
-    await Promise.all(
-      detected.map(async entry => {
-        if (entry.status === 'ready' && entry.command) {
-          entry.version = await probeCliVersion(entry.command, env)
-        }
-      })
-    )
-  }
-  return detected
-}
-
-function extractJsonObjectOrArray(rawText: string): unknown {
-  let cleaned = rawText.trim()
-  const fenceMatch = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/i)
-  if (fenceMatch) cleaned = fenceMatch[1].trim()
-
-  const firstObj = cleaned.indexOf('{')
-  const lastObj = cleaned.lastIndexOf('}')
-  if (firstObj !== -1 && lastObj > firstObj) {
-    try {
-      return JSON.parse(cleaned.slice(firstObj, lastObj + 1)) as unknown
-    } catch {
-      // 继续尝试顶层解析或数组提取
-    }
-  }
-
-  const firstArr = cleaned.indexOf('[')
-  const lastArr = cleaned.lastIndexOf(']')
-  if (firstArr !== -1 && lastArr > firstArr) {
-    try {
-      return JSON.parse(cleaned.slice(firstArr, lastArr + 1)) as unknown
-    } catch {
-      // ignore
-    }
-  }
-
-  return JSON.parse(cleaned) as unknown
-}
-
-/**
- * 规整单个译文块内部的多余换行，防止覆盖层出现额外空行，同时完整保留所有字符与符号原貌。
- */
-export function normalizeTranslatedBlockText(text: string): string {
-  const lf = text.replace(/\r\n?/g, '\n')
-  const joinedCjk = lf.replace(
-    /([\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af，。！？；：、（）《》「」『』【】])\s*\n+\s*([\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af（《「『【])/g,
-    '$1$2'
-  )
-  return joinedCjk
-    .replace(/\s*\n+\s*/g, ' ')
-    .replace(/[ \t]{2,}/g, ' ')
-    .trim()
-}
-
-export function parseBatchTranslationOutput(
-  rawText: string,
-  expectedBlocks: readonly TranslationBlockInput[]
-): Map<string, string> {
-  const result = new Map<string, string>()
-  try {
-    const parsed = extractJsonObjectOrArray(rawText)
-    const items = Array.isArray(parsed)
-      ? parsed
-      : parsed && typeof parsed === 'object' && Array.isArray((parsed as { translations?: unknown }).translations)
-        ? (parsed as { translations: unknown[] }).translations
-        : null
-
-    if (items) {
-      for (const entry of items) {
-        if (!entry || typeof entry !== 'object') continue
-        const obj = entry as { id?: unknown; blockId?: unknown; text?: unknown; translatedText?: unknown }
-        const id = typeof obj.id === 'string' ? obj.id : typeof obj.blockId === 'string' ? obj.blockId : ''
-        const rawValue =
-          typeof obj.text === 'string'
-            ? obj.text
-            : typeof obj.translatedText === 'string'
-              ? obj.translatedText
-              : ''
-        const text = normalizeTranslatedBlockText(rawValue)
-        if (id && text) {
-          result.set(id, text)
-        }
-      }
-    } else if (expectedBlocks.length === 1 && parsed && typeof parsed === 'object') {
-      const obj = parsed as { text?: unknown; translatedText?: unknown }
-      const rawValue =
-        typeof obj.text === 'string'
-          ? obj.text
-          : typeof obj.translatedText === 'string'
-            ? obj.translatedText
-            : ''
-      const singleText = normalizeTranslatedBlockText(rawValue)
-      if (singleText) {
-        result.set(expectedBlocks[0].blockId, singleText)
-      }
-    }
-  } catch {
-    if (expectedBlocks.length === 1) {
-      const stripped = normalizeTranslatedBlockText(
-        rawText
-          .trim()
-          .replace(/^```(?:text|markdown|json)?\s*/i, '')
-          .replace(/```$/i, '')
-      )
-      if (stripped && !stripped.startsWith('{')) {
-        result.set(expectedBlocks[0].blockId, stripped)
-      }
-    }
-  }
-  return result
-}
-
-export function hasAllExpectedFormulaPlaceholders(sourceText: string, translatedText: string): boolean {
-  return matchesFormulaPlaceholders(sourceText, translatedText)
-}
-
-export interface AcademicPromptContext {
-  documentSummary?: string
-  sectionHeading?: string
-  previousPageTail?: readonly string[]
-  precedingPairs?: ReadonlyArray<{ sourceText: string; translatedText?: string }>
-}
-
-function sanitizePromptSnippet(raw: string, maxChars: number): string {
-  let clean = ''
-  for (let i = 0; i < raw.length; i += 1) {
-    const code = raw.charCodeAt(i)
-    clean += code < 32 || code === 127 ? ' ' : raw[i]
-  }
-  const normalized = clean.replace(/\s+/g, ' ').trim()
-  if (!normalized || normalized.length <= maxChars) return normalized
-  return `${normalized.slice(0, maxChars - 1).trimEnd()}…`
-}
-
-function buildReadOnlyContextLines(promptContext?: AcademicPromptContext): string[] {
-  if (!promptContext) return []
-  const items: string[] = []
-  const docSummary = sanitizePromptSnippet(promptContext.documentSummary ?? '', 500)
-  const secHeading = sanitizePromptSnippet(promptContext.sectionHeading ?? '', 180)
-  const prevTail = (promptContext.previousPageTail ?? [])
-    .map(t => sanitizePromptSnippet(t, 180))
-    .filter(Boolean)
-  const pairs = (promptContext.precedingPairs ?? [])
-    .map(p => ({
-      sourceText: sanitizePromptSnippet(p.sourceText, 240),
-      translatedText: p.translatedText ? sanitizePromptSnippet(p.translatedText, 240) : ''
-    }))
-    .filter(p => p.sourceText.length > 0)
-    .slice(-3)
-
-  if (docSummary) items.push(`- 论文背景：${docSummary}`)
-  if (secHeading) items.push(`- 当前章节：${secHeading}`)
-  if (prevTail.length > 0 && pairs.length < 2) {
-    const joinedTail = sanitizePromptSnippet(prevTail.slice(-2).join(' '), 360)
-    if (joinedTail) items.push(`- 上页结尾参考译文：${joinedTail}`)
-  }
-  if (pairs.length > 0) {
-    let budget = 900
-    const pairLines: string[] = []
-    for (let i = pairs.length - 1; i >= 0; i -= 1) {
-      const pair = pairs[i]
-      const formatted = pair.translatedText
-        ? `- 前文：${pair.sourceText} => 译文：${pair.translatedText}`
-        : `- 前文（原文）：${pair.sourceText}`
-      if (pairLines.length > 0 && formatted.length > budget) break
-      pairLines.unshift(formatted.length > budget ? `${formatted.slice(0, budget - 1)}…` : formatted)
-      budget -= formatted.length
-    }
-    items.push(...pairLines)
-  }
-
-  if (items.length === 0) return []
-  return [
-    '上下文参考（只读，用于理解代词指代、主题语境并保持术语译法前后一致；严禁翻译此区内容或将其输出到 translations 数组中）：',
-    ...items
-  ]
-}
-
-export function buildAcademicPrompt(
-  targetLanguage: string,
-  blocks: readonly TranslationBlockInput[],
-  glossary: readonly GlossaryEntry[] = [],
-  researchContext = '',
-  promptContext?: AcademicPromptContext
-): string {
-  const targetName = languageLabel(targetLanguage)
-  const payload = blocks.map(b => ({ id: b.blockId, kind: b.kind, text: b.sourceText }))
-  const cleanContext = researchContext.trim()
-  const contextLines = cleanContext
-    ? [
-        `读者科研背景（仅在当前论文与该学科相关时作为术语风格参考；若当前论文属于其他学科，请完全以论文本身学科规范为准）：${cleanContext}`
-      ]
-    : []
-  const glossaryLines =
-    glossary.length > 0
-      ? [
-          '参考术语表（当下列术语在当前论文语境下学科与词义一致时，请优先采用此统一译法；若当前论文属于其他学科或该词在上下文中有不同专指含义，请按论文本身语境准确翻译，切勿生搬硬套）：',
-          ...glossary.slice(0, 200).map(item => `- ${item.source} => ${item.target}`)
-        ]
-      : []
-  const readOnlyContextLines = buildReadOnlyContextLines(promptContext)
-  return [
-    `你是一位学术论文翻译助手。请将输入 JSON 数组中的英文论文文本准确翻译为${targetName}。`,
-    '翻译要求：',
-    '1. 忠实严谨、绝不遗漏输入中的任何词句、编号、注脚或限定语，也不擅自扩写或删改。',
-    '2. 完整保留公式与符号原貌：若原文包含 ⟪M1⟫、⟪M2⟫ 等行内公式占位符，必须在译文对应语序位置原样保留每一个占位符，严禁删除、合并或改写编号；其余未替换为占位符的所有行内公式、数学符号、变量记号、希腊字母（如 α、δ、Θ）、上下标、运算符、复杂度记号（如 O(n log n)）、计量单位与硬件规格（如 μs、GB/s、$/TB、4 KB、4×）、参考文献编号（如 [1]、(Smith et al., 2025)）及图表/章节编号（如 Fig. 1、Table 2、Sect. 4）必须直接保留原文写法，切勿汉化符号、展开单位或改写为 $...$ / LaTeX 代码。',
-    '3. 保留专有英文名词不译：除非参考术语表另有指定，系统/模型/算法/协议/数据集/软件/实验方法专名（如 Transformer、ResNet、CRISPR）、技术缩写与标准规范（如 DRAM、RDMA、MRI、PCR、SQL、API）、作者与机构名、会议期刊名（如 ACM、IEEE、Nature）、代码标识符以及 URL/DOI/邮箱一律保留英文原文，禁止意译或音译。',
-    '4. 尽量保持与原文块一致的自然句数量与句末标点边界，不随意合句或拆句，并结合上下文保持术语译法与指代一致，便于逐句对照高亮。',
-    '5. 紧凑单段纯文本排版：每个译文块仅输出单段连续纯文本，禁止在块内插入多余换行符、空行或 Markdown 标记（如 **粗体**、`代码`、# 标题）。',
-    '6. 仅返回严格合法的 JSON 对象，格式为 {"translations":[{"id":"原id","text":"译文"}]}，确保输入中的每个 id 都有对应译文，禁止附加解释或无关文字。',
-    ...contextLines,
-    ...glossaryLines,
-    ...readOnlyContextLines,
-    '',
-    JSON.stringify(payload)
-  ].join('\n')
-}
-
-export function buildExplainPrompt(
-  input: Pick<ExplainSelectionInput, 'selectedText' | 'contextText' | 'mode' | 'pageNumber'>,
-  targetLanguage: string,
-  glossary: readonly GlossaryEntry[] = [],
-  researchContext = '',
-  ragOptions?: { evidenceBlock?: string; citationPrompt?: string }
-): string {
-  const targetName = languageLabel(targetLanguage)
-  const cleanContext = researchContext.trim()
-  const profileBlock = cleanContext
-    ? `\n读者科研背景（仅在当前论文与该学科相关时参考；若论文属于其他领域请以论文本身语境为准）：${cleanContext}`
-    : ''
-  const glossaryBlock =
-    glossary.length > 0
-      ? `\n参考术语表（仅在当前论文语境与学科词义一致时参考，切勿跨学科生搬硬套）：\n${glossary
-          .slice(0, 80)
-          .map(item => `- ${item.source} => ${item.target}`)
-          .join('\n')}`
-      : ''
-  const contextBlock = input.contextText?.trim() ? `\n所在段落上下文（第 ${input.pageNumber} 页）：\n${input.contextText.trim()}` : ''
-  const ragBlock = ragOptions?.evidenceBlock?.trim()
-    ? `\n已检索的可核验原文证据片段：\n${ragOptions.evidenceBlock.trim()}`
-    : ''
-  const ragHint = ragOptions?.citationPrompt?.trim() ? `\n${ragOptions.citationPrompt.trim()}` : ''
-
-  if (input.mode === 'formula') {
-    return [
-      `你是一位科研论文精读助手。除非用户明确指定其他语言，请全程使用${targetName}清晰解析下面选中的论文公式或符号表达式：`,
-      '1. 先一句话说明该式在整个论证/推导中的核心物理或数学含义；',
-      '2. 逐项解释关键变量、上下标与运算符（专有名词与符号保持原貌，勿擅自改名或汉化）；',
-      '3. 若上下文足以判断输入输出或复杂度结论，请简要补充说明。直接引用原文时请用双引号括住译文并紧跟 [R#]，参考推导上下文请在句尾标注 [R#]。',
-      ragHint,
-      profileBlock,
-      glossaryBlock,
-      `\n目标公式/表达式：\n${input.selectedText.trim()}`,
-      contextBlock,
-      ragBlock
-    ]
-      .filter(Boolean)
-      .join('\n')
-  }
-
-  if (input.mode === 'translate') {
-    return [
-      `你是一位学术论文翻译助手。请将下方选中片段准确译为${targetName}。`,
-      '要求：保留全部行内公式、数学符号、变量、希腊字母、计量单位（如 μs、GB/s）与引用编号；除参考术语表明确指定外，系统/模型/算法/协议/数据集/技术缩写（如 DRAM、NVMe、RDMA、OLTP）、人名机构及代码标识符等英文专有名词一律保留英文原文不译。直接输出译文。',
-      profileBlock,
-      glossaryBlock,
-      `\n选中片段：\n${input.selectedText.trim()}`,
-      contextBlock
-    ]
-      .filter(Boolean)
-      .join('\n')
-  }
-
-  return [
-    `你是一位科研论文精读助手。除非用户明确指定其他语言，请全程使用${targetName}对下方选中的论文片段做精要解读（自动判断正文或公式）：`,
-    '1. 若选中内容包含数学公式、符号表达式或变量记号，先一句话概括其在论证/推导中的核心物理或数学含义，再逐项拆解关键变量、上下标与运算符（保持原符号写法，勿擅自改名）；',
-    '2. 若为常规学术正文，先给出准确通顺的核心意思，再点明涉及的技术方法、因果逻辑或关键术语含义；专有名词、系统/模型/算法/协议名、技术缩写与变量符号保留原文写法，其余正文及引述原文内容一律使用目标语言；',
-    '3. 控制在 3–5 句或简洁要点内，方便读者记入笔记；直接引用原文原句时请用双引号括住译文并紧跟 [R#]（如“第一个等待者”[R1]），参考原文段落归纳/推理时请在分句末尾添加 [R#]。',
-    ragHint,
-    profileBlock,
-    glossaryBlock,
-    `\n选中文本：\n${input.selectedText.trim()}`,
-    contextBlock,
-    ragBlock
-  ]
-    .filter(Boolean)
-    .join('\n')
-}
-
-function chunkTranslationBlocks(blocks: readonly TranslationBlockInput[]): TranslationBlockInput[][] {
-  const batches: TranslationBlockInput[][] = []
-  let current: TranslationBlockInput[] = []
-  let currentChars = 0
-
-  for (const block of blocks) {
-    const len = block.sourceText.length
-    if (current.length > 0 && (current.length >= BATCH_MAX_ITEMS || currentChars + len > BATCH_MAX_CHARS)) {
-      batches.push(current)
-      current = []
-      currentChars = 0
-    }
-    current.push(block)
-    currentChars += len
-  }
-  if (current.length > 0) batches.push(current)
-  return batches
 }
 
 function isAbortError(error: unknown): boolean {
@@ -1065,7 +341,7 @@ export class TranslationService {
   async authorizeCliSettings(input: SaveTranslationSettingsInput): Promise<{ authorized: boolean; resolvedCommand: string }> {
     const validated = saveTranslationSettingsSchema.parse(input)
     if (validated.provider !== 'cli') return { authorized: false, resolvedCommand: '' }
-    const resolved = await this.resolveCliExecutableAsync(validated.cli.preset, validated.cli.command)
+    const resolved = await resolveConfiguredCli(validated.cli, this.env)
     if (!resolved) throw new Error('未找到所选本机 CLI 程序，请在翻译设置中选择可执行文件。')
     return { authorized: await this.cliAuthorization.approve(validated.cli, resolved), resolvedCommand: resolved }
   }
@@ -1286,168 +562,6 @@ export class TranslationService {
     return detectLocalAiClients(this.env, { probeVersion: false })
   }
 
-  private async resolveCliExecutableAsync(preset: CliPreset, command: string): Promise<string | null> {
-    const trimmed = command.trim()
-    if (!trimmed) return null
-    const probeWindowsCodex = async (): Promise<string | null> => {
-      const standard = resolveCliExecutableInternal('codex', this.env, { includeCodexRuntimeFallback: false })
-      if (standard) return standard
-      const appx = await probeWindowsAppxExecutable('OpenAI.Codex', ['app', 'resources', 'codex.exe'], this.env)
-      if (appx) return appx
-      return resolveCliExecutableInternal('codex', this.env, { includeCodexRuntimeFallback: true })
-    }
-    if (trimmed.toLowerCase() === 'codex' && process.platform === 'win32') {
-      return probeWindowsCodex()
-    }
-    const direct = resolveCliExecutable(trimmed, this.env)
-    if (direct) return direct
-    // Microsoft Store 更新 OpenAI.Codex 后会替换版本号目录，自动重新探测当前有效版本（仍需主进程授权校验哈希）。
-    if (preset === 'codex' && process.platform === 'win32' && isStaleWindowsAppxCodexPath(trimmed)) {
-      return probeWindowsCodex()
-    }
-    return null
-  }
-
-  private async invokeCli(
-    config: StoredTranslationConfig,
-    prompt: string,
-    signal: AbortSignal
-  ): Promise<{ output: string; resolvedCommand: string }> {
-    const located = await this.resolveCliExecutableAsync(config.cli.preset, config.cli.command)
-    if (!located) {
-      throw new Error(`未在系统路径或本机客户端目录中找到 CLI 命令「${config.cli.command}」，请检查是否已安装或点击「浏览程序…」选择可执行文件。`)
-    }
-    const resolved = await this.cliAuthorization.requireApproved(config.cli, located)
-    if (signal.aborted) throw new Error('翻译任务已取消。')
-
-    const workDir = mkdtempSync(join(tmpdir(), 'foliopair-cli-'))
-    const codexOutFile = join(workDir, 'codex-last.txt')
-    const timeoutMs = config.cli.timeoutSec * 1000
-    const { preset } = config.cli
-    const args = cliArgumentTemplate(config.cli, codexOutFile)
-
-    const isWindows = process.platform === 'win32'
-    const ext = extname(resolved).toLowerCase()
-    const isWinBatch = isWindows && (ext === '.cmd' || ext === '.bat')
-
-    const terminateChild = (child: ChildProcess): void => {
-      terminateProcessTree(child)
-    }
-
-    try {
-      const result = await new Promise<string>((resolvePromise, rejectPromise) => {
-        if (signal.aborted) {
-          rejectPromise(new Error('翻译任务已取消。'))
-          return
-        }
-
-        let child: ChildProcess
-        try {
-          if (isWinBatch) {
-            const cmdLine = `"${[quoteCmdToken(resolved), ...args.map(quoteCmdToken)].join(' ')}"`
-            child = spawn(this.env.ComSpec || this.env.COMSPEC || 'cmd.exe', ['/d', '/s', '/c', cmdLine], {
-              cwd: workDir,
-              env: this.env,
-              stdio: ['pipe', 'pipe', 'pipe'],
-              windowsHide: true,
-              windowsVerbatimArguments: true
-            })
-          } else {
-            child = spawn(resolved, args, {
-              cwd: workDir,
-              env: this.env,
-              shell: false,
-              stdio: ['pipe', 'pipe', 'pipe'],
-              windowsHide: true
-            })
-          }
-        } catch (spawnError: unknown) {
-          rejectPromise(new Error(`启动 CLI 失败：${spawnError instanceof Error ? spawnError.message : String(spawnError)}`))
-          return
-        }
-
-        let stdout = ''
-        let stderr = ''
-        let settled = false
-        let timedOut = false
-
-        const finish = (fn: () => void): void => {
-          if (settled) return
-          settled = true
-          clearTimeout(timer)
-          signal.removeEventListener('abort', onAbort)
-          fn()
-        }
-
-        const onAbort = (): void => {
-          terminateChild(child)
-          finish(() => rejectPromise(new Error('翻译任务已取消。')))
-        }
-
-        signal.addEventListener('abort', onAbort, { once: true })
-        const timer = setTimeout(() => {
-          timedOut = true
-          terminateChild(child)
-          finish(() => rejectPromise(new Error(`CLI 翻译超时（超过 ${config.cli.timeoutSec} 秒）。`)))
-        }, timeoutMs)
-
-        child.stdout?.setEncoding('utf8')
-        child.stderr?.setEncoding('utf8')
-        child.stdout?.on('data', (chunk: string) => { stdout += chunk })
-        child.stderr?.on('data', (chunk: string) => { stderr += chunk })
-
-        child.once('error', error => {
-          finish(() => rejectPromise(new Error(`CLI 执行出错：${error.message}`)))
-        })
-
-        child.once('close', code => {
-          finish(() => {
-            if (signal.aborted) {
-              rejectPromise(new Error('翻译任务已取消。'))
-              return
-            }
-            if (timedOut) {
-              rejectPromise(new Error(`CLI 翻译超时（超过 ${config.cli.timeoutSec} 秒）。`))
-              return
-            }
-            if (code !== 0) {
-              const detail = extractCliErrorDetail(stderr, stdout)
-              rejectPromise(new Error(`CLI 退出码 ${code ?? 'null'}${detail ? `：${detail}` : ''}`))
-              return
-            }
-            let finalOutput = stdout.trim()
-            if (preset === 'codex' && existsSync(codexOutFile)) {
-              const msg = readFileSync(codexOutFile, 'utf8').trim()
-              if (msg) finalOutput = msg
-            }
-            if (!finalOutput) {
-              rejectPromise(new Error('CLI 已完成但未返回任何译文内容。'))
-              return
-            }
-            resolvePromise(finalOutput)
-          })
-        })
-
-        // 子进程未读完 stdin 即退出时，写入失败只以异步 error 事件上报。
-        child.stdin?.on('error', () => {})
-        try {
-          child.stdin?.write(prompt, 'utf8')
-          child.stdin?.end()
-        } catch {
-          // 进程提前退出时由 error/close 处理
-        }
-      })
-
-      return { output: result, resolvedCommand: resolved }
-    } finally {
-      try {
-        rmSync(workDir, { recursive: true, force: true })
-      } catch {
-        // 清理临时目录失败不掩盖主流程结果
-      }
-    }
-  }
-
   private async runModelPrompt(
     config: StoredTranslationConfig,
     apiKey: string | null,
@@ -1469,7 +583,7 @@ export class TranslationService {
         onDelta
       )
     }
-    return this.invokeCli(config, prompt, signal)
+    return invokeCli(config.cli, prompt, signal, this.env, this.cliAuthorization)
   }
 
   async explainSelection(input: ExplainSelectionInput): Promise<ExplainSelectionResult> {
@@ -1705,7 +819,7 @@ export class TranslationService {
                 .join('\n\n')}\n\n`
             : ''
         const cliPrompt = `${systemParts.join('\n\n')}\n\n${historyBlock}${composedUserTurn}`
-        const res = await this.invokeCli(config, cliPrompt, controller.signal)
+        const res = await invokeCli(config.cli, cliPrompt, controller.signal, this.env, this.cliAuthorization)
         answerText = res.output
       }
 
@@ -2076,7 +1190,7 @@ export class TranslationService {
     } catch (error: unknown) {
       const resolvedCommand =
         config.provider === 'cli'
-          ? (await this.resolveCliExecutableAsync(config.cli.preset, config.cli.command)) ?? undefined
+          ? (await resolveConfiguredCli(config.cli, this.env)) ?? undefined
           : undefined
       return {
         ok: false,
@@ -2263,7 +1377,7 @@ export class TranslationService {
     try {
       const batches = chunkTranslationBlocks(pendingBlocks)
       for (const batch of batches) {
-        if (controller.signal.aborted) throw new Error('翻译任务已取消。')
+        if (controller.signal.aborted) throw new TranslationPageError('CANCELLED', '翻译任务已取消。')
 
         const prompt = buildAcademicPrompt(
           config.targetLanguage,
@@ -2293,7 +1407,7 @@ export class TranslationService {
 
         // 若多块批输出不完整、格式偏差或丢失公式占位符，仅对相关块按单块稳健重试与回退
         for (const single of missing) {
-          if (controller.signal.aborted) throw new Error('翻译任务已取消。')
+          if (controller.signal.aborted) throw new TranslationPageError('CANCELLED', '翻译任务已取消。')
           const singlePrompt = buildAcademicPrompt(
             config.targetLanguage,
             [single],
@@ -2313,7 +1427,10 @@ export class TranslationService {
           const singleMapped = parseBatchTranslationOutput(singleOutput, [single])
           const retriedText = singleMapped.get(single.blockId)
           if (!retriedText || !hasAllExpectedFormulaPlaceholders(single.sourceText, retriedText)) {
-            throw new Error(`块 ${single.blockId} 译文解析失败或公式标记不完整，未保存该批译文。请重试或切换模型。`)
+            throw new TranslationPageError(
+              'INVALID_CONTENT',
+              `块 ${single.blockId} 译文解析失败或公式标记不完整，未保存该批译文。请重试或切换模型。`
+            )
           }
           knownTranslations.set(single.blockId, retriedText)
           completedBatch.push({
@@ -2401,7 +1518,7 @@ export class TranslationService {
       }
     } catch (error: unknown) {
       if (controller.signal.aborted || isAbortError(error)) {
-        throw new Error('翻译任务已取消。')
+        throw new TranslationPageError('CANCELLED', '翻译任务已取消。')
       }
       throw error
     } finally {

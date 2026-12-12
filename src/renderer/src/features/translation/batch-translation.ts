@@ -1,3 +1,5 @@
+import { TranslationPageError } from '../../../../shared/translation-failure'
+
 export interface BatchReferenceBlock {
   kind: string
   text: string
@@ -26,9 +28,9 @@ export function updateFailedPages(
   return next
 }
 
-export function canContinueAfterPageFailure(message: string): boolean {
+export function canContinueAfterPageFailure(error: unknown): boolean {
   // 只跳过明确的单页内容错误。网络、额度、鉴权及未知错误均停止，等待用户决定。
-  return /^块 .+ 译文解析失败或公式标记不完整，未保存该批译文。/.test(message)
+  return error instanceof TranslationPageError && error.code === 'INVALID_CONTENT'
 }
 
 /**

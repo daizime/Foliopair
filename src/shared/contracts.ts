@@ -1,4 +1,5 @@
 import type { RelatedPaperRecommendationPayload } from './related-papers'
+import type { TranslationPageResponse } from './translation-failure'
 export type {
   AiRecommendedPaperCandidate,
   RecommendedRelatedPaper,
@@ -904,6 +905,7 @@ export interface PaperFlowAPI {
   getPageTranslations(documentId: string, pageNumber: number): Promise<TranslatedBlockRecord[]>
   listDocumentTranslations(documentId: string): Promise<DocumentPageTranslations[]>
   translatePage(input: TranslatePageInput): Promise<TranslatePageResult>
+  translatePage(input: TranslatePageInput, mode: 'outcome'): Promise<TranslationPageResponse>
   updateBlockTranslation(input: UpdateBlockTranslationInput): Promise<TranslatedBlockRecord>
   exportTranslationDocument(input: ExportTranslationDocumentInput): Promise<ExportTranslationDocumentResult>
   onTranslationProgress(listener: (event: TranslationProgressEvent) => void): () => void

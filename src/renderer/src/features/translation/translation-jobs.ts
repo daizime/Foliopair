@@ -1,5 +1,5 @@
 import type { TranslatePageInput, TranslatePageResult } from '../../../../shared/contracts'
-import { formatTranslationErrorMessage } from './translation-error'
+import { formatTranslationErrorMessage, isCancelledTranslation } from './translation-error'
 
 export type ManualResult =
   | { status: 'completed'; result: TranslatePageResult }
@@ -62,7 +62,7 @@ export class TranslationJobs {
       return task.aborted ? { status: 'cancelled' } : { status: 'completed', result }
     } catch (error) {
       const message = formatTranslationErrorMessage(error)
-      return task.aborted || /已取消/.test(message) ? { status: 'cancelled' } : { status: 'failed', message }
+      return task.aborted || isCancelledTranslation(error) ? { status: 'cancelled' } : { status: 'failed', message }
     } finally {
       if (this.finish(documentId, task, key)) {
         if (blockKey === undefined) onPage(documentId, null)

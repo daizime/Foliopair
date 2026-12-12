@@ -146,7 +146,7 @@ test.each(['批量请求', '单块重试'])('合成译文取消后，迟到响�
     const fresh = await service.translatePage(input)
     expect(fresh.items[0].translatedText).toBe('新译文 ⟪M1⟫。')
     finishOld(reply('旧译文 ⟪M1⟫。'))
-    await expect(stale).rejects.toThrow(/取消/)
+    await expect(stale).rejects.toMatchObject({ code: 'CANCELLED', message: '翻译任务已取消。' })
     expect(progress).not.toHaveBeenCalled()
     expect(service.getPageTranslations(docId, 1)[0].translatedText).toBe('新译文 ⟪M1⟫。')
   } finally {

@@ -381,9 +381,11 @@ export class DocumentService {
     return this.enqueue(() => this.deleteStoredDocument(documentId, temporaryOnly))
   }
 
-  cleanupTemporaryDocuments(): Promise<number> {
+  cleanupTemporaryDocuments(onRemoved?: (documentId: string) => void): Promise<number> {
     return this.enqueue(async () => {
       const removed = this.database.deleteTemporaryDocuments()
+      // 按事务实际移除的记录取消任务，队列中已转正的文献不受影响。
+      if (onRemoved) for (const doc of removed) onRemoved(doc.id)
       // 运行期间只清理本次移除的副本，其他下载仍可能正在写入 .part 和 .tmp。
       for (const doc of removed) {
         if (!documentIdSchema.safeParse(doc.id).success) continue
