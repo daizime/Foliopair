@@ -1114,12 +1114,22 @@ export class TranslationService {
 
   clearDocumentTranslations(documentId: string): void {
     const id = documentIdSchema.parse(documentId)
-    this.cancel(id)
+    this.cancelPageTranslations(id)
     this.database.clearDocumentTranslations(id)
   }
 
+  /** 用户停止翻译或清缓存时保留同一文献的对话、划句解释和学术技能。 */
+  cancelPageTranslations(documentId?: string): void {
+    this.cancelDocumentTasks(documentId, 'translate')
+  }
+
   cancel(documentId?: string): void {
+    this.cancelDocumentTasks(documentId, 'all')
+  }
+
+  private cancelDocumentTasks(documentId: string | undefined, scope: 'translate' | 'all'): void {
     for (const [taskId, task] of this.activeTasks.entries()) {
+      if (scope === 'translate' && task.kind !== 'translate') continue
       if (!documentId || task.documentId === documentId) {
         this.activeTasks.delete(taskId)
         task.abort()
@@ -2140,13 +2150,6 @@ export class TranslationService {
       }
     }
 
-    const taskId = randomUUID()
-    const controller = new AbortController()
-    this.activeTasks.set(taskId, {
-      documentId: validated.documentId,
-      abort: () => controller.abort()
-    })
-
     const summaryKey = `${DOC_SUMMARY_SETTING_PREFIX}${validated.documentId}`
     let documentSummary = sanitizePromptSnippet(validated.context?.documentSummary ?? '', 500)
     if (documentSummary) {
@@ -2250,6 +2253,13 @@ export class TranslationService {
     let translatedCount = 0
     let pageUsage: TokenUsageDelta | undefined
     let apiRequests = 0
+    const taskId = randomUUID()
+    const controller = new AbortController()
+    this.activeTasks.set(taskId, {
+      kind: 'translate',
+      documentId: validated.documentId,
+      abort: () => controller.abort()
+    })
     try {
       const batches = chunkTranslationBlocks(pendingBlocks)
       for (const batch of batches) {
@@ -2263,6 +2273,8 @@ export class TranslationService {
           buildBatchPromptContext(batch)
         )
         const { output, usage: batchUsage } = await this.runModelPrompt(config, apiKey, prompt, controller.signal)
+        // 后端可能已完成请求而忽略取消信号，迟到结果不能覆盖清理或重试后的缓存。
+        controller.signal.throwIfAborted()
         if (config.provider === 'openai-compatible') apiRequests += 1
         pageUsage = mergeTokenUsage(pageUsage, batchUsage)
         const mapped = parseBatchTranslationOutput(output, batch)
@@ -2295,6 +2307,7 @@ export class TranslationService {
             singlePrompt,
             controller.signal
           )
+          controller.signal.throwIfAborted()
           if (config.provider === 'openai-compatible') apiRequests += 1
           pageUsage = mergeTokenUsage(pageUsage, singleUsage)
           const singleMapped = parseBatchTranslationOutput(singleOutput, [single])
@@ -2363,6 +2376,7 @@ export class TranslationService {
           .catch(() => null)
       }
 
+      controller.signal.throwIfAborted()
       const refreshed = this.database.getPageTranslations(
         validated.documentId,
         validated.pageNumber,
@@ -2386,7 +2400,7 @@ export class TranslationService {
         ...(balance ? { balance } : {})
       }
     } catch (error: unknown) {
-      if (isAbortError(error)) {
+      if (controller.signal.aborted || isAbortError(error)) {
         throw new Error('翻译任务已取消。')
       }
       throw error

@@ -2,7 +2,6 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type {
   AiMessageCitation,
   AnnotationRecord,
-  TranslatePageResult,
   TranslatedBlockRecord
 } from '../../../../shared/contracts'
 import { executeCitationFocus } from '../study/citation-focus'
@@ -15,8 +14,6 @@ import type { LeftSourceHoverEvent, LeftSourceInteractEvent, PageBackdropSnapsho
 import { type PageRect } from '../reader/pdf-geometry'
 import type { SplitPaneViewMode } from '../reader/split-panes'
 import {
-  buildPageTranslationInputs,
-  buildSingleBlockTranslationInput,
   computeVisibleHoveredSourceSentence,
   isSamePageLayout,
   mergePageTranslationRecords,
@@ -32,8 +29,8 @@ import {
   cancelActiveContainerAnimations,
   scheduleFocusAndCenterActiveSentence
 } from './sentence-centering'
-import { formatTranslationErrorMessage } from './translation-error'
-import { buildPageTranslationContext } from './translation-context'
+import type { TranslationActions } from './translation-jobs'
+import { useManualTranslation } from './useManualTranslation'
 import { hitTestPageSentence, matchSelectionRegionsToSentences } from './sentence-alignment'
 import { countTranslatedBlocks, type TargetSentenceHover, type TargetSentenceSelection } from './TranslationPanel'
 import { useDualScrollSync } from './useDualScrollSync'
@@ -49,9 +46,7 @@ export interface UsePaneTranslationOptions {
   viewMode: SplitPaneViewMode
   translationRevision: number
   externalTranslatingPage?: number | null
-  onTranslatingPageChange?(docId: string, pageNumber: number | null): void
-  onTranslationComplete?(docId: string, result: TranslatePageResult): void
-  onTranslationError?(docId: string, message: string): void
+  translationActions: TranslationActions
   onRightDrivingLeft?: () => void
   onAnalyzedPageLayout?(documentId: string, pageNumber: number, layout: PageLayoutResult): void
   analyzePage?(pageNumber: number): Promise<PageLayoutResult | null>
@@ -65,9 +60,7 @@ export function usePaneTranslation({
   viewMode,
   translationRevision,
   externalTranslatingPage = null,
-  onTranslatingPageChange,
-  onTranslationComplete,
-  onTranslationError,
+  translationActions,
   onRightDrivingLeft,
   onAnalyzedPageLayout,
   analyzePage,
@@ -77,9 +70,7 @@ export function usePaneTranslation({
   const [rawLayouts, setRawLayouts] = useState<Map<number, PageLayoutResult>>(() => new Map())
   const [backdrops, setBackdrops] = useState<Map<number, PageBackdropSnapshot>>(() => new Map())
   const [translationsByPage, setTranslationsByPage] = useState<Map<number, Map<string, TranslatedBlockRecord>>>(() => new Map())
-  const [localTranslatingPage, setLocalTranslatingPage] = useState<number | null>(null)
-  const translatingPage = localTranslatingPage ?? externalTranslatingPage ?? null
-  const [retranslatingBlockKeys, setRetranslatingBlockKeys] = useState<Set<string>>(() => new Set())
+  const translatingPage = externalTranslatingPage
   const [translationError, setTranslationError] = useState<string | null>(null)
   const [scrollSyncLocked, setScrollSyncLocked] = useState(true)
   const [pdfScrollEl, setPdfScrollEl] = useState<HTMLDivElement | null>(null)
@@ -117,8 +108,6 @@ export function usePaneTranslation({
     focusTokenSeqRef.current += 1
     return focusTokenSeqRef.current
   }, [])
-  const translatingPageRef = useRef<number | null>(translatingPage)
-  translatingPageRef.current = translatingPage
   const backdropMapRef = useRef<Map<number, PageBackdropSnapshot>>(new Map())
   const queriedCachePagesRef = useRef<Set<number>>(new Set())
   const layoutsRef = useRef<Map<number, PageLayoutResult>>(new Map())
@@ -138,8 +127,6 @@ export function usePaneTranslation({
     setRawLayouts(new Map())
     clearAllBackdrops()
     setTranslationsByPage(new Map())
-    setLocalTranslatingPage(null)
-    setRetranslatingBlockKeys(new Set())
     setTranslationError(null)
     setActiveLink(null)
     setHoveredLink(null)
@@ -235,109 +222,13 @@ export function usePaneTranslation({
     setBackdrops(new Map(backdropMapRef.current))
   }, [])
 
-  const handleTranslatePage = useCallback(
-    async (pageNumber: number, force = false): Promise<void> => {
-      const targetDocId = documentId
-      if (!targetDocId) return
-      const blocks = buildPageTranslationInputs(layoutsRef.current.get(pageNumber))
-      if (blocks.length === 0) return
-
-      setTranslationError(null)
-      setLocalTranslatingPage(pageNumber)
-      onTranslatingPageChange?.(targetDocId, pageNumber)
-      try {
-        const context = buildPageTranslationContext(
-          layoutsRef.current,
-          pageNumber,
-          translationsByPageRef.current
-        )
-        const result = await window.paperflow.translatePage({
-          documentId: targetDocId,
-          pageNumber,
-          blocks,
-          force,
-          ...(context ? { context } : {})
-        })
-        onTranslationComplete?.(targetDocId, result)
-        if (documentIdRef.current !== targetDocId) return
-        setTranslationsByPage(prev => mergePageTranslationRecords(prev, pageNumber, result.items))
-      } catch (err: unknown) {
-        const message = formatTranslationErrorMessage(err)
-        if (!/已取消/.test(message)) {
-          onTranslationError?.(targetDocId, message)
-        }
-        if (documentIdRef.current === targetDocId) {
-          void loadPageCache(targetDocId, pageNumber)
-          if (!/已取消/.test(message)) {
-            setTranslationError(message)
-          }
-        }
-      } finally {
-        onTranslatingPageChange?.(targetDocId, null)
-        if (documentIdRef.current === targetDocId) {
-          setLocalTranslatingPage(curr => (curr === pageNumber ? null : curr))
-        }
-      }
-    },
-    [documentId, loadPageCache, onTranslatingPageChange, onTranslationComplete, onTranslationError]
-  )
-
-  const handleRetranslateBlock = useCallback(
-    async (pageNumber: number, blockKey: string): Promise<void> => {
-      const targetDocId = documentId
-      if (!targetDocId) return
-      const input = buildSingleBlockTranslationInput(layoutsRef.current.get(pageNumber), blockKey)
-      if (!input) return
-
-      setTranslationError(null)
-      setRetranslatingBlockKeys(prev => {
-        const next = new Set(prev)
-        next.add(blockKey)
-        return next
-      })
-      try {
-        const context = buildPageTranslationContext(
-          layoutsRef.current,
-          pageNumber,
-          translationsByPageRef.current,
-          blockKey
-        )
-        const result = await window.paperflow.translatePage({
-          documentId: targetDocId,
-          pageNumber,
-          blocks: [input],
-          force: true,
-          ...(context ? { context } : {})
-        })
-        onTranslationComplete?.(targetDocId, result)
-        if (documentIdRef.current !== targetDocId) return
-        setTranslationsByPage(prev => mergePageTranslationRecords(prev, pageNumber, result.items))
-      } catch (err: unknown) {
-        const message = formatTranslationErrorMessage(err)
-        if (!/已取消/.test(message)) {
-          onTranslationError?.(targetDocId, message)
-        }
-        if (documentIdRef.current === targetDocId) {
-          if (!/已取消/.test(message)) {
-            setTranslationError(message)
-          }
-        }
-      } finally {
-        setRetranslatingBlockKeys(prev => {
-          const next = new Set(prev)
-          next.delete(blockKey)
-          return next
-        })
-      }
-    },
-    [documentId, onTranslationComplete, onTranslationError]
-  )
-
-  const handleCancelTranslation = useCallback((): void => {
-    void window.paperflow.cancelTranslation(documentId).catch(() => {})
-    setLocalTranslatingPage(null)
-    onTranslatingPageChange?.(documentId, null)
-  }, [documentId, onTranslatingPageChange])
+  const { handleTranslatePage, handleRetranslateBlock, retranslatingBlockKeys } = useManualTranslation({
+    actions: translationActions, documentId, documentIdRef,
+    layoutsRef, translationsByPageRef, setTranslationsByPage, setTranslationError, loadPageCache
+  })
+  const handleCancelTranslation = useCallback(() => {
+    translationActions.cancel(documentId)
+  }, [translationActions, documentId])
 
   const handleEditBlockTranslation = useCallback(
     async (pageNumber: number, blockKey: string, sourceHash: string, translatedText: string): Promise<void> => {

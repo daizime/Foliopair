@@ -60,7 +60,6 @@ import {
   countTranslatedBlocks,
   LockIcon,
   TranslationPanel,
-  type BatchQueueProgress,
   type TargetSentenceHover,
   type TargetSentenceSelection
 } from './features/translation/TranslationPanel'
@@ -71,15 +70,7 @@ import {
   formatHeaderEnginePill,
   type UsageToastState
 } from './features/translation/usage-format'
-import {
-  canContinueAfterPageFailure,
-  findReferencesHeadingBlockIndex,
-  parseBatchPageRange,
-  updateFailedPages,
-  type BatchPageFailure,
-  type FailedDocuments,
-  type FailedPages
-} from './features/translation/batch-translation'
+import { useBatchTranslation } from './features/translation/useBatchTranslation'
 import {
   SelectionCompanionBar,
   type ExplainCardState,
@@ -166,14 +157,14 @@ import {
 import { useLibrary } from './features/library/useLibrary'
 import { ReaderToolbar } from './features/reader/ReaderToolbar'
 import {
-  analyzePageLayout,
   computeStableTranslationBlockKey,
   refineDocumentHeadersFooters,
   type PageLayoutResult
 } from './features/reader/layout-analysis'
-import { loadPdf, type PDFDocumentProxy } from './features/reader/pdf-engine'
-import { type PageGeometry, type PageRect } from './features/reader/pdf-geometry'
-import { extractPageGraphicHints, type PdfOperatorListLike } from './features/reader/pdf-graphics'
+import type { PageRect } from './features/reader/pdf-geometry'
+import { createBackgroundPdf } from './features/translation/background-pdf'
+import { useTranslationJobs } from './features/translation/useTranslationJobs'
+import { useManualTranslation } from './features/translation/useManualTranslation'
 import { scoreOutlineHeadingMatch, type PdfOutlineItem } from './features/reader/pdf-outline'
 import {
   PdfViewer,
@@ -252,12 +243,6 @@ export default function App(): React.JSX.Element {
   const [rawLayouts, setRawLayouts] = useState<Map<number, PageLayoutResult>>(() => new Map())
   const [backdrops, setBackdrops] = useState<Map<number, PageBackdropSnapshot>>(() => new Map())
   const [translationsByPage, setTranslationsByPage] = useState<Map<number, Map<string, TranslatedBlockRecord>>>(() => new Map())
-  const [translatingPagesByDocId, setTranslatingPagesByDocId] = useState<Record<string, number>>({})
-  const [batchQueuesByDocId, setBatchQueuesByDocId] = useState<Record<string, BatchQueueProgress>>({})
-  const [failedByDocument, setFailedByDocument] = useState<FailedDocuments>({})
-  const recordPageResult = useCallback((id: string, page: number, failure: BatchPageFailure | null) => {
-    setFailedByDocument(prev => updateFailedPages(prev, id, page, failure))
-  }, [])
   const [batchOptionsOpen, setBatchOptionsOpen] = useState(false)
   const [batchRangeDraft, setBatchRangeDraft] = useState('')
   const [batchSkipReferences, setBatchSkipReferences] = useState(true)
@@ -270,7 +255,6 @@ export default function App(): React.JSX.Element {
       return false
     }
   })
-  const [retranslatingBlockKeys, setRetranslatingBlockKeys] = useState<Set<string>>(() => new Set())
   const [translationError, setTranslationError] = useState<string | null>(null)
   const [translationSettings, setTranslationSettings] = useState<TranslationSettings | null>(null)
   const [providerBalance, setProviderBalance] = useState<ProviderBalanceSnapshot | null>(null)
@@ -459,7 +443,6 @@ export default function App(): React.JSX.Element {
   const paneStudyHandlesRef = useRef<Map<string, PaneStudyHandle>>(new Map())
   const loadedAnnotationDocsRef = useRef<Set<string>>(new Set())
   const peekPaneIdRef = useRef<string | null>(null)
-  const batchAbortMapRef = useRef<Map<string, { aborted: boolean }>>(new Map())
   const prefetchedPagesRef = useRef<Set<string>>(new Set())
   const explainRequestIdRef = useRef(0)
   const peekRequestIdRef = useRef(0)
@@ -483,10 +466,6 @@ export default function App(): React.JSX.Element {
   const layoutsRef = useRef<Map<number, PageLayoutResult>>(new Map())
   const translationsByPageRef = useRef<Map<number, Map<string, TranslatedBlockRecord>>>(new Map())
   translationsByPageRef.current = translationsByPage
-  const translatingPagesByDocIdRef = useRef(translatingPagesByDocId)
-  translatingPagesByDocIdRef.current = translatingPagesByDocId
-  const batchQueuesByDocIdRef = useRef(batchQueuesByDocId)
-  batchQueuesByDocIdRef.current = batchQueuesByDocId
 
   const selectedDocumentId = library.selected?.id ?? null
   const selectedDocumentIdRef = useRef<string | null>(selectedDocumentId)
@@ -525,10 +504,6 @@ export default function App(): React.JSX.Element {
     [persistDocViewMode]
   )
 
-  const translatingPage = selectedDocumentId ? (translatingPagesByDocId[selectedDocumentId] ?? null) : null
-  const batchQueue = selectedDocumentId ? (batchQueuesByDocId[selectedDocumentId] ?? null) : null
-  const failedPages = selectedDocumentId ? failedByDocument[selectedDocumentId] : undefined
-
   const handlePrefetchNextPageChange = useCallback((enabled: boolean): void => {
     setPrefetchNextPage(enabled)
     try {
@@ -559,19 +534,6 @@ export default function App(): React.JSX.Element {
       window.removeEventListener('keydown', onKeyDown)
     }
   }, [batchOptionsOpen, translationExportOpen])
-
-  const setDocTranslatingPage = useCallback((docId: string, pageNumber: number | null): void => {
-    setTranslatingPagesByDocId(prev => {
-      if (pageNumber === null) {
-        if (!(docId in prev)) return prev
-        const next = { ...prev }
-        delete next[docId]
-        return next
-      }
-      if (prev[docId] === pageNumber) return prev
-      return { ...prev, [docId]: pageNumber }
-    })
-  }, [])
 
   const docById = useMemo(() => new Map(library.allDocuments.map(doc => [doc.id, doc])), [library.allDocuments])
   const docByIdRef = useRef(docById)
@@ -640,27 +602,20 @@ export default function App(): React.JSX.Element {
     return () => window.clearTimeout(timer)
   }, [usageToast])
 
-  useEffect(() => {
-    if (library.loading || library.loadError) return
-    const validIds = new Set(library.allDocuments.map(doc => doc.id))
-    for (const [id, token] of batchAbortMapRef.current) {
-      if (!validIds.has(id)) token.aborted = true
-    }
-    setFailedByDocument(prev => Object.keys(prev).every(id => validIds.has(id))
-      ? prev : Object.fromEntries(Object.entries(prev).filter(([id]) => validIds.has(id))))
-    setTranslatingPagesByDocId(prev => {
-      const staleIds = Object.keys(prev).filter(id => !validIds.has(id))
-      if (staleIds.length === 0) return prev
-      for (const id of staleIds) {
-        void window.paperflow.cancelTranslation(id).catch(() => {})
-      }
-      const next: Record<string, number> = {}
-      for (const [id, page] of Object.entries(prev)) {
-        if (validIds.has(id)) next[id] = page
-      }
-      return next
-    })
-  }, [library.allDocuments, library.loading, library.loadError])
+  const {
+    jobs, actions: translationActions, forget: forgetTranslation, translatingPagesByDocId, batchQueuesByDocId,
+    failedByDocument, setDocTranslatingPage, setDocBatchQueue, recordPageResult
+  } = useTranslationJobs(
+    library.loading || library.loadError ? null : library.allDocuments,
+    handleTranslationCompleted, handleTranslationErrorToast
+  )
+  const translatingPagesByDocIdRef = useRef(translatingPagesByDocId)
+  translatingPagesByDocIdRef.current = translatingPagesByDocId
+  const batchQueuesByDocIdRef = useRef(batchQueuesByDocId)
+  batchQueuesByDocIdRef.current = batchQueuesByDocId
+  const translatingPage = selectedDocumentId ? (translatingPagesByDocId[selectedDocumentId] ?? null) : null
+  const batchQueue = selectedDocumentId ? (batchQueuesByDocId[selectedDocumentId] ?? null) : null
+  const failedPages = selectedDocumentId ? failedByDocument[selectedDocumentId] : undefined
 
   const clearOtherSecondarySelections = useCallback((exceptPaneId?: string): void => {
     for (const [id, handle] of paneStudyHandlesRef.current.entries()) {
@@ -821,7 +776,6 @@ export default function App(): React.JSX.Element {
     setTranslationsByPage(new Map())
     setBatchOptionsOpen(false)
     setTranslationExportOpen(false)
-    setRetranslatingBlockKeys(new Set())
     setTranslationError(null)
     setUnconfiguredPrompt(null)
     setActiveLink(null)
@@ -1045,106 +999,13 @@ export default function App(): React.JSX.Element {
     }
   }, [selectedDocumentId, mirrorState.currentPage, mirrorState.pageCount, loadPageCache])
 
-  const handleTranslatePage = useCallback(
-    async (pageNumber: number, force = false): Promise<void> => {
-      const targetDocumentId = selectedDocumentId
-      if (!targetDocumentId) return
-      const blocks = buildPageTranslationInputs(layouts.get(pageNumber))
-      if (blocks.length === 0) return
-
-      setTranslationError(null)
-      setDocTranslatingPage(targetDocumentId, pageNumber)
-      try {
-        const context = buildPageTranslationContext(
-          layouts,
-          pageNumber,
-          translationsByPageRef.current
-        )
-        const result = await window.paperflow.translatePage({
-          documentId: targetDocumentId,
-          pageNumber,
-          blocks,
-          force,
-          ...(context ? { context } : {})
-        })
-        recordPageResult(targetDocumentId, pageNumber, null)
-        void handleTranslationCompleted(targetDocumentId, result)
-        if (selectedDocumentIdRef.current !== targetDocumentId) return
-        setTranslationsByPage(prev => mergePageTranslationRecords(prev, pageNumber, result.items))
-      } catch (err: unknown) {
-        const message = formatTranslationErrorMessage(err)
-        if (!/已取消/.test(message)) {
-          if (!force) recordPageResult(targetDocumentId, pageNumber, { message, skipReferences: false })
-          handleTranslationErrorToast(message)
-        }
-        if (selectedDocumentIdRef.current === targetDocumentId) {
-          void loadPageCache(targetDocumentId, pageNumber)
-          if (!/已取消/.test(message)) {
-            setTranslationError(message)
-          }
-        }
-      } finally {
-        setTranslatingPagesByDocId(prev => {
-          if (prev[targetDocumentId] !== pageNumber) return prev
-          const next = { ...prev }
-          delete next[targetDocumentId]
-          return next
-        })
-      }
-    },
-    [selectedDocumentId, layouts, loadPageCache, setDocTranslatingPage, handleTranslationCompleted, handleTranslationErrorToast, recordPageResult]
-  )
-
-  const setDocBatchQueue = useCallback((docId: string, progress: BatchQueueProgress | null): void => {
-    setBatchQueuesByDocId(prev => {
-      if (progress === null) {
-        if (!(docId in prev)) return prev
-        const next = { ...prev }
-        delete next[docId]
-        return next
-      }
-      return { ...prev, [docId]: progress }
-    })
-  }, [])
-
-  const analyzeStandalonePdfPage = useCallback(async (pdf: PDFDocumentProxy, pageNumber: number): Promise<PageLayoutResult | null> => {
-    if (pageNumber < 1 || pageNumber > pdf.numPages) return null
-    const pageObj = await pdf.getPage(pageNumber)
-    try {
-      const viewport = pageObj.getViewport({ scale: 1 })
-      const geometry: PageGeometry = {
-        pageNumber,
-        viewport,
-        outputScale: { x: 1, y: 1 }
-      }
-      const textContent = (await pageObj.getTextContent({ includeMarkedContent: true })) as Parameters<
-        typeof analyzePageLayout
-      >[0]
-      const operatorList = await pageObj.getOperatorList().catch(() => null)
-      const graphicHints = operatorList
-        ? extractPageGraphicHints(operatorList as unknown as PdfOperatorListLike, geometry)
-        : undefined
-      return analyzePageLayout(textContent, geometry, { graphicHints })
-    } finally {
-      if (!pageObj.destroyed) pageObj.cleanup()
-    }
-  }, [])
-
-  const handleCancelTranslation = useCallback((targetDocId?: string): void => {
-    const docId = targetDocId ?? selectedDocumentIdRef.current ?? undefined
-    if (docId) {
-      const token = batchAbortMapRef.current.get(docId)
-      if (token) token.aborted = true
-      setDocBatchQueue(docId, null)
-      setDocTranslatingPage(docId, null)
-    } else {
-      for (const token of batchAbortMapRef.current.values()) {
-        token.aborted = true
-      }
-      setBatchQueuesByDocId({})
-    }
-    void window.paperflow.cancelTranslation(docId).catch(() => {})
-  }, [setDocBatchQueue, setDocTranslatingPage])
+  const { handleTranslatePage, handleRetranslateBlock, retranslatingBlockKeys } = useManualTranslation({
+    actions: translationActions, documentId: selectedDocumentId, documentIdRef: selectedDocumentIdRef,
+    layoutsRef, translationsByPageRef, setTranslationsByPage, setTranslationError, loadPageCache
+  })
+  const handleCancelTranslation = useCallback(() => {
+    if (selectedDocumentIdRef.current) translationActions.cancel(selectedDocumentIdRef.current)
+  }, [translationActions])
 
   const handleEditBlockTranslation = useCallback(
     async (pageNumber: number, blockKey: string, sourceHash: string, translatedText: string): Promise<void> => {
@@ -1167,289 +1028,13 @@ export default function App(): React.JSX.Element {
     []
   )
 
-  const handleRetranslateBlock = useCallback(
-    async (pageNumber: number, blockKey: string): Promise<void> => {
-      const targetDocumentId = selectedDocumentId
-      if (!targetDocumentId) return
-      const input = buildSingleBlockTranslationInput(layoutsRef.current.get(pageNumber), blockKey)
-      if (!input) return
-
-      setTranslationError(null)
-      setRetranslatingBlockKeys(prev => {
-        const next = new Set(prev)
-        next.add(blockKey)
-        return next
-      })
-      try {
-        const context = buildPageTranslationContext(
-          layoutsRef.current,
-          pageNumber,
-          translationsByPageRef.current,
-          blockKey
-        )
-        const result = await window.paperflow.translatePage({
-          documentId: targetDocumentId,
-          pageNumber,
-          blocks: [input],
-          force: true,
-          ...(context ? { context } : {})
-        })
-        void handleTranslationCompleted(targetDocumentId, result)
-        if (selectedDocumentIdRef.current !== targetDocumentId) return
-        setTranslationsByPage(prev => mergePageTranslationRecords(prev, pageNumber, result.items))
-      } catch (err: unknown) {
-        const message = formatTranslationErrorMessage(err)
-        if (!/已取消/.test(message)) {
-          handleTranslationErrorToast(message)
-        }
-        if (selectedDocumentIdRef.current === targetDocumentId) {
-          if (!/已取消/.test(message)) {
-            setTranslationError(message)
-          }
-        }
-      } finally {
-        setRetranslatingBlockKeys(prev => {
-          const next = new Set(prev)
-          next.delete(blockKey)
-          return next
-        })
-      }
-    },
-    [selectedDocumentId, handleTranslationCompleted, handleTranslationErrorToast]
-  )
-
-  const handleTranslateBatch = useCallback(
-    async (
-      startPage: number,
-      options?: { rangeText?: string; skipReferences?: boolean; retry?: FailedPages }
-    ): Promise<void> => {
-      const targetDocumentId = selectedDocumentId
-      const totalPageCount = mirrorState.pageCount
-      if (!targetDocumentId || totalPageCount <= 0) return
-
-      const retry = options?.retry
-      const pagePlan = retry
-        ? Object.keys(retry).map(Number).filter(page => page >= 1 && page <= totalPageCount)
-        : parseBatchPageRange(options?.rangeText ?? '', totalPageCount, startPage)
-      if (pagePlan.length === 0) {
-        library.reportError(`页码范围无效，请输入 1-${totalPageCount} 之间的页码（如 1-5, 8）。`)
-        return
-      }
-
-      const prevToken = batchAbortMapRef.current.get(targetDocumentId)
-      if (prevToken) prevToken.aborted = true
-      const token = { aborted: false }
-      batchAbortMapRef.current.set(targetDocumentId, token)
-
-      let failures = 0
-      let firstError = ''
-      const totalPages = pagePlan.length
-      setBatchOptionsOpen(false)
-      setTranslationError(null)
-      setDocBatchQueue(targetDocumentId, {
-        currentPage: pagePlan[0],
-        completedPages: 0,
-        totalPages
-      })
-
-      let batchTranslatedPages = 0
-      let batchTranslatedBlocks = 0
-      let batchPromptTokens = 0
-      let batchCompletionTokens = 0
-      let batchTotalTokens = 0
-      let batchLatencyMs = 0
-      let lastBatchResult: TranslatePageResult | null = null
-      let skippedFromPage: number | null = null
-      let bgPdfHandle: { promise: Promise<PDFDocumentProxy>; destroy(): Promise<void> } | null = null
-      let bgPdfDoc: PDFDocumentProxy | null = null
-      const loopLayouts = new Map<number, PageLayoutResult>(
-        selectedDocumentIdRef.current === targetDocumentId ? layoutsRef.current : []
-      )
-      const loopTranslations = new Map<number, Map<string, TranslatedBlockRecord>>(
-        selectedDocumentIdRef.current === targetDocumentId ? translationsByPageRef.current : []
-      )
-
-      try {
-        for (let idx = 0; idx < pagePlan.length; idx += 1) {
-          const pageNumber = pagePlan[idx]
-          const skipReferences = retry?.[pageNumber]?.skipReferences ?? Boolean(options?.skipReferences)
-          if (token.aborted) break
-          setDocBatchQueue(targetDocumentId, {
-            currentPage: pageNumber,
-            completedPages: idx - failures,
-            totalPages
-          })
-
-          let layout: PageLayoutResult | undefined =
-            selectedDocumentIdRef.current === targetDocumentId ? layoutsRef.current.get(pageNumber) : undefined
-          if (!layout && selectedDocumentIdRef.current === targetDocumentId && analyzePageRef.current) {
-            const analyzed = await analyzePageRef.current(pageNumber)
-            if (analyzed) {
-              if (selectedDocumentIdRef.current === targetDocumentId) {
-                handlePageLayout(pageNumber, analyzed)
-              }
-              layout = analyzed
-            }
-          }
-          // 用户切换了当前阅读 PDF 时，在后台用独立 PDF.js 句柄提取剩余页，确保连续翻译不中断
-          if (!layout) {
-            if (!bgPdfDoc) {
-              const bytes = await window.paperflow.readPdfBytes(targetDocumentId)
-              bgPdfHandle = loadPdf(bytes)
-              bgPdfDoc = await bgPdfHandle.promise
-            }
-            const analyzedBg = await analyzeStandalonePdfPage(bgPdfDoc, pageNumber)
-            if (analyzedBg) {
-              layout = analyzedBg
-            }
-          }
-          if (layout) loopLayouts.set(pageNumber, layout)
-          if (token.aborted) break
-
-          let allBlocks = buildPageTranslationInputs(layout)
-          if (skipReferences && pageNumber > 1 && allBlocks.length > 0) {
-            const refHeadingIdx = findReferencesHeadingBlockIndex(
-              allBlocks.map(b => ({ kind: b.kind, text: b.sourceText }))
-            )
-            if (refHeadingIdx >= 0) {
-              if (!retry) skippedFromPage = pageNumber
-              allBlocks = allBlocks.slice(0, refHeadingIdx)
-            }
-          }
-          if (allBlocks.length === 0) {
-            if (skippedFromPage !== null) break
-            continue
-          }
-
-          let pageMap =
-            selectedDocumentIdRef.current === targetDocumentId ? translationsByPageRef.current.get(pageNumber) : undefined
-          if (!pageMap || pageMap.size < allBlocks.length) {
-            const cachedRows = await window.paperflow
-              .getPageTranslations(targetDocumentId, pageNumber)
-              .catch(() => [] as TranslatedBlockRecord[])
-            if (cachedRows.length > 0) {
-              const merged = new Map(pageMap ?? [])
-              for (const row of cachedRows) merged.set(row.blockId, row)
-              pageMap = merged
-              if (selectedDocumentIdRef.current === targetDocumentId) {
-                setTranslationsByPage(prev => mergePageTranslationRecords(prev, pageNumber, cachedRows))
-              }
-            }
-          }
-          if (token.aborted) break
-          if (pageMap) loopTranslations.set(pageNumber, pageMap)
-
-          const allCached = allBlocks.every(block =>
-            isUsableTranslation(pageMap?.get(block.blockId), block.sourceHash, block.sourceText)
-          )
-          if (!allCached) {
-            setDocTranslatingPage(targetDocumentId, pageNumber)
-            const context = buildPageTranslationContext(loopLayouts, pageNumber, loopTranslations)
-            let result: TranslatePageResult
-            try {
-              result = await window.paperflow.translatePage({
-                documentId: targetDocumentId,
-                pageNumber,
-                blocks: allBlocks,
-                force: false,
-                ...(context ? { context } : {})
-              })
-            } catch (err) {
-              const message = formatTranslationErrorMessage(err)
-              if (token.aborted || /已取消/.test(message)) break
-              recordPageResult(targetDocumentId, pageNumber, { skipReferences, message })
-              failures++
-              firstError ||= message
-              if (!canContinueAfterPageFailure(message)) {
-                handleTranslationErrorToast(message)
-                firstError = message
-                break
-              }
-              if (skippedFromPage !== null) break
-              continue
-            }
-            if (token.aborted) break
-            const updatedPageMap = new Map(loopTranslations.get(pageNumber) ?? [])
-            for (const row of result.items) updatedPageMap.set(row.blockId, row)
-            loopTranslations.set(pageNumber, updatedPageMap)
-            if (result.translatedCount > 0) {
-              batchTranslatedPages += 1
-              batchTranslatedBlocks += result.translatedCount
-              batchPromptTokens += result.usage?.promptTokens ?? 0
-              batchCompletionTokens += result.usage?.completionTokens ?? 0
-              batchTotalTokens += result.usage?.totalTokens ?? 0
-              batchLatencyMs += result.latencyMs ?? 0
-              lastBatchResult = result
-            }
-            if (selectedDocumentIdRef.current === targetDocumentId) {
-              setTranslationsByPage(prev => mergePageTranslationRecords(prev, pageNumber, result.items))
-            }
-          }
-
-          recordPageResult(targetDocumentId, pageNumber, null)
-          if (skippedFromPage !== null) {
-            break
-          }
-        }
-        if (token.aborted) return
-        if (lastBatchResult && batchTranslatedPages > 0) {
-          const aggregated: TranslatePageResult = {
-            ...lastBatchResult,
-            translatedCount: batchTranslatedBlocks,
-            latencyMs: batchLatencyMs,
-            ...(batchTotalTokens > 0
-              ? {
-                  usage: {
-                    promptTokens: batchPromptTokens,
-                    completionTokens: batchCompletionTokens,
-                    totalTokens: batchTotalTokens
-                  }
-                }
-              : {})
-          }
-          void handleTranslationCompleted(targetDocumentId, aggregated, {
-            pageCountOverride: batchTranslatedPages > 1 ? batchTranslatedPages : undefined
-          })
-        }
-        if (failures && selectedDocumentIdRef.current === targetDocumentId) {
-          setTranslationError(`${failures} 页翻译失败，可在「连续译」菜单重试。\n${firstError}`)
-        } else if (retry && !failures && selectedDocumentIdRef.current === targetDocumentId) {
-          library.reportNotice('失败页已重新处理。')
-        } else if (!failures && skippedFromPage !== null) {
-          library.reportNotice(`连续翻译已完成（已自动跳过自第 ${skippedFromPage} 页起的参考文献页）。`)
-        }
-      } catch (err: unknown) {
-        const message = formatTranslationErrorMessage(err)
-        if (!/已取消/.test(message)) {
-          handleTranslationErrorToast(message)
-        }
-        if (selectedDocumentIdRef.current === targetDocumentId && !/已取消/.test(message)) {
-          setTranslationError(message)
-        }
-      } finally {
-        if (bgPdfHandle) {
-          await bgPdfHandle.destroy().catch(() => {})
-        }
-        if (batchAbortMapRef.current.get(targetDocumentId) === token) {
-          batchAbortMapRef.current.delete(targetDocumentId)
-          setDocBatchQueue(targetDocumentId, null)
-          setDocTranslatingPage(targetDocumentId, null)
-        }
-      }
-    },
-    [
-      selectedDocumentId,
-      mirrorState.pageCount,
-      library,
-      setDocBatchQueue,
-      handlePageLayout,
-      analyzeStandalonePdfPage,
-      setDocTranslatingPage,
-      recordPageResult,
-      handleTranslationCompleted,
-      handleTranslationErrorToast
-    ]
-  )
+  const handleTranslateBatch = useBatchTranslation({
+    selectedDocumentId, totalPageCount: mirrorState.pageCount, selectedDocumentIdRef, layoutsRef,
+    translationsByPageRef, analyzePageRef, handlePageLayout, setTranslationsByPage, setTranslationError,
+    setBatchOptionsOpen, handleTranslationCompleted, handleTranslationErrorToast,
+    reportNotice: library.reportNotice, reportError: library.reportError,
+    jobs, setDocBatchQueue, setDocTranslatingPage, recordPageResult
+  })
 
   const handleExportTranslationDocument = useCallback(
     async (format: TranslationExportFormat): Promise<void> => {
@@ -1457,8 +1042,7 @@ export default function App(): React.JSX.Element {
       if (!targetDoc || exportingTranslation) return
       setTranslationExportOpen(false)
       setExportingTranslation(true)
-      let bgPdfHandle: { promise: Promise<PDFDocumentProxy>; destroy(): Promise<void> } | null = null
-      let bgPdfDoc: PDFDocumentProxy | null = null
+      const background = createBackgroundPdf(targetDoc.id)
       try {
         const cachedPages = await window.paperflow.listDocumentTranslations(targetDoc.id)
         const totalTranslated = cachedPages.reduce((sum, page) => sum + page.items.length, 0)
@@ -1475,12 +1059,7 @@ export default function App(): React.JSX.Element {
             layout = (await analyzePageRef.current(cachedPage.pageNumber)) ?? undefined
           }
           if (!layout) {
-            if (!bgPdfDoc) {
-              const bytes = await window.paperflow.readPdfBytes(targetDoc.id)
-              bgPdfHandle = loadPdf(bytes)
-              bgPdfDoc = await bgPdfHandle.promise
-            }
-            layout = (await analyzeStandalonePdfPage(bgPdfDoc, cachedPage.pageNumber)) ?? undefined
+            layout = (await background.analyze(cachedPage.pageNumber)) ?? undefined
           }
 
           const byBlockId = new Map(cachedPage.items.map(item => [item.blockId, item]))
@@ -1531,13 +1110,11 @@ export default function App(): React.JSX.Element {
       } catch (err: unknown) {
         library.reportError(err instanceof Error ? err.message : '导出译文失败，请重试。')
       } finally {
-        if (bgPdfHandle) {
-          await bgPdfHandle.destroy().catch(() => {})
-        }
+        await background.destroy()
         setExportingTranslation(false)
       }
     },
-    [library, exportingTranslation, analyzeStandalonePdfPage]
+    [library, exportingTranslation]
   )
 
   useEffect(() => {
@@ -1566,6 +1143,9 @@ export default function App(): React.JSX.Element {
     let cancelled = false
     const timer = window.setTimeout(() => {
       if (cancelled || selectedDocumentIdRef.current !== selectedDocumentId) return
+      const key = 'prefetch:' + nextPage
+      const signal = jobs.begin(selectedDocumentId, key)
+      if (!signal) return
       prefetchedPagesRef.current.add(prefetchKey)
       void (async () => {
         let nextLayout = layoutsRef.current.get(nextPage)
@@ -1576,7 +1156,7 @@ export default function App(): React.JSX.Element {
             nextLayout = analyzed
           }
         }
-        if (cancelled || selectedDocumentIdRef.current !== selectedDocumentId || !nextLayout) return
+        if (signal.aborted || cancelled || selectedDocumentIdRef.current !== selectedDocumentId || !nextLayout) return
         const blocks = buildPageTranslationInputs(nextLayout)
         if (blocks.length === 0) return
 
@@ -1587,7 +1167,7 @@ export default function App(): React.JSX.Element {
         const allCached = blocks.every(block =>
           isUsableTranslation(cachedById.get(block.blockId), block.sourceHash, block.sourceText)
         )
-        if (allCached || cancelled || selectedDocumentIdRef.current !== selectedDocumentId) return
+        if (signal.aborted || allCached || cancelled || selectedDocumentIdRef.current !== selectedDocumentId) return
 
         const context = buildPageTranslationContext(
           layoutsRef.current,
@@ -1603,10 +1183,10 @@ export default function App(): React.JSX.Element {
             ...(context ? { context } : {})
           })
           .catch(() => null)
-        if (!result || cancelled || selectedDocumentIdRef.current !== selectedDocumentId) return
+        if (signal.aborted || !result || cancelled || selectedDocumentIdRef.current !== selectedDocumentId) return
         setTranslationsByPage(prev => mergePageTranslationRecords(prev, nextPage, result.items))
         void handleTranslationCompleted(selectedDocumentId, result, { suppressToast: true })
-      })()
+      })().finally(() => jobs.finish(selectedDocumentId, signal, key))
     }, 900)
 
     return () => {
@@ -1625,7 +1205,8 @@ export default function App(): React.JSX.Element {
     layouts,
     translationsByPage,
     handlePageLayout,
-    handleTranslationCompleted
+    handleTranslationCompleted,
+    jobs
   ])
 
   // 用户主动打开原译双栏后，为尚无译文的非中文文献预译前两页。
@@ -1667,10 +1248,6 @@ export default function App(): React.JSX.Element {
     autoTranslateInFlightRef.current.add(targetDocId)
 
     void (async () => {
-      let bgPdfHandle: { promise: Promise<PDFDocumentProxy>; destroy(): Promise<void> } | null = null
-      let bgPdfDoc: PDFDocumentProxy | null = null
-      let ownedToken: { aborted: boolean } | null = null
-
       try {
         const existingPages = await window.paperflow.listDocumentTranslations(targetDocId)
         const hasAnyTranslated = existingPages.some(page =>
@@ -1745,141 +1322,11 @@ export default function App(): React.JSX.Element {
         }
 
         setUnconfiguredPrompt(curr => (curr?.documentId === targetDocId ? null : curr))
-        const targetPages = totalPageCount >= 2 ? [1, 2] : [1]
-        if (batchAbortMapRef.current.has(targetDocId)) return
-        ownedToken = { aborted: false }
-        batchAbortMapRef.current.set(targetDocId, ownedToken)
-        setDocBatchQueue(targetDocId, {
-          currentPage: targetPages[0],
-          completedPages: 0,
-          totalPages: targetPages.length
-        })
-
-        let translatedPages = 0
-        let translatedBlocks = 0
-        let promptTokens = 0
-        let completionTokens = 0
-        let totalTokens = 0
-        let latencyMs = 0
-        let lastResult: TranslatePageResult | null = null
-        const preLayouts = new Map<number, PageLayoutResult>(
-          selectedDocumentIdRef.current === targetDocId ? layoutsRef.current : []
-        )
-        if (page1Layout) preLayouts.set(1, page1Layout)
-        if (page2Layout) preLayouts.set(2, page2Layout)
-        const preTranslations = new Map<number, Map<string, TranslatedBlockRecord>>(
-          selectedDocumentIdRef.current === targetDocId ? translationsByPageRef.current : []
-        )
-
-        for (let idx = 0; idx < targetPages.length; idx += 1) {
-          const pageNumber = targetPages[idx]
-          if (ownedToken.aborted || !stillRequested()) break
-          setDocBatchQueue(targetDocId, {
-            currentPage: pageNumber,
-            completedPages: idx,
-            totalPages: targetPages.length
-          })
-
-          let layout: PageLayoutResult | null =
-            pageNumber === 1
-              ? page1Layout
-              : pageNumber === 2 && page2Layout
-                ? page2Layout
-                : selectedDocumentIdRef.current === targetDocId
-                  ? layoutsRef.current.get(pageNumber) ?? null
-                  : null
-
-          if (!layout && selectedDocumentIdRef.current === targetDocId && analyzePageRef.current) {
-            const analyzed = await analyzePageRef.current(pageNumber).catch(() => null)
-            if (analyzed && selectedDocumentIdRef.current === targetDocId) {
-              handlePageLayout(pageNumber, analyzed)
-            }
-            layout = analyzed
-          }
-          if (!layout) {
-            if (!bgPdfDoc) {
-              const bytes = await window.paperflow.readPdfBytes(targetDocId)
-              bgPdfHandle = loadPdf(bytes)
-              bgPdfDoc = await bgPdfHandle.promise
-            }
-            layout = await analyzeStandalonePdfPage(bgPdfDoc, pageNumber)
-          }
-          if (ownedToken.aborted || !stillRequested() || !layout) continue
-          preLayouts.set(pageNumber, layout)
-
-          const allBlocks = buildPageTranslationInputs(layout)
-          if (allBlocks.length === 0) continue
-
-          let pageMap =
-            selectedDocumentIdRef.current === targetDocId
-              ? translationsByPageRef.current.get(pageNumber)
-              : undefined
-          if (!pageMap || pageMap.size < allBlocks.length) {
-            const cachedRows = await window.paperflow
-              .getPageTranslations(targetDocId, pageNumber)
-              .catch(() => [] as TranslatedBlockRecord[])
-            if (cachedRows.length > 0) {
-              const merged = new Map(pageMap ?? [])
-              for (const row of cachedRows) merged.set(row.blockId, row)
-              pageMap = merged
-              if (selectedDocumentIdRef.current === targetDocId) {
-                setTranslationsByPage(prev => mergePageTranslationRecords(prev, pageNumber, cachedRows))
-              }
-            }
-          }
-          if (pageMap) preTranslations.set(pageNumber, pageMap)
-
-          const allCached = allBlocks.every(block =>
-            isUsableTranslation(pageMap?.get(block.blockId), block.sourceHash, block.sourceText)
-          )
-          if (allCached || ownedToken.aborted || !stillRequested()) continue
-
-          setDocTranslatingPage(targetDocId, pageNumber)
-          const context = buildPageTranslationContext(preLayouts, pageNumber, preTranslations)
-          const result = await window.paperflow.translatePage({
-            documentId: targetDocId,
-            pageNumber,
-            blocks: allBlocks,
-            force: false,
-            ...(context ? { context } : {})
-          })
-          const updatedPreMap = new Map(preTranslations.get(pageNumber) ?? [])
-          for (const row of result.items) updatedPreMap.set(row.blockId, row)
-          preTranslations.set(pageNumber, updatedPreMap)
-          if (result.translatedCount > 0) {
-            translatedPages += 1
-            translatedBlocks += result.translatedCount
-            promptTokens += result.usage?.promptTokens ?? 0
-            completionTokens += result.usage?.completionTokens ?? 0
-            totalTokens += result.usage?.totalTokens ?? 0
-            latencyMs += result.latencyMs ?? 0
-            lastResult = result
-          }
-          if (selectedDocumentIdRef.current === targetDocId) {
-            setTranslationsByPage(prev => mergePageTranslationRecords(prev, pageNumber, result.items))
-          }
-        }
-
-        if (lastResult && translatedPages > 0 && !ownedToken.aborted) {
-          const aggregated: TranslatePageResult = {
-            ...lastResult,
-            translatedCount: translatedBlocks,
-            latencyMs,
-            ...(totalTokens > 0
-              ? {
-                  usage: {
-                    promptTokens,
-                    completionTokens,
-                    totalTokens
-                  }
-                }
-              : {})
-          }
-          void handleTranslationCompleted(targetDocId, aggregated, {
-            pageCountOverride: translatedPages > 1 ? translatedPages : undefined
-          })
-        }
+        const previewLayouts = new Map([[1, page1Layout]])
+        if (page2Layout) previewLayouts.set(2, page2Layout)
+        await handleTranslateBatch(1, { preview: { layouts: previewLayouts, stillRequested } })
       } catch (err: unknown) {
+        if (!stillRequested()) return
         const message = formatTranslationErrorMessage(err)
         if (!/已取消/.test(message)) {
           handleTranslationErrorToast(message)
@@ -1888,14 +1335,6 @@ export default function App(): React.JSX.Element {
           }
         }
       } finally {
-        if (bgPdfHandle) {
-          await bgPdfHandle.destroy().catch(() => {})
-        }
-        if (ownedToken && batchAbortMapRef.current.get(targetDocId) === ownedToken) {
-          batchAbortMapRef.current.delete(targetDocId)
-          setDocBatchQueue(targetDocId, null)
-          setDocTranslatingPage(targetDocId, null)
-        }
         autoTranslateInFlightRef.current.delete(targetDocId)
       }
     })()
@@ -1909,10 +1348,7 @@ export default function App(): React.JSX.Element {
     autoTranslateRetryTick,
     failedPages,
     handlePageLayout,
-    analyzeStandalonePdfPage,
-    setDocBatchQueue,
-    setDocTranslatingPage,
-    handleTranslationCompleted,
+    handleTranslateBatch,
     handleTranslationErrorToast,
     isCompareModeRef
   ])
@@ -3462,19 +2898,19 @@ export default function App(): React.JSX.Element {
 
   const handleDiscardTemporaryDocument = useCallback(
     async (documentId: string): Promise<void> => {
-      void window.paperflow.cancelTranslation(documentId).catch(() => {})
+      translationActions.cancel(documentId)
       if (openTabIds.includes(documentId) || resolvedPanes.some(p => p.document.id === documentId)) {
         handleCloseTab(documentId)
       }
       await library.deleteDocument(documentId, true)
     },
-    [handleCloseTab, library, openTabIds, resolvedPanes]
+    [handleCloseTab, library, openTabIds, resolvedPanes, translationActions]
   )
 
   const handleClearTemporaryDocuments = useCallback(async (): Promise<number> => {
     const tempIds = library.temporaryDocuments.map(doc => doc.id)
     for (const tempId of tempIds) {
-      void window.paperflow.cancelTranslation(tempId).catch(() => {})
+      translationActions.cancel(tempId)
     }
     const tempIdSet = new Set(tempIds)
     const remainingTabs = openTabIds.filter(id => !tempIdSet.has(id))
@@ -3494,7 +2930,7 @@ export default function App(): React.JSX.Element {
       }
     }
     return library.clearTemporaryDocuments()
-  }, [library, openTabIds, resolvedPanes, setOpenTabIds, setSplitPanes])
+  }, [library, openTabIds, resolvedPanes, setOpenTabIds, setSplitPanes, translationActions])
 
   const handleAutoDetectTitle = useCallback(
     async (doc: DocumentRecord): Promise<void> => {
@@ -4906,11 +4342,7 @@ export default function App(): React.JSX.Element {
                   translationRevision={translationRevision}
                   activeTranslatingPage={translatingPagesByDocId[item.document.id] ?? null}
                   shortcuts={shortcuts}
-                  onTranslatingPageChange={setDocTranslatingPage}
-                  onTranslationComplete={(docId, result) => {
-                    void handleTranslationCompleted(docId, result)
-                  }}
-                  onTranslationError={(_docId, message) => handleTranslationErrorToast(message)}
+                  translationActions={translationActions}
                   onAnalyzedPageLayout={(docId, pageNum, layout) => {
                     ragIndexerRef.current.indexAnalyzedPage(docId, pageNum, layout)
                   }}
@@ -5274,13 +4706,15 @@ export default function App(): React.JSX.Element {
             }
           }
         }}
-        onDocumentCacheCleared={() => {
-          queriedCachePagesRef.current.clear()
-          setTranslationsByPage(new Map())
-          setTranslationRevision(r => r + 1)
-          if (activeDocumentId) {
-            setDocTranslatingPage(activeDocumentId, null)
+        onDocumentCacheCleared={docId => {
+          forgetTranslation(docId)
+          if (autoTranslateRequestedDocumentRef.current === docId) autoTranslateRequestedDocumentRef.current = null
+          if (selectedDocumentIdRef.current === docId) {
+            queriedCachePagesRef.current.clear()
+            setTranslationsByPage(new Map())
+            setTranslationError(null)
           }
+          setTranslationRevision(r => r + 1)
         }}
       />
       <WebPdfModal

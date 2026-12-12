@@ -419,7 +419,7 @@ export function registerIpc(
     })
     handle(CHANNELS.cancelTranslation, (_window, args) => {
       const parsed = cancelTranslationArgsSchema.parse(args)
-      translations.cancel(parsed[0])
+      translations.cancelPageTranslations(parsed[0])
     })
     handle(CHANNELS.clearDocumentTranslations, (_window, args) => {
       const [documentId] = documentIdArgsSchema.parse(args)

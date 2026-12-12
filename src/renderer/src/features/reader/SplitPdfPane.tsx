@@ -1,3 +1,4 @@
+import type { TranslationActions } from '../translation/translation-jobs'
 import {
   useCallback,
   useEffect,
@@ -14,7 +15,6 @@ import type {
   AiMessageCitation,
   AnnotationRecord,
   DocumentRecord,
-  TranslatePageResult
 } from '../../../../shared/contracts'
 import type { ShortcutMap } from '../study/shortcuts'
 import { LockIcon, TranslationPanel } from '../translation/TranslationPanel'
@@ -139,9 +139,7 @@ export interface SplitPdfPaneProps {
   translationRevision: number
   activeTranslatingPage?: number | null
   shortcuts?: ShortcutMap
-  onTranslatingPageChange?(docId: string, pageNumber: number | null): void
-  onTranslationComplete?(docId: string, result: TranslatePageResult): void
-  onTranslationError?(docId: string, message: string): void
+  translationActions: TranslationActions
   onAnalyzedPageLayout?(documentId: string, pageNumber: number, layout: PageLayoutResult): void
   toolbarActionsRef: MutableRefObject<ReaderToolbarActions | null>
   extractPageTextRef: MutableRefObject<((pageNumber: number) => Promise<string | null>) | null>
@@ -202,9 +200,7 @@ export function SplitPdfPane({
   translationRevision,
   activeTranslatingPage = null,
   shortcuts,
-  onTranslatingPageChange,
-  onTranslationComplete,
-  onTranslationError,
+  translationActions,
   onAnalyzedPageLayout,
   toolbarActionsRef,
   extractPageTextRef,
@@ -254,9 +250,7 @@ export function SplitPdfPane({
     viewMode: paneViewMode,
     translationRevision,
     externalTranslatingPage: activeTranslatingPage,
-    onTranslatingPageChange,
-    onTranslationComplete,
-    onTranslationError,
+    translationActions,
     onRightDrivingLeft: () => cancelNavigationRef.current?.(),
     onAnalyzedPageLayout,
     analyzePage: page => analyzePageRef.current?.(page) ?? Promise.resolve(null),

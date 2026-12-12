@@ -89,6 +89,72 @@ test('合成论文在检索期间取消对话后不会继续发出模型请求',
   }
 })
 
+test.each(['停止翻译', '清空译文', '取消整篇任务'])('合成论文对话与翻译隔离：%s', async action => {
+  const db = new LibraryDatabase(dbPath)
+  const docId = insertSampleDocument(db)
+  const fetchImpl = vi.fn<typeof fetch>(async () =>
+    Response.json({ choices: [{ message: { content: '合成对话成功' } }] })
+  )
+  const service = new TranslationService({ database: db, safeStorage: fakeSafeStorage, fetchImpl })
+  try {
+    const pending = service.chat({
+      requestId: 'synthetic-chat',
+      sessionKey: `doc:${docId}`,
+      scope: 'all-open',
+      question: '合成测试',
+      contexts: [{ documentId: docId, title: 'Synthetic paper', excerpt: 'Synthetic passage' }]
+    })
+    if (action === '取消整篇任务') {
+      service.cancel(docId)
+      await expect(pending).rejects.toThrow(/取消/)
+      expect(fetchImpl).not.toHaveBeenCalled()
+    } else {
+      if (action === '停止翻译') service.cancelPageTranslations(docId)
+      else service.clearDocumentTranslations(docId)
+      await expect(pending).resolves.toMatchObject({ assistantMessage: { content: '合成对话成功' } })
+    }
+  } finally {
+    service.cancelAll()
+    db.close()
+  }
+})
+
+test.each(['批量请求', '单块重试'])('合成译文取消后，迟到响应不能覆盖新译文：%s', async stage => {
+  const db = new LibraryDatabase(dbPath)
+  const docId = insertSampleDocument(db)
+  const reply = (text: string): Response => {
+    const content = JSON.stringify({ translations: [{ id: 'blk-1', text }] })
+    return Response.json({ choices: [{ message: { content } }] })
+  }
+  // 模拟不响应 abort 的后端，故意在新请求完成后才返回旧结果。
+  let finishOld!: (value: Response) => void
+  const oldResponse = new Promise<Response>(resolve => { finishOld = resolve })
+  const fetchImpl = vi.fn<typeof fetch>()
+  if (stage === '单块重试') fetchImpl.mockResolvedValueOnce(reply('遗漏公式'))
+  fetchImpl.mockReturnValueOnce(oldResponse).mockResolvedValueOnce(reply('新译文 ⟪M1⟫。'))
+  const service = new TranslationService({ database: db, safeStorage: fakeSafeStorage, fetchImpl })
+  try {
+    const input = {
+      documentId: docId, pageNumber: 1,
+      blocks: [{ blockId: 'blk-1', kind: 'paragraph' as const, sourceText: 'Study ⟪M1⟫.', sourceHash: '2222222222222222' }]
+    }
+    const progress = vi.fn()
+    const stale = service.translatePage(input, progress)
+    await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(stage === '单块重试' ? 2 : 1))
+    if (stage === '单块重试') service.clearDocumentTranslations(docId)
+    else service.cancelPageTranslations(docId)
+    const fresh = await service.translatePage(input)
+    expect(fresh.items[0].translatedText).toBe('新译文 ⟪M1⟫。')
+    finishOld(reply('旧译文 ⟪M1⟫。'))
+    await expect(stale).rejects.toThrow(/取消/)
+    expect(progress).not.toHaveBeenCalled()
+    expect(service.getPageTranslations(docId, 1)[0].translatedText).toBe('新译文 ⟪M1⟫。')
+  } finally {
+    service.cancelAll()
+    db.close()
+  }
+})
+
 describe('SQLite v1 -> v2 无损迁移与缓存级联', () => {
   test('从 user_version=1 老库无损升级到 2，保留原文献与进度并创建翻译缓存表', () => {
     const raw = new Database(dbPath)
