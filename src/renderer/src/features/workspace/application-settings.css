@@ -1,6 +1,8 @@
-.app-header .app-header__settings-btn {
+.app-header .app-header__nav-group .app-header__settings-btn {
+  display: inline-flex;
+  align-items: center;
   justify-content: center;
-  width: 29px;
+  width: 26px;
   padding: 0;
 }
 
@@ -143,29 +145,6 @@ button.app-settings__primary:hover:enabled {
   flex-shrink: 0;
   background: var(--pf-bg-sidebar);
   border-top-color: var(--pf-border);
-}
-
-.application-update-notice {
-  position: fixed;
-  z-index: 80;
-  top: 52px;
-  right: 16px;
-  width: min(340px, calc(100vw - 32px));
-  padding: 12px;
-  border: 1px solid var(--pf-border-strong);
-  border-radius: var(--pf-radius-lg);
-  background: var(--pf-bg-surface);
-  color: var(--pf-text);
-  box-shadow: var(--pf-shadow-md);
-  font-size: 13px;
-}
-
-.application-update-notice__header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 8px;
 }
 
 @media (max-width: 540px) {

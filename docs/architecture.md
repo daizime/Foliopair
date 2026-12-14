@@ -1,6 +1,6 @@
 # Foliopair 架构说明
 
-> v0.2.2 保留 `org.paperflow.desktop`、`window.paperflow` 及旧版数据库、备份的迁移入口。新增数据目录迁移、按需更新、临时阅读、隔离验证标签页、文献片段索引与引用回跳。
+> v0.3.0 保留 `org.paperflow.desktop`、`window.paperflow` 及旧版数据库、备份的迁移入口。在完成主进程域解耦、前端工作区/翻译队列剥离与大文档资源上限收口的同时，提供数据目录迁移、按需更新、临时阅读、隔离验证标签页、文献片段索引与引用回跳。
 
 本说明记录 Foliopair 当前版本的进程与模块、安全边界、IPC 业务契约、本地存储与阅读器生命周期，并保留 T01–T08 沉淀的选区与坐标边界。构建、实机与打包验收以 `implementation-notes.md` 和 `verification/summary.md` 的实际命令和结果为准。
 
@@ -55,8 +55,8 @@ flowchart LR
 | `src/renderer/validation.ts` | 调用 PDF.js，逐页获取操作列表，报告页数/友好错误 |
 | `src/renderer/src/App.tsx` | 组装文献库、阅读器、翻译与学习工具，协调三视图切换、译文缓存预加载、跨栏交互和工作区文件拖入 |
 | `features/workspace/useWorkspacePanes.ts` · `useLibraryWidth.ts` · `workspace-storage.ts` | 管理标签、分栏、拖动宽度与布局恢复。沿用 `paperflow:open-tabs` 和 `paperflow:split-panes`，过滤异常记录并保留同一篇文献的不同栏位 |
-| `src/renderer/src/features/workspace/` | 顶栏（视图切换、引擎胶囊、科研向导、应用设置齿轮）、标签页栏、用量提示、统一设置弹窗（数据存储 / 快捷键 / 软件更新）与启动更新悬浮提示 |
-| `src/renderer/src/features/library/` · `onboarding/` | 文献列表、多级分类树、批量整理、内联重命名、跨库检索、学术检索弹窗与首次科研向导 |
+| `src/renderer/src/features/workspace/` | 顶栏（左侧工作区导航与收起态设置回退、居中阅读工具组、右侧引擎胶囊 / AI 对话 / 阅读主题）、标签页栏、用量提示与统一设置弹窗（数据存储 / 网页与临时阅览 / 快捷键 / 软件更新） |
+| `src/renderer/src/features/library/` · `onboarding/` | 文献列表、多级分类树、分类文献栏底部提示胶囊槽、左侧栏独立底脚栏（左：应用设置，右：按需更新提示胶囊）、批量整理、内联重命名、跨库检索、学术检索弹窗与首次科研向导 |
 | `src/renderer/src/features/reader/` | PDF 生命周期、Canvas/TextLayer 与 `ImageBitmap` 底图快照回传、目录抽屉、惰性全文搜索、`Ctrl+滚轮`/快捷键、白边裁剪、多栏版面分析与底色采样、跨页/旋转连选 SVG、多篇分栏与 `forced-colors` 适配 |
 | `src/renderer/src/features/translation/` | 原页底图 + 原位覆写译文层、逐句双向对齐（`sentence-alignment.ts`）、跨页/跨批上下文（`translation-context.ts`）、后台连续翻译、引擎设置弹窗、用量与余额展示、双向同步滚动（`scroll-sync.ts`、`useDualScrollSync.ts`） |
 | `src/renderer/src/features/study/` | AI 对话悬浮窗/抽屉、划句伴读条、高亮批注抽屉、图表速览、引用弹窗、快捷键面板、学术技能与 `.pptx` 预览 |

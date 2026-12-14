@@ -4,10 +4,32 @@
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-14
+
+### 架构升级与资源治理
+
+- **主进程按业务域解耦**：将 `src/main/ipc/index.ts` 拆分为 `application`、`library`、`translation`、`literature`、`exports` 五个域模块并统一受信来源校验与同步/异步 Zod 错误边界；从 `translation-service.ts` 拆出独立 `src/main/services/ai/`（提示词、输出解析、本机 CLI 发现与受控执行、进程树清理）；从 `database.ts` 拆出 `database/migrations.ts`、`library-search.ts` 与 `document-tags.ts`。
+- **渲染层工作区与翻译队列剥离**：从 `App.tsx` 抽出面板布局与标签恢复（`useWorkspacePanes`、`useLibraryWidth`、`workspace-storage`）以及跨主/副栏共享的翻译任务队列与批处理调度（`useTranslationJobs`、`useBatchTranslation`、`useManualTranslation`、`background-pdf`）。
+- **跨 IPC 结构化页面翻译错误**：新增 `src/shared/translation-failure.ts`，通过普通对象传递 `INVALID_CONTENT` / `CANCELLED` 失败码，连续译不再依赖错误文案猜测继续或暂停。
+- **大文档内存上限与并发防脏写**：600 页长文档改为滚动容器共享单组 `IntersectionObserver`（`page-visibility.ts`），退出双栏或进入分屏主动释放译文 `ImageBitmap` 与底图 canvas；删除文献时通过 `DocumentWrites` 与 RAG 生命周期门卫同步退场在途进度保存与索引写入。
+
+### 界面与交互体验
+
+- **左侧栏独立底脚栏与顶栏精简**：将「应用设置」移至左侧文献库最底端独立底脚栏最左侧（收起文献库时在顶栏左侧导航组临时提供唯一回退入口）；顶栏右侧精简重排为「翻译引擎胶囊 → AI 对话 → 阅读主题」。
+- **按需更新提示胶囊**：仅在左侧栏底脚栏最右侧按需显示低饱和「更新 vX.Y.Z」胶囊（点击跳转「应用设置 → 软件更新」，点 `×` 可忽略当前版本；无新版时不渲染），并移除原全屏右上角独立更新悬浮卡片。
+- **文献栏底部导入提示胶囊与三主题配色**：导入/操作提示胶囊迁入分类文献栏底部并撑满宽度，彻底消除对下方「当前查看」首篇文献悬停收藏/标签按钮的遮挡；同步补齐明亮、护眼（Sepia）与深色（Dark）三套主题胶囊配色。
+
+### 阅读、安全与打包增强
+
 - 新增「连续译」失败页重试、文献库批注和译文来源筛选、最近阅读排序与工作台入口。
 - 改进文内跨行短语匹配、全文搜索局部失败提示、纯译文快捷键与跨文献跳转。
-- 新旧库冲突、文献库非空且数据库为零字节时停止启动。清理迁移源文件前复核目标文献。
-- 更新检查拒绝冲突的校验摘要，逐跳核对下载地址并确认最终响应。新增强制签名构建命令及跨平台 Debian 包封装路径。
+- 新旧库冲突、文献库非空且数据库为零字节时停止启动；清理迁移源文件前复核目标文献。
+- 更新检查拒绝冲突的校验摘要，逐跳核对下载地址并确认最终响应；新增强制签名构建命令及跨平台 Debian `.deb` 封装路径。
+
+### 兼容性与校验
+
+- 沿用 SQLite `user_version = 9`、`org.paperflow.desktop`、`window.paperflow` 与既有文献目录，支持从 `v0.2.x` 平滑升级；建议升级前先导出便携 `.zip` 备份。
+- 对应发行包与校验摘要以 `SHA256SUMS-v0.3.0.txt` 为准。
 
 ## [0.2.2] - 2026-12-12
 

@@ -126,7 +126,7 @@ import {
 } from './features/translation/sentence-centering'
 import { WorkspaceHeader, type ReadingTheme } from './features/workspace/WorkspaceHeader'
 import { ApplicationSettings, type ApplicationSettingsSection } from './features/workspace/ApplicationSettings'
-import { ApplicationUpdateNotice, ApplicationUpdateSettings, useApplicationUpdate } from './features/workspace/ApplicationUpdate'
+import { ApplicationUpdateSettings, useApplicationUpdate } from './features/workspace/ApplicationUpdate'
 import { EmptyReaderStage } from './features/workspace/EmptyReaderStage'
 import { EmbeddedWebPane } from './features/workspace/EmbeddedWebPane'
 import { WorkspaceTabsBar, type ReaderViewMode } from './features/workspace/WorkspaceTabsBar'
@@ -3998,6 +3998,10 @@ export default function App(): React.JSX.Element {
             library.dismissNotice()
           }}
           onReportError={library.reportError}
+          sidebarCollapsed={libraryCollapsed}
+          appSettingsOpen={Boolean(appSettingsSection)}
+          onOpenAppSettings={section => setAppSettingsSection(section ?? 'storage')}
+          appUpdate={appUpdate}
         />
         {!libraryCollapsed ? (
           <div
@@ -4763,7 +4767,6 @@ export default function App(): React.JSX.Element {
           })
         }
       />
-      {appSettingsSection || settingsOpen || onboardingOpen ? null : <ApplicationUpdateNotice update={appUpdate} />}
       {appSettingsSection ? (
         <ApplicationSettings
           section={appSettingsSection}

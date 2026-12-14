@@ -52,9 +52,9 @@ export function useApplicationUpdate() {
   return { status, checking, applying, dismissed, dismiss, feedback, check, apply }
 }
 
-type AppUpdate = ReturnType<typeof useApplicationUpdate>
+export type ApplicationUpdateController = ReturnType<typeof useApplicationUpdate>
 
-function ApplyUpdateButton({ update }: { update: AppUpdate }): React.JSX.Element | null {
+function ApplyUpdateButton({ update }: { update: ApplicationUpdateController }): React.JSX.Element | null {
   if (update.status?.status !== 'available') return null
   return (
     <button type="button" className="app-settings__primary" disabled={update.checking || update.applying} onClick={() => void update.apply()}>
@@ -63,7 +63,7 @@ function ApplyUpdateButton({ update }: { update: AppUpdate }): React.JSX.Element
   )
 }
 
-export function ApplicationUpdateSettings({ update }: { update: AppUpdate }): React.JSX.Element {
+export function ApplicationUpdateSettings({ update }: { update: ApplicationUpdateController }): React.JSX.Element {
   const { status, checking, applying, feedback } = update
   return (
     <div className="app-settings__body">
@@ -86,27 +86,5 @@ export function ApplicationUpdateSettings({ update }: { update: AppUpdate }): Re
         </p>
       ) : null}
     </div>
-  )
-}
-
-export function ApplicationUpdateNotice({ update }: { update: AppUpdate }): React.JSX.Element | null {
-  if (update.dismissed || update.status?.status !== 'available') return null
-  return (
-    <aside className="application-update-notice" aria-label="软件更新">
-      <div className="application-update-notice__header">
-        <strong>Foliopair v{update.status.latestVersion} 可更新</strong>
-        <button
-          type="button"
-          className="translation-modal__close"
-          aria-label="忽略此版本更新提示"
-          disabled={update.applying}
-          onClick={update.dismiss}
-        >
-          ×
-        </button>
-      </div>
-      <ApplyUpdateButton update={update} />
-      {update.feedback ? <p role={update.feedback.failed ? 'alert' : 'status'}>{update.feedback.text}</p> : null}
-    </aside>
   )
 }

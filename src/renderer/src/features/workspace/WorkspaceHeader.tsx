@@ -121,6 +121,19 @@ export function WorkspaceHeader({
           >
             {researchBadgeLabel ?? '科研向导'}
           </button>
+          {libraryCollapsed ? (
+            <button
+              type="button"
+              className={`app-header__settings-btn${appSettingsOpen ? ' is-active' : ''}`}
+              aria-label="应用设置"
+              title="应用设置"
+              aria-haspopup="dialog"
+              aria-expanded={appSettingsOpen}
+              onClick={onOpenAppSettings}
+            >
+              <ApplicationSettingsIcon size={15} />
+            </button>
+          ) : null}
         </div>
       </div>
 
@@ -198,6 +211,17 @@ export function WorkspaceHeader({
             </div>
           ) : null}
         </div>
+        <button
+          type="button"
+          className={aiChatOpen ? 'app-header__sidebar-toggle is-collapsed' : 'app-header__sidebar-toggle'}
+          data-testid="ai-chat-toggle"
+          aria-label="打开或收起 AI 对话助手"
+          title="AI 论文对话浮窗/抽屉 (快捷键 I)"
+          aria-expanded={aiChatOpen}
+          onClick={onToggleAiChat}
+        >
+          AI 对话
+        </button>
         <div ref={themeMenuRef} className="theme-menu-anchor">
           <button
             type="button"
@@ -229,28 +253,6 @@ export function WorkspaceHeader({
             </div>
           ) : null}
         </div>
-        <button
-          type="button"
-          className={aiChatOpen ? 'app-header__sidebar-toggle is-collapsed' : 'app-header__sidebar-toggle'}
-          data-testid="ai-chat-toggle"
-          aria-label="打开或收起 AI 对话助手"
-          title="AI 论文对话浮窗/抽屉 (快捷键 I)"
-          aria-expanded={aiChatOpen}
-          onClick={onToggleAiChat}
-        >
-          AI 对话
-        </button>
-        <button
-          type="button"
-          className={`app-header__theme-btn app-header__settings-btn${appSettingsOpen ? ' is-active' : ''}`}
-          aria-label="应用设置"
-          title="应用设置"
-          aria-haspopup="dialog"
-          aria-expanded={appSettingsOpen}
-          onClick={onOpenAppSettings}
-        >
-          <ApplicationSettingsIcon />
-        </button>
       </div>
     </header>
   )

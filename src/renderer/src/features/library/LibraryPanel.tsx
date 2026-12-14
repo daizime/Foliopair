@@ -14,7 +14,9 @@ import { RESEARCH_TRACK_OPTIONS, getTrackById } from '../../../../shared/researc
 import { FolderSettingsModal } from './FolderSettingsModal'
 import { LibraryContentHits } from './LibraryContentHits'
 import { DOC_DRAG_MIME, setActiveWorkspaceDrag } from '../reader/split-panes'
-import { FolderMoveIcon, FolderTreeIcon, SettingsIcon, SplitIcon } from '../../components/UiIcons'
+import { ApplicationSettingsIcon, FolderMoveIcon, FolderTreeIcon, SettingsIcon, SplitIcon } from '../../components/UiIcons'
+import type { ApplicationSettingsSection } from '../workspace/ApplicationSettings'
+import type { ApplicationUpdateController } from '../workspace/ApplicationUpdate'
 import type { PendingWebImportItem } from './pending-web-imports'
 import { formatDocumentTitle, type ImportFailureDetail } from './useLibrary'
 import './library.css'
@@ -77,6 +79,10 @@ interface Props {
   onDismissNotice?(): void
   onReportError(message: string): void
   onRetry(): void
+  sidebarCollapsed?: boolean
+  appSettingsOpen?: boolean
+  onOpenAppSettings?(section?: ApplicationSettingsSection): void
+  appUpdate?: ApplicationUpdateController
 }
 
 function formatSize(bytes: number): string {
@@ -194,7 +200,11 @@ export function LibraryPanel({
   onDismissError,
   onDismissNotice,
   onReportError,
-  onRetry
+  onRetry,
+  sidebarCollapsed = false,
+  appSettingsOpen = false,
+  onOpenAppSettings,
+  appUpdate
 }: Props): React.JSX.Element {
   const [query, setQuery] = useState('')
   const [starOnly, setStarOnly] = useState(false)
@@ -1802,6 +1812,78 @@ export function LibraryPanel({
             </div>
           </div>
         ) : null}
+
+        {/* 导入/操作提示胶囊停靠在分类文献栏底部，不遮挡下方「当前查看」卡片操作区 */}
+        {importing || visibleNotice || error || errorDetails.length > 0 ? (
+          <div className="library-toast-dock">
+            {importing ? (
+              <p
+                className="library-toast library-toast--capsule library-feedback library-feedback--progress"
+                data-testid="library-floating-toast"
+                role="status"
+              >
+                <span className="library-toast__dot" aria-hidden="true" />
+                <span className="library-toast__text">正在选择、校验并导入 PDF…</span>
+              </p>
+            ) : null}
+            {visibleNotice ? (
+              <div
+                className="library-toast library-toast--capsule library-feedback library-feedback--success"
+                data-testid="library-floating-toast"
+                role="status"
+                onMouseEnter={() => setToastHovered(true)}
+                onMouseLeave={() => setToastHovered(false)}
+              >
+                <span className="library-toast__dot" aria-hidden="true" />
+                <span className="library-toast__text" title={visibleNotice}>{visibleNotice}</span>
+                {noticeAction ? (
+                  <button
+                    type="button"
+                    className="library-toast__action"
+                    data-testid="library-toast-action-btn"
+                    onClick={() => {
+                      noticeAction.onClick()
+                      handleDismissToast()
+                    }}
+                  >
+                    {noticeAction.label}
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className="library-toast__close"
+                  data-testid="library-toast-close"
+                  aria-label="关闭提示"
+                  onClick={handleDismissToast}
+                >
+                  ×
+                </button>
+              </div>
+            ) : null}
+            {error || errorDetails.length > 0 ? (
+              <div className="library-toast error-banner library-error-banner" role="alert">
+                <div className="library-error-header">
+                  <p className="library-error-summary">
+                    {errorDetails.length > 0 ? `有 ${errorDetails.length} 个文件未能导入：` : error}
+                  </p>
+                  <button type="button" className="library-error-dismiss" onClick={onDismissError}>
+                    关闭提示
+                  </button>
+                </div>
+                {errorDetails.length > 0 ? (
+                  <ul className="library-error-details">
+                    {errorDetails.map((item, index) => (
+                      <li key={`${item.filename}-${index}`}>
+                        <strong>{item.filename}</strong>
+                        <span>{item.reason}</span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
       </div>
 
       {loadError && (
@@ -2310,71 +2392,49 @@ export function LibraryPanel({
         )}
       </div>
 
-      {/* 浮动通知 / 进度 / 错误提示气泡（0px 固定高度占位，不挤压分类文件夹列表） */}
-      {importing || visibleNotice || error || errorDetails.length > 0 ? (
-        <div className="library-toast-overlay">
-          {importing ? (
-            <p
-              className="library-toast library-feedback library-feedback--progress"
-              data-testid="library-floating-toast"
-              role="status"
-            >
-              正在选择、校验并导入 PDF…
-            </p>
-          ) : null}
-          {visibleNotice ? (
-            <div
-              className="library-toast library-feedback library-feedback--success"
-              data-testid="library-floating-toast"
-              role="status"
-              onMouseEnter={() => setToastHovered(true)}
-              onMouseLeave={() => setToastHovered(false)}
-            >
-              <span className="library-toast__text">{visibleNotice}</span>
-              {noticeAction ? (
-                <button
-                  type="button"
-                  className="library-toast__action"
-                  data-testid="library-toast-action-btn"
-                  onClick={() => {
-                    noticeAction.onClick()
-                    handleDismissToast()
-                  }}
-                >
-                  {noticeAction.label}
-                </button>
-              ) : null}
+      {!sidebarCollapsed && onOpenAppSettings ? (
+        <div className="library-footer" data-testid="library-footer">
+          <button
+            type="button"
+            className={`library-footer__settings-btn${appSettingsOpen ? ' is-active' : ''}`}
+            data-testid="library-app-settings-btn"
+            aria-label="应用设置"
+            title="应用设置（数据存储、网页与临时阅览、快捷键、软件更新）"
+            aria-haspopup="dialog"
+            aria-expanded={appSettingsOpen}
+            onClick={() => onOpenAppSettings('storage')}
+          >
+            <ApplicationSettingsIcon size={15} />
+            <span>应用设置</span>
+          </button>
+          {appUpdate && !appUpdate.dismissed && appUpdate.status?.status === 'available' ? (
+            <div className="library-footer__update-pill" data-testid="library-update-pill" role="status">
               <button
                 type="button"
-                className="library-toast__close"
-                data-testid="library-toast-close"
-                aria-label="关闭提示"
-                onClick={handleDismissToast}
+                className="library-footer__update-trigger"
+                aria-label={`发现新版本 v${appUpdate.status.latestVersion}，打开软件更新`}
+                title={`Foliopair v${appUpdate.status.latestVersion} 可更新，点击前往设置`}
+                disabled={appUpdate.applying}
+                onClick={() => onOpenAppSettings('updates')}
+              >
+                <span className="library-footer__update-dot" aria-hidden="true" />
+                <span className="library-footer__update-label">
+                  {appUpdate.applying ? '更新中…' : `更新 v${appUpdate.status.latestVersion}`}
+                </span>
+              </button>
+              <button
+                type="button"
+                className="library-footer__update-dismiss"
+                aria-label="忽略此版本更新提示"
+                title="忽略此版本提示"
+                disabled={appUpdate.applying}
+                onClick={event => {
+                  event.stopPropagation()
+                  appUpdate.dismiss()
+                }}
               >
                 ×
               </button>
-            </div>
-          ) : null}
-          {error || errorDetails.length > 0 ? (
-            <div className="library-toast error-banner library-error-banner" role="alert">
-              <div className="library-error-header">
-                <p className="library-error-summary">
-                  {errorDetails.length > 0 ? `有 ${errorDetails.length} 个文件未能导入：` : error}
-                </p>
-                <button type="button" className="library-error-dismiss" onClick={onDismissError}>
-                  关闭提示
-                </button>
-              </div>
-              {errorDetails.length > 0 ? (
-                <ul className="library-error-details">
-                  {errorDetails.map((item, index) => (
-                    <li key={`${item.filename}-${index}`}>
-                      <strong>{item.filename}</strong>
-                      <span>{item.reason}</span>
-                    </li>
-                  ))}
-                </ul>
-              ) : null}
             </div>
           ) : null}
         </div>

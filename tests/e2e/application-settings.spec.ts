@@ -131,3 +131,71 @@ test('应用设置与翻译设置切换分类/引擎时弹窗尺寸与位置保�
     await running.app.close()
   }
 })
+
+test('左侧栏独立底脚栏承载应用设置与按需更新胶囊，导入提示胶囊停靠分类文献栏底部不遮挡当前查看', async () => {
+  const dataDir = await createTestData()
+  const running = await launchApp(dataDir, { deviceScaleFactor: 1 })
+  try {
+    const { app, page } = running
+
+    // 1. 顶栏右侧不再放应用设置，顺序为 翻译设置 -> AI 对话 -> 阅读主题
+    const headerRightOrder = await page.evaluate(() => {
+      const right = document.querySelector<HTMLElement>('.app-header__right')
+      if (!right) return []
+      return Array.from(right.querySelectorAll<HTMLButtonElement>('button')).map(btn => btn.getAttribute('aria-label'))
+    })
+    expect(headerRightOrder).toEqual(['翻译设置', '打开或收起 AI 对话助手', '切换阅读主题'])
+    await expect(page.locator('.application-update-notice')).toHaveCount(0)
+
+    // 2. 应用设置位于左侧栏独立底脚栏最左边；无可用更新时右侧不渲染更新胶囊
+    const footer = page.getByTestId('library-footer')
+    await expect(footer).toBeVisible()
+    const footerSettingsBtn = page.getByTestId('library-app-settings-btn')
+    await expect(footerSettingsBtn).toBeVisible()
+    await expect(page.getByRole('button', { name: '应用设置', exact: true })).toHaveCount(1)
+    await expect(page.getByTestId('library-update-pill')).toHaveCount(0)
+
+    const footerBox = (await footer.boundingBox())!
+    const settingsBox = (await footerSettingsBtn.boundingBox())!
+    expect(settingsBox.x - footerBox.x).toBeLessThanOrEqual(4)
+
+    // 3. 收起左侧栏时，顶栏左侧导航组补出唯一的应用设置入口，避免被锁在设置外
+    await page.getByRole('button', { name: '切换文献库侧边栏', exact: true }).click()
+    await expect(page.getByTestId('library-app-settings-btn')).toHaveCount(0)
+    await expect(page.getByRole('button', { name: '应用设置', exact: true })).toHaveCount(1)
+    await page.getByRole('button', { name: '切换文献库侧边栏', exact: true }).click()
+    await expect(footerSettingsBtn).toBeVisible()
+
+    // 4. 导入合成 PDF 后，提示胶囊停靠在分类文献栏底部、严格位于「当前查看」上方且与首篇文献卡片零重叠
+    await importFixture(app, page, 'verification/layout-analysis/two-column-academic-fixture.pdf')
+    const toast = page.getByTestId('library-floating-toast')
+    await expect(toast).toBeVisible()
+    const geometry = await page.evaluate(() => {
+      const tree = document.querySelector<HTMLElement>('.library-folder-tree')!.getBoundingClientRect()
+      const toastRect = document.querySelector<HTMLElement>('[data-testid="library-floating-toast"]')!.getBoundingClientRect()
+      const currentRect = document.querySelector<HTMLElement>('[data-testid="current-viewing-section"]')!.getBoundingClientRect()
+      const cardRect = document.querySelector<HTMLElement>('.document-entry')!.getBoundingClientRect()
+      const footerRect = document.querySelector<HTMLElement>('[data-testid="library-footer"]')!.getBoundingClientRect()
+      return {
+        insideTree: toastRect.top >= tree.top - 1 && toastRect.bottom <= tree.bottom + 1,
+        aboveCurrent: toastRect.bottom <= currentRect.top + 1,
+        noCardOverlap: toastRect.bottom <= cardRect.top + 1,
+        footerBelowCurrent: footerRect.top >= currentRect.bottom - 1
+      }
+    })
+    expect(geometry).toEqual({
+      insideTree: true,
+      aboveCurrent: true,
+      noCardOverlap: true,
+      footerBelowCurrent: true
+    })
+
+    // 5. 提示胶囊仍在显示时，首篇文献的收藏按钮即可直接悬停并点击（零拦截）
+    const firstCard = page.locator('.document-entry').first()
+    await firstCard.hover()
+    await firstCard.getByRole('button', { name: /^收藏 / }).click()
+    await expect(firstCard.getByRole('button', { name: /^取消收藏 / })).toHaveAttribute('aria-pressed', 'true')
+  } finally {
+    await running.app.close()
+  }
+})
