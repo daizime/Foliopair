@@ -9,9 +9,18 @@ import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib'
 
 export type PublicAddressResolver = (hostname: string) => Promise<LookupAddress[]>
 export type LocalInterfacesProvider = () => NodeJS.Dict<NetworkInterfaceInfo[]>
+export interface LiteratureRequestOptions {
+  method?: 'GET' | 'POST'
+  body?: string
+}
 export interface LiteratureProxyTransport {
   hasSystemProxy(url: URL): Promise<boolean>
-  fetchThroughProxy(url: URL, headers: Record<string, string>, signal: AbortSignal): Promise<Response | null>
+  fetchThroughProxy(
+    url: URL,
+    headers: Record<string, string>,
+    signal: AbortSignal,
+    options?: LiteratureRequestOptions
+  ): Promise<Response | null>
 }
 
 const DENIED_ADDRESS = '拒绝访问本机、内网或保留地址。'
@@ -232,7 +241,8 @@ export async function requestViaLiteratureProxy(
   url: URL,
   headers: Record<string, string>,
   signal: AbortSignal,
-  rule: string
+  rule: string,
+  options?: LiteratureRequestOptions
 ): Promise<Response> {
   signal.throwIfAborted()
   const destination = validateExternalHttpsUrl(url.toString())
@@ -245,7 +255,7 @@ export async function requestViaLiteratureProxy(
   const hostname = await resolveDestination(destination, resolveAddresses, networkInterfaces)
   signal.throwIfAborted()
   const agent = new Agent({ proxyEnv: { HTTPS_PROXY: proxy.href }, keepAlive: false })
-  return sendLiteratureRequest(destination, headers, signal, { agent, hostname })
+  return sendLiteratureRequest(destination, headers, signal, { agent, hostname }, options)
 }
 
 /** 仅检查交给系统浏览器的首个地址。浏览器自己的解析与重定向不由应用代理。 */
@@ -304,31 +314,44 @@ export async function requestLiteratureResponse(
   url: URL,
   headers: Record<string, string>,
   signal: AbortSignal,
-  allowInsecureTestBase?: string
+  allowInsecureTestBase?: string,
+  options?: LiteratureRequestOptions
 ): Promise<Response> {
   const destination = validateExternalHttpsUrl(url.toString(), allowInsecureTestBase)
   if (configuredProxyTransport && !isConfiguredLoopback(destination, allowInsecureTestBase)) {
-    const proxied = await configuredProxyTransport.fetchThroughProxy(destination, headers, signal)
+    const proxied = await configuredProxyTransport.fetchThroughProxy(destination, headers, signal, options)
     if (proxied !== null) return proxied
   }
-  return sendLiteratureRequest(destination, headers, signal)
+  return sendLiteratureRequest(destination, headers, signal, undefined, options)
 }
 
 function sendLiteratureRequest(
   destination: URL,
   headers: Record<string, string>,
   signal: AbortSignal,
-  proxy?: { agent: Agent; hostname: string }
+  proxy?: { agent: Agent; hostname: string },
+  options?: LiteratureRequestOptions
 ): Promise<Response> {
   const request = destination.protocol === 'http:' ? requestHttp : requestHttps
+  const method = options?.method ?? 'GET'
+  const bodyBuffer = options?.body !== undefined ? Buffer.from(options.body, 'utf8') : undefined
+  const mergedHeaders: Record<string, string> = {
+    'Accept-Encoding': 'identity',
+    ...headers,
+    Host: destination.host
+  }
+  if (bodyBuffer !== undefined && !Object.keys(mergedHeaders).some(key => key.toLowerCase() === 'content-length')) {
+    mergedHeaders['Content-Length'] = String(bodyBuffer.byteLength)
+  }
   return new Promise((resolve, reject) => {
     // 使用原 URL 保留 Host 和 TLS 域名校验。禁用池化，确保每次连接核验 DNS。
     const req = request(destination, {
+      method,
       ...(proxy
         ? { ...proxy, servername: isIP(unbracket(destination.hostname)) ? '' : destination.hostname }
         : { agent: false as const, lookup: createPublicLookup() }),
       ...(destination.protocol === 'https:' ? { rejectUnauthorized: true } : {}),
-      headers: { 'Accept-Encoding': 'identity', ...headers, Host: destination.host },
+      headers: mergedHeaders,
       signal
     }, message => {
       try {
@@ -339,6 +362,10 @@ function sendLiteratureRequest(
       }
     })
     req.once('error', reject)
-    req.end()
+    if (bodyBuffer !== undefined) {
+      req.end(bodyBuffer)
+    } else {
+      req.end()
+    }
   })
 }

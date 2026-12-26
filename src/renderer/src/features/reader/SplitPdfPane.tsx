@@ -16,6 +16,7 @@ import type {
   AiMessageCitation,
   AnnotationRecord,
   DocumentRecord,
+  TranslatedBlockRecord
 } from '../../../../shared/contracts'
 import type { ShortcutMap } from '../study/shortcuts'
 import { LockIcon, TranslationPanel } from '../translation/TranslationPanel'
@@ -85,6 +86,7 @@ export interface PaneStudyHandle {
   getViewMode(): SplitPaneViewMode
   getScrollSyncLocked(): boolean
   getLayouts(): ReadonlyMap<number, PageLayoutResult>
+  getTranslationsByPage(): ReadonlyMap<number, ReadonlyMap<string, TranslatedBlockRecord>>
   getScrollElements(): { pdf: HTMLDivElement | null; translation: HTMLDivElement | null }
   extractCurrentPageText(): Promise<string | null>
   extractPageText(pageNumber: number): Promise<string | null>
@@ -119,6 +121,10 @@ export interface PaneSelectionSnapshot {
   quoteText: string
   contextText: string
   isFormulaLikely: boolean
+  isFormulaBlockOnly?: boolean
+  interaction?: 'click' | 'selection' | 'programmatic'
+  committed?: boolean
+  origin?: 'left' | 'right'
   sentenceIds: string[]
   blockKeys: string[]
   sourceRects: PageRect[]
@@ -425,6 +431,8 @@ export function SplitPdfPane({
     const isFormulaLikely =
       selectedSentences.some(sentence => sentence.blockKind === 'formula') ||
       matchedBlocks.some(block => block.kind === 'formula' || Boolean(block.inlineFormulas?.length))
+    const isFormulaBlockOnly =
+      selectedSentences.length > 0 && selectedSentences.every(sentence => sentence.blockKind === 'formula')
 
     return {
       paneId: pane.id,
@@ -433,6 +441,10 @@ export function SplitPdfPane({
       quoteText,
       contextText,
       isFormulaLikely,
+      isFormulaBlockOnly,
+      interaction: link.interaction,
+      committed: link.committed,
+      origin: link.origin,
       sentenceIds: link.sentenceIds,
       blockKeys: link.blockKeys,
       sourceRects: link.sourceRects
@@ -473,6 +485,7 @@ export function SplitPdfPane({
       getViewMode: () => paneViewModeRef.current,
       getScrollSyncLocked: () => paneTranslationRef.current.scrollSyncLocked,
       getLayouts: () => paneTranslationRef.current.layouts,
+      getTranslationsByPage: () => paneTranslationRef.current.translationsByPage,
       getScrollElements: () => ({
         pdf: paneTranslationRef.current.pdfScrollEl,
         translation: paneTranslationRef.current.translationScrollEl
@@ -805,6 +818,9 @@ export function SplitPdfPane({
             activeSentenceIds={paneTranslation.activeTranslationSentenceIds}
             hoveredPageNumber={paneTranslation.hoveredLink?.pageNumber ?? null}
             hoveredSentenceIds={paneTranslation.hoveredSentenceIds}
+            annotationsByPage={annotationsByPage}
+            editingAnnotationId={editingAnnotationId}
+            onAnnotationClick={onAnnotationClick ? ann => onAnnotationClick(pane.id, ann) : undefined}
             onSelectTargetSentences={paneTranslation.handleRightSentenceSelect}
             onHoverTargetSentences={paneTranslation.handleRightSentenceHover}
             onZoomDelta={delta => toolbarActionsRef.current?.adjustScale(delta)}

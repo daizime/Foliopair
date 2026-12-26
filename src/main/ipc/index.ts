@@ -5,6 +5,7 @@ import type { BackupService } from '../services/backup-service'
 import type { LibraryDatabase } from '../services/database'
 import type { DocumentService } from '../services/document-service'
 import type { LiteratureSearchService } from '../services/literature-search-service'
+import type { QuickTranslateService } from '../services/quick-translate-service'
 import type { TranslationService } from '../services/translation-service'
 import type { ApplicationActions, RegisterHandler, WebPdfActions } from './types'
 import { registerApplication } from './application'
@@ -12,6 +13,7 @@ import { registerLibrary } from './library'
 import { registerTranslation } from './translation'
 import { registerLiterature } from './literature'
 import { registerExports } from './exports'
+import { registerQuickTranslate } from './quick-translate'
 
 export type { ApplicationActions, WebPdfActions } from './types'
 
@@ -23,7 +25,8 @@ export function registerIpc(
   backups?: BackupService,
   literatureSearch?: LiteratureSearchService,
   application?: ApplicationActions,
-  webPdf?: WebPdfActions
+  webPdf?: WebPdfActions,
+  quickTranslate?: QuickTranslateService
 ): void {
   const guard = (event: IpcMainInvokeEvent): BrowserWindow => {
     const window = getWindow()
@@ -49,4 +52,5 @@ export function registerIpc(
   registerTranslation(handle, getWindow, database, translations, literatureSearch)
   registerLiterature(handle, literatureSearch)
   registerExports(handle, database, backups)
+  registerQuickTranslate(handle, quickTranslate)
 }

@@ -312,7 +312,8 @@ export function usePaneTranslation({
         sentenceRects: info.sentenceRects.length > 0 ? info.sentenceRects : undefined,
         selectedText: info.selectedText,
         origin: 'left',
-        suppressLeftOverlay: true
+        suppressLeftOverlay: true,
+        suppressRightOverlay: info.sentenceIds.length > 0
       })
     },
     []

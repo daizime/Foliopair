@@ -78,7 +78,7 @@ test('应用设置与翻译设置切换分类/引擎时弹窗尺寸与位置保�
     const baselineBox = (await appDialog.boundingBox())!
     expect(baselineBox.height).toBeLessThanOrEqual(602)
 
-    for (const tabLabel of ['网页与临时阅览', '快捷键', '软件更新', '数据存储']) {
+    for (const tabLabel of ['网页与临时阅览', '划词翻译', '快捷键', '软件更新', '数据存储']) {
       await appDialog.getByRole('button', { name: tabLabel, exact: true }).click()
       const currentBox = (await appDialog.boundingBox())!
       expect(Math.abs(currentBox.width - baselineBox.width)).toBeLessThanOrEqual(1)

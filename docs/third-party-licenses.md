@@ -83,6 +83,14 @@ Mozilla 对应版本的 [标准字体说明](https://raw.githubusercontent.com/m
 
 本阶段不启用 PDF 脚本执行。`quickjs-eval.js` 与 `quickjs-eval.wasm` 已在准备脚本中排除；不将未使用的脚本引擎混入发布资源。
 
+## 内置离线英汉词典资源
+
+划词免 Token 即时查词功能随包内嵌裁剪后的离线英汉词典 `resources/dictionaries/ecdict-core.json.gz`（80,030 条核心与理工科词条及 52,282 条词形变化映射，经 `scripts/build-ecdict-bundle.ts` 从上游 Release 1.0.28 生成，SHA-256 `bf19d3b7049720cafba16a7483c1f2231f4c0e7949c68a69eda5d28860577464`，2026-12-14 核验）。
+
+| 随附内容 | 实际版本 | 许可证 | 保留的上游原文 |
+| --- | --- | --- | --- |
+| `ECDICT`（`skywind3000/ECDICT`） | 1.0.28 | MIT（Copyright (c) 2025 Linwei） | [LICENSE](../resources/licenses/dictionaries/ecdict/LICENSE) |
+
 ## Electron、Chromium 和原生二进制
 
 Electron 44.7.2 的 [运行时 MIT 许可证](../resources/licenses/electron/LICENSE) 与 [完整 Chromium 第三方声明](../resources/licenses/electron/LICENSES.chromium.html) 从本机 Electron distribution 原样复制。后者包含 Chromium、Node.js 及其所附第三方组件的具体条目，不能用一句“Electron 为 MIT”覆盖整个运行时。打包核验还应确认安装目录保留 Electron 自带 `LICENSE.electron.txt`/`LICENSES.chromium.html` 等发行材料，以及应用内本目录的通知。

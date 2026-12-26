@@ -867,6 +867,65 @@ export interface ApplicationStorage {
   canMove: boolean
 }
 
+export type QuickTranslateExternalProvider = 'auto' | 'bing' | 'mymemory' | 'google'
+export type QuickTranslateResultSource =
+  | 'glossary'
+  | 'offline-dict'
+  | 'page-cache'
+  | 'local-cache'
+  | 'bing'
+  | 'mymemory'
+  | 'google'
+
+export interface QuickTranslateSettings {
+  enabled: boolean
+  onlineEnabled: boolean
+  preferredSource: QuickTranslateExternalProvider
+  dictionaryEntryCount?: number
+  dictionaryInflectionCount?: number
+}
+
+export interface SaveQuickTranslateSettingsInput {
+  enabled: boolean
+  onlineEnabled: boolean
+  preferredSource: QuickTranslateExternalProvider
+}
+
+export interface QuickTranslateRequest {
+  requestId?: string
+  text: string
+  mode: 'word' | 'sentence'
+  targetLanguage?: string
+  documentId?: string
+  translatedSentence?: string
+}
+
+export interface QuickTranslateDefinitionGroup {
+  pos: string
+  meaning: string
+}
+
+export interface QuickTranslateContextMatch {
+  term: string
+  sentence: string
+  matchStart: number
+  matchEnd: number
+}
+
+export interface QuickTranslateResult {
+  source: QuickTranslateResultSource
+  cachedFrom?: Exclude<QuickTranslateResultSource, 'local-cache'>
+  query: string
+  translatedText: string
+  phonetic?: string
+  lemma?: string
+  definitions?: QuickTranslateDefinitionGroup[]
+  contextMatch?: QuickTranslateContextMatch
+  detectedLanguage?: string
+  offlineOnlyBlocked?: boolean
+  glossaryScopeLabel?: string
+}
+
 export type ApplicationUpdateStatus = { currentVersion: string } & (
   | { status: 'current' | 'unsupported' }
   | { status: 'available'; latestVersion: string; canInstall: boolean }
@@ -965,6 +1024,10 @@ export interface PaperFlowAPI {
   confirmLibraryLoaded(): Promise<string | null>
   checkApplicationUpdate(): Promise<ApplicationUpdateStatus>
   applyApplicationUpdate(): Promise<'installing' | 'opened'>
+  getQuickTranslateSettings(): Promise<QuickTranslateSettings>
+  saveQuickTranslateSettings(input: SaveQuickTranslateSettingsInput): Promise<QuickTranslateSettings>
+  quickTranslate(input: QuickTranslateRequest): Promise<QuickTranslateResult>
+  cancelQuickTranslate(requestId?: string): Promise<void>
 }
 export const MAX_PDF_BYTES = 100 * 1024 * 1024
 
@@ -1067,5 +1130,9 @@ export const CHANNELS = {
   moveApplicationStorage: 'application:move-storage',
   confirmLibraryLoaded: 'application:library-loaded',
   checkApplicationUpdate: 'application:check-update',
-  applyApplicationUpdate: 'application:apply-update'
+  applyApplicationUpdate: 'application:apply-update',
+  getQuickTranslateSettings: 'quick-translate:get-settings',
+  saveQuickTranslateSettings: 'quick-translate:save-settings',
+  quickTranslate: 'quick-translate:lookup',
+  cancelQuickTranslate: 'quick-translate:cancel'
 } as const

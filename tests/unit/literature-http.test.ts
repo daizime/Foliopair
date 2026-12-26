@@ -309,4 +309,44 @@ describe('学术链接的公网访问边界（合成 DNS）', () => {
       configureLiteratureProxyTransport(null)
     }
   })
+
+  it('支持在受控边界内发送 POST 表单请求并透传 options 给代理传输层', async () => {
+    const received: Array<{ method?: string; body: string; contentType?: string }> = []
+    const server = createServer((req, res) => {
+      const chunks: Buffer[] = []
+      req.on('data', chunk => chunks.push(Buffer.from(chunk)))
+      req.on('end', () => {
+        received.push({
+          method: req.method,
+          body: Buffer.concat(chunks).toString('utf8'),
+          contentType: req.headers['content-type']
+        })
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ ok: true }))
+      })
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', () => resolve()))
+    const addr = server.address()
+    const base = `http://127.0.0.1:${typeof addr === 'object' && addr ? addr.port : 0}`
+    try {
+      const res = await requestLiteratureResponse(
+        new URL(`${base}/translate`),
+        { 'Content-Type': 'application/x-www-form-urlencoded' },
+        AbortSignal.timeout(2000),
+        base,
+        { method: 'POST', body: 'text=hello&to=zh-Hans' }
+      )
+      expect(res.status).toBe(200)
+      expect(await res.json()).toEqual({ ok: true })
+      expect(received).toEqual([
+        {
+          method: 'POST',
+          body: 'text=hello&to=zh-Hans',
+          contentType: 'application/x-www-form-urlencoded'
+        }
+      ])
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    }
+  })
 })

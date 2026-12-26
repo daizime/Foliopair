@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   hasControlCharacters,
   type AiMessageCitation,
@@ -110,8 +110,8 @@ export function SelectionCompanionBar({
   const [termError, setTermError] = useState<string | null>(null)
   const [savingTerm, setSavingTerm] = useState(false)
   const [copiedNotice, setCopiedNotice] = useState(false)
-  const [copiedPeekImage, setCopiedPeekImage] = useState(false)
-  const [copiedPeekText, setCopiedPeekText] = useState(false)
+  const [copiedPeekTarget, setCopiedPeekTarget] = useState<'image' | 'text' | null>(null)
+  const peekCopySeqRef = useRef(0)
   const [captionExpanded, setCaptionExpanded] = useState(false)
   const [savedExplainNotice, setSavedExplainNotice] = useState(false)
 
@@ -135,8 +135,8 @@ export function SelectionCompanionBar({
   }, [explainState?.answer, explainState?.loading])
 
   useEffect(() => {
-    setCopiedPeekImage(false)
-    setCopiedPeekText(false)
+    peekCopySeqRef.current += 1
+    setCopiedPeekTarget(null)
     setCaptionExpanded(false)
   }, [peekState?.target.key, peekState?.match?.imageDataUrl, peekState?.match?.excerpt])
 
@@ -200,39 +200,99 @@ export function SelectionCompanionBar({
               {!peekState.loading && peekState.match?.imageDataUrl ? (
                 <button
                   type="button"
-                  className="study-peek-tool-btn"
+                  className={
+                    copiedPeekTarget === 'image'
+                      ? 'study-peek-tool-btn is-copied'
+                      : 'study-peek-tool-btn'
+                  }
+                  data-copied={copiedPeekTarget === 'image' ? 'true' : undefined}
                   aria-label="复制速览图片"
+                  title={
+                    copiedPeekTarget === 'image'
+                      ? '图片已复制到剪贴板（点击可再次复制）'
+                      : undefined
+                  }
                   onClick={() => {
                     const img = peekState.match?.imageDataUrl
                     if (!img) return
+                    const seq = ++peekCopySeqRef.current
                     void window.paperflow
                       ?.copyImageDataUrl(img)
-                      .then(() => setCopiedPeekImage(true))
+                      .then(() => {
+                        if (peekCopySeqRef.current !== seq) return
+                        setCopiedPeekTarget('image')
+                        setCopiedNotice(false)
+                      })
                       .catch(() => {})
                   }}
                 >
-                  {copiedPeekImage ? '已复制图片 ✓' : peekState.target.kind === 'table' ? '复制表图' : '复制图片'}
+                  {copiedPeekTarget === 'image' ? (
+                    <svg
+                      className="study-peek-tool-btn__check"
+                      width="11"
+                      height="11"
+                      viewBox="0 0 16 16"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2.1"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="M3.2 8.4l3.1 3.1 6.5-6.8" />
+                    </svg>
+                  ) : null}
+                  <span>{peekState.target.kind === 'table' ? '复制表图' : '复制图片'}</span>
                 </button>
               ) : null}
               {!peekState.loading && peekState.match ? (
                 <button
                   type="button"
-                  className="study-peek-tool-btn"
+                  className={
+                    copiedPeekTarget === 'text'
+                      ? 'study-peek-tool-btn is-copied'
+                      : 'study-peek-tool-btn'
+                  }
+                  data-copied={copiedPeekTarget === 'text' ? 'true' : undefined}
                   aria-label="复制速览文本"
+                  title={
+                    copiedPeekTarget === 'text'
+                      ? `${peekState.target.kind === 'citation' ? '引用' : '题注'}已复制到剪贴板（点击可再次复制）`
+                      : undefined
+                  }
                   onClick={() => {
                     const text = peekState.match?.excerpt
                     if (!text) return
+                    const seq = ++peekCopySeqRef.current
                     const copyPromise = window.paperflow?.copyText
                       ? window.paperflow.copyText(text)
                       : navigator.clipboard?.writeText(text)
-                    void copyPromise?.then(() => setCopiedPeekText(true)).catch(() => {})
+                    void copyPromise
+                      ?.then(() => {
+                        if (peekCopySeqRef.current !== seq) return
+                        setCopiedPeekTarget('text')
+                        setCopiedNotice(false)
+                      })
+                      .catch(() => {})
                   }}
                 >
-                  {copiedPeekText
-                    ? '已复制 ✓'
-                    : peekState.target.kind === 'citation'
-                      ? '复制引用'
-                      : '复制题注'}
+                  {copiedPeekTarget === 'text' ? (
+                    <svg
+                      className="study-peek-tool-btn__check"
+                      width="11"
+                      height="11"
+                      viewBox="0 0 16 16"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2.1"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="M3.2 8.4l3.1 3.1 6.5-6.8" />
+                    </svg>
+                  ) : null}
+                  <span>{peekState.target.kind === 'citation' ? '复制引用' : '复制题注'}</span>
                 </button>
               ) : null}
               {!peekState.loading && peekState.match && onJumpToPage ? (
@@ -348,7 +408,13 @@ export function SelectionCompanionBar({
                   const copyPromise = window.paperflow?.copyText
                     ? window.paperflow.copyText(explainState.answer)
                     : navigator.clipboard?.writeText(explainState.answer)
-                  void copyPromise?.then(() => setCopiedNotice(true)).catch(() => {})
+                  void copyPromise
+                    ?.then(() => {
+                      peekCopySeqRef.current += 1
+                      setCopiedPeekTarget(null)
+                      setCopiedNotice(true)
+                    })
+                    .catch(() => {})
                 }}
               >
                 {copiedNotice ? '已复制' : '复制解析'}
@@ -369,7 +435,13 @@ export function SelectionCompanionBar({
       ) : null}
 
       {(selection || activeAnnotation) ? (
-        <div className="study-companion-bar">
+        <div
+          className={
+            activeAnnotation || termOpen
+              ? 'study-companion-bar study-companion-bar--expanded'
+              : 'study-companion-bar'
+          }
+        >
           <div className="study-companion-bar__row">
             {sourcePaneLabel ? (
               <span className="study-companion-pane-badge" data-testid="companion-pane-badge">

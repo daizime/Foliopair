@@ -815,3 +815,43 @@ export const readingThemeSchema = z.enum(['light', 'sepia', 'dark'])
 export const setWindowThemeArgsSchema = z.tuple([readingThemeSchema])
 
 export const exportFolderBibtexArgsSchema = z.tuple([exportFolderBibtexInputSchema])
+
+export const quickTranslateExternalProviderSchema = z.enum(['auto', 'bing', 'mymemory', 'google'])
+
+export const saveQuickTranslateSettingsInputSchema = z
+  .object({
+    enabled: z.boolean(),
+    onlineEnabled: z.boolean(),
+    preferredSource: quickTranslateExternalProviderSchema
+  })
+  .strict()
+
+export const saveQuickTranslateSettingsArgsSchema = z.tuple([saveQuickTranslateSettingsInputSchema])
+
+export const quickTranslateRequestSchema = z
+  .object({
+    requestId: z.string().trim().min(1).max(64).refine(isSafeText, '请求 ID 无效。').optional(),
+    text: z
+      .string()
+      .trim()
+      .min(1, '待翻译文本不能为空。')
+      .max(1500, '划词即时翻译单次最多支持 1500 个字符。')
+      .refine(isSafeMultilineText, '待翻译文本包含非法控制字符。'),
+    mode: z.enum(['word', 'sentence']),
+    targetLanguage: z.string().trim().min(2).max(32).refine(isSafeText, '目标语言无效。').optional(),
+    documentId: documentIdSchema.optional(),
+    translatedSentence: z
+      .string()
+      .trim()
+      .max(2000, '译文上下文过长。')
+      .refine(isSafeMultilineText, '译文上下文包含非法控制字符。')
+      .optional()
+  })
+  .strict()
+
+export const quickTranslateArgsSchema = z.tuple([quickTranslateRequestSchema])
+
+export const cancelQuickTranslateArgsSchema = z.union([
+  z.tuple([]),
+  z.tuple([z.string().trim().min(1).max(64).refine(isSafeText, '请求 ID 无效。').optional()])
+])

@@ -767,12 +767,58 @@ html[data-theme='dark'] .translation-overlay-block.is-translated ::selection {
   outline-offset: 1px;
 }
 
-.translation-highlight-svg {
+.translation-overlay-sentence.has-annotation,
+.translation-mirror-sentence.has-annotation {
+  cursor: pointer;
+}
+
+.translation-annotation-svg {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
   z-index: 5;
+  pointer-events: none;
+  overflow: visible;
+  mix-blend-mode: multiply;
+}
+
+.translation-annotation-polygon {
+  stroke-width: 1;
+  stroke-linejoin: round;
+}
+
+.translation-annotation-polygon.is-editing {
+  stroke-width: 2;
+  filter: drop-shadow(0 0 2px rgba(30, 58, 138, 0.35));
+}
+
+.translation-annotation-polygon--yellow {
+  fill: rgba(250, 204, 21, 0.34);
+  stroke: rgba(202, 138, 4, 0.55);
+}
+
+.translation-annotation-polygon--green {
+  fill: rgba(74, 222, 128, 0.28);
+  stroke: rgba(22, 163, 74, 0.5);
+}
+
+.translation-annotation-polygon--blue {
+  fill: rgba(96, 165, 250, 0.28);
+  stroke: rgba(37, 99, 235, 0.5);
+}
+
+.translation-annotation-polygon--pink {
+  fill: rgba(244, 114, 182, 0.30);
+  stroke: rgba(219, 39, 119, 0.5);
+}
+
+.translation-highlight-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 6;
   pointer-events: none;
   overflow: visible;
 }
@@ -786,7 +832,7 @@ html[data-theme='dark'] .translation-overlay-block.is-translated ::selection {
 
 .translation-drag-marquee {
   position: absolute;
-  z-index: 6;
+  z-index: 7;
   pointer-events: none;
   border: 1px dashed rgba(56, 100, 181, 0.78);
   background: rgba(56, 100, 181, 0.1);

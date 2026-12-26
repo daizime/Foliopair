@@ -17,6 +17,7 @@ import {
   requestViaLiteratureProxy
 } from './services/literature-http'
 import { LiteratureSearchService } from './services/literature-search-service'
+import { QuickTranslateService } from './services/quick-translate-service'
 import { validatePdfInSandbox } from './services/pdf-validation'
 import { extractProtocolUrlFromArgv, parseFoliopairProtocolUrl } from './services/protocol-handler'
 import { TranslationService } from './services/translation-service'
@@ -32,6 +33,7 @@ app.setAppUserModelId('org.paperflow.desktop')
 let database: LibraryDatabase | undefined
 let documentsService: DocumentService | undefined
 let translationService: TranslationService | undefined
+let quickTranslateService: QuickTranslateService | undefined
 let webFetchWindowServiceRef: WebFetchWindowService | undefined
 let mainWindow: BrowserWindow | null = null
 let quitting = false
@@ -63,9 +65,11 @@ app.on('before-quit', () => {
   quitting = true
   void webFetchWindowServiceRef?.closeAllWebTabs().catch(() => {})
   translationService?.cancelAll()
+  quickTranslateService?.cancelAll()
 })
 app.on('will-quit', event => {
   translationService?.cancelAll()
+  quickTranslateService?.cancelAll()
   if (movingDirectory) session.defaultSession.flushStorageData()
   try {
     documentsService?.cleanupTemporaryDocumentsSync()
@@ -156,10 +160,10 @@ async function start(): Promise<void> {
       const rule = await literatureProxySession.resolveProxy(url.toString())
       return !isDirectProxyRule(rule)
     },
-    fetchThroughProxy: async (url, headers, signal) => {
+    fetchThroughProxy: async (url, headers, signal, options) => {
       const rule = await literatureProxySession.resolveProxy(url.toString())
       if (isDirectProxyRule(rule)) return null
-      return requestViaLiteratureProxy(url, headers, signal, rule)
+      return requestViaLiteratureProxy(url, headers, signal, rule, options)
     }
   })
   const filename = libraryDatabasePath(userData)
@@ -197,6 +201,17 @@ async function start(): Promise<void> {
     }
   })
   const backupService = new BackupService(database, documents)
+  quickTranslateService = new QuickTranslateService({
+    database,
+    ...(testLitBase
+      ? {
+          bingBaseUrl: `${testLitBase.replace(/\/+$/, '')}/quick-translate/bing`,
+          myMemoryBaseUrl: `${testLitBase.replace(/\/+$/, '')}/quick-translate/mymemory`,
+          googleBaseUrl: `${testLitBase.replace(/\/+$/, '')}/quick-translate/google`,
+          allowInsecureTestBase: testLitBase
+        }
+      : {})
+  })
   const literatureSearch = new LiteratureSearchService({
     database,
     documents,
@@ -318,7 +333,7 @@ async function start(): Promise<void> {
     getSettings: () => webFetchWindowService.getSettings(),
     saveSettings: input => webFetchWindowService.saveSettings(input),
     clearPersistedSession: () => webFetchWindowService.clearPersistedSession()
-  } : undefined)
+  } : undefined, quickTranslateService)
   const remember = (window: BrowserWindow): void => {
     mainWindow = window
     window.on('closed', () => {

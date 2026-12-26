@@ -1,12 +1,18 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import type { ApplicationStorage, WebPdfSettings } from '../../../../shared/contracts'
+import type {
+  ApplicationStorage,
+  QuickTranslateExternalProvider,
+  QuickTranslateSettings,
+  WebPdfSettings
+} from '../../../../shared/contracts'
 import './application-settings.css'
 
-export type ApplicationSettingsSection = 'storage' | 'web-pdf' | 'shortcuts' | 'updates'
+export type ApplicationSettingsSection = 'storage' | 'web-pdf' | 'quick-translate' | 'shortcuts' | 'updates'
 
 const SECTIONS: { id: ApplicationSettingsSection; label: string }[] = [
   { id: 'storage', label: '数据存储' },
   { id: 'web-pdf', label: '网页与临时阅览' },
+  { id: 'quick-translate', label: '划词翻译' },
   { id: 'shortcuts', label: '快捷键' },
   { id: 'updates', label: '软件更新' }
 ]
@@ -182,6 +188,152 @@ function WebPdfStorageSettings({
   )
 }
 
+function QuickTranslateSettingsPanel({
+  initialSettings,
+  onSettingsChanged
+}: {
+  initialSettings?: QuickTranslateSettings | null
+  onSettingsChanged?(settings: QuickTranslateSettings): void
+}): React.JSX.Element {
+  const [settings, setSettings] = useState<QuickTranslateSettings | null>(initialSettings ?? null)
+  const [busy, setBusy] = useState(false)
+  const [notice, setNotice] = useState('')
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    if (initialSettings) setSettings(initialSettings)
+  }, [initialSettings])
+
+  useEffect(() => {
+    let active = true
+    void window.paperflow
+      .getQuickTranslateSettings()
+      .then(res => {
+        if (!active) return
+        setSettings(res)
+        onSettingsChanged?.(res)
+      })
+      .catch(() => {
+        if (active) setError('无法读取划词即时翻译配置。')
+      })
+    return () => {
+      active = false
+    }
+  }, [onSettingsChanged])
+
+  const saveNext = async (
+    patch: Partial<{ enabled: boolean; onlineEnabled: boolean; preferredSource: QuickTranslateExternalProvider }>,
+    statusMessage: string
+  ): Promise<void> => {
+    if (!settings || busy) return
+    setBusy(true)
+    setError('')
+    setNotice('')
+    try {
+      const updated = await window.paperflow.saveQuickTranslateSettings({
+        enabled: patch.enabled ?? settings.enabled,
+        onlineEnabled: patch.onlineEnabled ?? settings.onlineEnabled,
+        preferredSource: patch.preferredSource ?? settings.preferredSource
+      })
+      setSettings(updated)
+      onSettingsChanged?.(updated)
+      setNotice(statusMessage)
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : '保存划词翻译配置失败。')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const entryCount = settings?.dictionaryEntryCount ?? 0
+  const inflectionCount = settings?.dictionaryInflectionCount ?? 0
+
+  return (
+    <div className="app-settings__body">
+      <div className="app-settings__card">
+        <strong>划选即时翻译（免大模型 Token）</strong>
+        <label className="app-settings__toggle-row">
+          <input
+            type="checkbox"
+            data-testid="settings-quick-translate-enabled-toggle"
+            checked={settings?.enabled ?? true}
+            disabled={!settings || busy}
+            onChange={event =>
+              void saveNext(
+                { enabled: event.target.checked },
+                event.target.checked
+                  ? '已开启划选即时翻译（划选单词或 1–2 句直接弹出，大段先显示迷你「译」浮标）。'
+                  : '已关闭划选即时翻译（划选文本时不再自动弹出翻译小泡，仍可使用底部伴读工具栏）。'
+              )
+            }
+          />
+          <span>
+            开启划选即时翻译（默认开启）：划选单词或 1–2 句自动弹出紧凑译文小泡，大段选区先出迷你「译」浮标，不消耗 AI 大模型额度。
+          </span>
+        </label>
+        <p className="app-settings__instruction">
+          优先级顺序：个人/分类术语词库 → 内置离线英汉词典（若当前页已译，自动高亮「本句译作」）→ 复用本页已译整句 → 本地缓存与外部免费翻译。公式与中文译文自动静默。
+        </p>
+      </div>
+
+      <div className="app-settings__card">
+        <strong>外部免费翻译通道（未译短句与未收录短语）</strong>
+        <label className="app-settings__toggle-row">
+          <input
+            type="checkbox"
+            data-testid="settings-quick-translate-online-toggle"
+            checked={settings?.onlineEnabled ?? true}
+            disabled={!settings || busy || !settings.enabled}
+            onChange={event =>
+              void saveNext(
+                { onlineEnabled: event.target.checked },
+                event.target.checked
+                  ? '已允许未译短句通过主进程受控请求外部免费翻译通道并本地缓存。'
+                  : '已切换为纯本地模式：仅使用术语词库、内置离线词典与本页已译缓存，不发送外部翻译请求。'
+              )
+            }
+          />
+          <span>
+            允许对未译短句和词典未收录短语请求外部免费翻译（仅通过主进程发送当前划选片段，不上传 PDF 文件，结果自动本地缓存；关闭后完全离线运行）
+          </span>
+        </label>
+        <div className="app-settings__row">
+          <label htmlFor="quick-translate-source-select">外部通道优先顺序</label>
+          <select
+            id="quick-translate-source-select"
+            data-testid="settings-quick-translate-source-select"
+            value={settings?.preferredSource ?? 'auto'}
+            disabled={!settings || busy || !settings.enabled || !settings.onlineEnabled}
+            onChange={event =>
+              void saveNext(
+                { preferredSource: event.target.value as QuickTranslateExternalProvider },
+                '已更新外部免费翻译通道优先级。'
+              )
+            }
+          >
+            <option value="auto">自动择优（Bing → MyMemory → Google）</option>
+            <option value="bing">Bing 翻译优先</option>
+            <option value="mymemory">MyMemory 优先</option>
+            <option value="google">Google 翻译优先</option>
+          </select>
+        </div>
+      </div>
+
+      <div className="app-settings__card">
+        <strong>随包离线英汉词典（ECDICT · MIT）</strong>
+        <p className="app-settings__instruction" data-testid="settings-quick-translate-dict-stats">
+          {entryCount > 0
+            ? `已内置 ${entryCount.toLocaleString('zh-CN')} 条核心与学术词条，及 ${inflectionCount.toLocaleString('zh-CN')} 条词形还原映射；单次查词完全离线、零网络耗时。`
+            : '内置离线词典尚未加载或未检测到词典包。'}
+        </p>
+      </div>
+
+      {notice ? <p className="app-settings__instruction" role="status">{notice}</p> : null}
+      {error ? <p className="app-settings__error" role="alert">{error}</p> : null}
+    </div>
+  )
+}
+
 function StorageSettings(): React.JSX.Element {
   const [storage, setStorage] = useState<ApplicationStorage>()
   const [moving, setMoving] = useState(false)
@@ -243,6 +395,8 @@ export function ApplicationSettings({
   updates,
   temporaryCount = 0,
   onClearTemporaryDocuments,
+  quickTranslateSettings,
+  onQuickTranslateSettingsChange,
   onClose
 }: {
   section: ApplicationSettingsSection
@@ -251,6 +405,8 @@ export function ApplicationSettings({
   updates: ReactNode
   temporaryCount?: number
   onClearTemporaryDocuments?(): Promise<number>
+  quickTranslateSettings?: QuickTranslateSettings | null
+  onQuickTranslateSettingsChange?(settings: QuickTranslateSettings): void
   onClose(): void
 }): React.JSX.Element {
   const closeButton = useRef<HTMLButtonElement>(null)
@@ -284,6 +440,11 @@ export function ApplicationSettings({
               <WebPdfStorageSettings
                 temporaryCount={temporaryCount}
                 onClearTemporaryDocuments={onClearTemporaryDocuments ?? (() => Promise.resolve(0))}
+              />
+            ) : section === 'quick-translate' ? (
+              <QuickTranslateSettingsPanel
+                initialSettings={quickTranslateSettings}
+                onSettingsChanged={onQuickTranslateSettingsChange}
               />
             ) : section === 'shortcuts' ? (
               shortcuts

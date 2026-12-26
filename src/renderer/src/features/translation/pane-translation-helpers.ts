@@ -319,6 +319,7 @@ export function reduceRightSentenceSelect(
       prev.origin === 'right' &&
       !prev.suppressLeftOverlay &&
       prev.pageNumber === selection.pageNumber &&
+      prev.selectedText === selection.selectedText &&
       sameStringList(prev.sentenceIds, selection.sentenceIds)
   )
   if (sameAsPrev && (!commit || prev?.committed === true)) {
@@ -332,6 +333,7 @@ export function reduceRightSentenceSelect(
       blockKeys: selection.blockKeys,
       sourceRects: selection.sourceRects,
       sentenceRects: selection.sourceRects,
+      ...(selection.selectedText ? { selectedText: selection.selectedText } : {}),
       origin: 'right',
       suppressLeftOverlay: false,
       interaction,

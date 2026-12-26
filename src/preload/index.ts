@@ -147,6 +147,11 @@ const api: PaperFlowAPI = {
   moveApplicationStorage: () => ipcRenderer.invoke(CHANNELS.moveApplicationStorage),
   confirmLibraryLoaded: () => ipcRenderer.invoke(CHANNELS.confirmLibraryLoaded),
   checkApplicationUpdate: () => ipcRenderer.invoke(CHANNELS.checkApplicationUpdate),
-  applyApplicationUpdate: () => ipcRenderer.invoke(CHANNELS.applyApplicationUpdate)
+  applyApplicationUpdate: () => ipcRenderer.invoke(CHANNELS.applyApplicationUpdate),
+  getQuickTranslateSettings: () => ipcRenderer.invoke(CHANNELS.getQuickTranslateSettings),
+  saveQuickTranslateSettings: input => ipcRenderer.invoke(CHANNELS.saveQuickTranslateSettings, input),
+  quickTranslate: input => ipcRenderer.invoke(CHANNELS.quickTranslate, input),
+  cancelQuickTranslate: requestId =>
+    ipcRenderer.invoke(CHANNELS.cancelQuickTranslate, ...(requestId ? [requestId] : []))
 }
 contextBridge.exposeInMainWorld('paperflow', Object.freeze(api))

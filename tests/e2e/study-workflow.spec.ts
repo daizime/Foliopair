@@ -392,10 +392,10 @@ test('划词框选句内局部片段时仅高亮选区范围与对应文字，�
     const highlightBox = (await blueHighlight.boundingBox())!
     expect(highlightBox.width).toBeLessThan(spanBox.width * 0.72)
 
-    // 局部高亮标注后，右侧对应译文整句联动多边形仍应保持激活，左栏不渲染整句蓝框且右栏不渲染永久标注
+    // 局部高亮标注后，左栏仅高亮精确选区、右栏同步渲染对应译文句的永久蓝色标注（不叠多余蓝框）
     await expect(page.locator('.pdf-page[data-page-number="1"] .pdf-highlight-layer .pdf-sentence-highlight')).toHaveCount(0)
-    await expect(page.locator('.translation-page[data-page-number="1"] .translation-sentence-polygon')).toHaveCount(1)
-    await expect(page.locator('.translation-page[data-page-number="1"] .pdf-annotation-highlight')).toHaveCount(0)
+    await expect(page.locator('.translation-page[data-page-number="1"] .translation-sentence-polygon')).toHaveCount(0)
+    await expect(page.locator('.translation-page[data-page-number="1"] .translation-annotation-polygon--blue')).toHaveCount(1)
 
     const noteInput = page.getByLabel('批注笔记输入框', { exact: true })
     await expect(noteInput).toBeVisible()
@@ -411,10 +411,10 @@ test('划词框选句内局部片段时仅高亮选区范围与对应文字，�
     await expect(drawer.locator('.study-annotation-card__note').first()).toHaveText('初次单词笔记')
     await page.getByRole('button', { name: '关闭批注面板', exact: true }).click()
 
-    // 直接点击 PDF 中已有局部蓝色高亮：不误触整句蓝框，自动弹出先前笔记并支持改色、改笔记与删除
+    // 直接点击 PDF 中已有局部蓝色高亮：不误触整句蓝框，右栏同步进入编辑态，自动弹出先前笔记并支持改色、改笔记与删除
     await page.mouse.click(highlightBox.x + highlightBox.width / 2, highlightBox.y + highlightBox.height / 2)
     await expect(page.locator('.pdf-page[data-page-number="1"] .pdf-highlight-layer .pdf-sentence-highlight')).toHaveCount(0)
-    await expect(page.locator('.translation-page[data-page-number="1"] .translation-sentence-polygon')).toHaveCount(1)
+    await expect(page.locator('.translation-page[data-page-number="1"] .translation-annotation-polygon--blue.is-editing')).toHaveCount(1)
     await expect(noteInput).toBeVisible()
     await expect(noteInput).toHaveValue('初次单词笔记')
 
@@ -422,6 +422,8 @@ test('划词框选句内局部片段时仅高亮选区范围与对应文字，�
     const greenHighlight = page.locator('.pdf-page[data-page-number="1"] .pdf-annotation-highlight--green').first()
     await expect(greenHighlight).toBeVisible()
     await expect(page.locator('.pdf-page[data-page-number="1"] .pdf-annotation-highlight--blue')).toHaveCount(0)
+    await expect(page.locator('.translation-page[data-page-number="1"] .translation-annotation-polygon--green')).toHaveCount(1)
+    await expect(page.locator('.translation-page[data-page-number="1"] .translation-annotation-polygon--blue')).toHaveCount(0)
     await noteInput.fill('修改后的单词笔记')
     await page.getByRole('button', { name: '保存批注', exact: true }).click()
     await expect(noteInput).toHaveCount(0)
@@ -432,6 +434,7 @@ test('划词框选句内局部片段时仅高亮选区范围与对应文字，�
     await expect(noteInput).toHaveValue('修改后的单词笔记')
     await page.getByRole('button', { name: '删除批注', exact: true }).click()
     await expect(page.locator('.pdf-page[data-page-number="1"] .pdf-annotation-highlight')).toHaveCount(0)
+    await expect(page.locator('.translation-page[data-page-number="1"] .translation-annotation-polygon')).toHaveCount(0)
     await expect(noteInput).toHaveCount(0)
 
     expect(failures).toEqual([])

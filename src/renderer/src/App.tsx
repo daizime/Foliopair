@@ -77,6 +77,8 @@ import {
   type ReferencePeekState,
   type SelectionCompanionState
 } from './features/study/SelectionCompanionBar'
+import { QuickTranslatePopover, type QuickTranslateContainerBounds } from './features/study/QuickTranslatePopover'
+import { useQuickTranslate } from './features/study/useQuickTranslate'
 import { AnnotationsDrawer } from './features/study/AnnotationsDrawer'
 import { CitationModal } from './features/study/CitationModal'
 import { ShortcutSettings } from './features/study/ShortcutSettings'
@@ -1520,6 +1522,7 @@ export default function App(): React.JSX.Element {
         getViewMode: () => effectivePrimaryViewModeRef.current,
         getScrollSyncLocked: () => scrollSyncLockedRef.current,
         getLayouts: () => layoutsRef.current,
+        getTranslationsByPage: () => translationsByPageRef.current,
         getScrollElements: () => ({
           pdf: pdfScrollElRef.current,
           translation: translationScrollElRef.current
@@ -1640,7 +1643,8 @@ export default function App(): React.JSX.Element {
             sentenceRects: info.sentenceRects.length > 0 ? info.sentenceRects : undefined,
             selectedText: info.selectedText,
             origin: 'left',
-            suppressLeftOverlay: true
+            suppressLeftOverlay: true,
+            suppressRightOverlay: info.sentenceIds.length > 0
           })
         },
         clearSelection: () => {
@@ -1689,6 +1693,8 @@ export default function App(): React.JSX.Element {
     const isFormulaLikely =
       selectedSentences.some(sentence => sentence.blockKind === 'formula') ||
       matchedBlocks.some(block => block.kind === 'formula' || Boolean(block.inlineFormulas?.length))
+    const isFormulaBlockOnly =
+      selectedSentences.length > 0 && selectedSentences.every(sentence => sentence.blockKind === 'formula')
 
     return {
       paneId: primaryPaneId,
@@ -1697,6 +1703,10 @@ export default function App(): React.JSX.Element {
       quoteText,
       contextText,
       isFormulaLikely,
+      isFormulaBlockOnly,
+      interaction: activeLink.interaction,
+      committed: activeLink.committed,
+      origin: activeLink.origin,
       sentenceIds: activeLink.sentenceIds,
       blockKeys: activeLink.blockKeys,
       sourceRects: activeLink.sourceRects
@@ -1714,6 +1724,36 @@ export default function App(): React.JSX.Element {
       isFormulaLikely: effectiveSelection.isFormulaLikely
     }
   }, [effectiveSelection])
+
+  const quickTranslate = useQuickTranslate({
+    effectiveSelection,
+    targetLanguage: translationSettings?.targetLanguage,
+    suppressed: Boolean(
+      activeWebTabId || settingsOpen || appSettingsSection || editingAnnotation || explainState || peekState
+    ),
+    resolvePaneHandle
+  })
+
+  const quickTranslateContainerBounds = useMemo((): QuickTranslateContainerBounds | null => {
+    if (!quickTranslate.state) return null
+    const rect = workspaceRef.current?.getBoundingClientRect()
+    const leftBase = rect ? rect.left : 0
+    const sidebarOffset = libraryCollapsed ? 0 : libraryWidthPx
+    const leftDockOffset =
+      aiDockMetrics.open && aiDockMetrics.dockMode === 'dock-left' && aiDockMetrics.drawerExpanded
+        ? aiDockMetrics.dockWidth
+        : 0
+    const rightDockOffset =
+      aiDockMetrics.open && aiDockMetrics.dockMode === 'dock-right' && aiDockMetrics.drawerExpanded
+        ? aiDockMetrics.dockWidth
+        : 0
+    return {
+      left: leftBase + sidebarOffset + leftDockOffset,
+      top: rect ? rect.top : 48,
+      right: (rect ? rect.right : window.innerWidth) - rightDockOffset,
+      bottom: rect ? rect.bottom : window.innerHeight
+    }
+  }, [quickTranslate.state, libraryCollapsed, libraryWidthPx, aiDockMetrics])
 
   const activeEditingAnnotation = useMemo(() => {
     if (!editingAnnotation) return null
@@ -1974,12 +2014,38 @@ export default function App(): React.JSX.Element {
           : fallbackAnchor && fallbackAnchor.rects.length > 0
             ? fallbackAnchor.rects
             : [{ x: 0, y: 0, width: 1, height: 1 }]
-      const sentenceIds =
+      let sentenceIds =
         effectiveSelection &&
         effectiveSelection.documentId === targetDocumentId &&
         effectiveSelection.pageNumber === explainState.pageNumber
-          ? effectiveSelection.sentenceIds
-          : (fallbackAnchor?.sentenceIds ?? [])
+          ? [...effectiveSelection.sentenceIds]
+          : [...(fallbackAnchor?.sentenceIds ?? [])]
+      if (sentenceIds.length === 0 && rects.length > 0) {
+        const targetPaneId =
+          effectiveSelection && effectiveSelection.documentId === targetDocumentId
+            ? effectiveSelection.paneId
+            : fallbackAnchor?.paneId ?? effectiveActivePaneId
+        const paneLayouts = resolvePaneHandle(targetPaneId)?.getLayouts()
+        const pageLayout = paneLayouts?.get(explainState.pageNumber)
+        if (paneLayouts) {
+          const recovered = matchSelectionRegionsToSentences(
+            paneLayouts,
+            rects.map(rect => ({ pageNumber: explainState.pageNumber, rect })),
+            explainState.quoteText
+          )
+          if (recovered && recovered.sentenceIds.length > 0) {
+            sentenceIds = [...recovered.sentenceIds]
+          } else if (pageLayout) {
+            const firstRect = rects[0]
+            const hit = hitTestPageSentence(
+              pageLayout,
+              { x: firstRect.x + firstRect.width / 2, y: firstRect.y + firstRect.height / 2 },
+              18
+            )
+            if (hit) sentenceIds = [hit.sentence.id]
+          }
+        }
+      }
       const created = await window.paperflow.createAnnotation({
         documentId: targetDocumentId,
         pageNumber: explainState.pageNumber,
@@ -2000,7 +2066,7 @@ export default function App(): React.JSX.Element {
     } finally {
       setSavingAnnotation(false)
     }
-  }, [explainState, effectiveSelection, activeDocumentId])
+  }, [explainState, effectiveSelection, activeDocumentId, effectiveActivePaneId, resolvePaneHandle])
 
   const handleUpdateAnnotation = useCallback(
     async (id: string, patch: { color?: AnnotationColor; note?: string }): Promise<void> => {
@@ -4311,6 +4377,11 @@ export default function App(): React.JSX.Element {
                     activeSentenceIds={translationActiveSentenceIds}
                     hoveredPageNumber={hoveredLink?.pageNumber ?? null}
                     hoveredSentenceIds={hoveredSentenceIds}
+                    annotationsByPage={primaryAnnotationsByPage}
+                    editingAnnotationId={
+                      editingAnnotation?.paneId === primaryPane.pane.id ? editingAnnotation.annotationId : null
+                    }
+                    onAnnotationClick={ann => handlePaneAnnotationClick(primaryPane.pane.id, ann)}
                     onSelectTargetSentences={handleRightSentenceSelect}
                     onHoverTargetSentences={handleRightSentenceHover}
                     onZoomDelta={delta => toolbarActionsRef.current?.adjustScale(delta)}
@@ -4505,6 +4576,11 @@ export default function App(): React.JSX.Element {
                 activeSentenceIds={translationActiveSentenceIds}
                 hoveredPageNumber={hoveredLink?.pageNumber ?? null}
                 hoveredSentenceIds={hoveredSentenceIds}
+                annotationsByPage={primaryAnnotationsByPage}
+                editingAnnotationId={
+                  editingAnnotation?.paneId === primaryPaneId ? editingAnnotation.annotationId : null
+                }
+                onAnnotationClick={ann => handlePaneAnnotationClick(primaryPaneId, ann)}
                 onSelectTargetSentences={handleRightSentenceSelect}
                 onHoverTargetSentences={handleRightSentenceHover}
                 onChangeSplitRatio={viewMode === 'dual' ? setDualSplitRatio : undefined}
@@ -4521,6 +4597,28 @@ export default function App(): React.JSX.Element {
               />
             ) : null}
           </>
+        )}
+        {!activeWebTab && hasDocument && (
+          <QuickTranslatePopover
+            visible={Boolean(quickTranslate.state)}
+            stage={quickTranslate.state?.stage ?? 'card'}
+            mode={quickTranslate.state?.mode ?? 'word'}
+            queryText={quickTranslate.state?.queryText ?? ''}
+            anchor={quickTranslate.state?.anchor ?? null}
+            containerBounds={quickTranslateContainerBounds}
+            loading={quickTranslate.state?.loading ?? false}
+            result={quickTranslate.state?.result ?? null}
+            error={quickTranslate.state?.error ?? null}
+            onExpandTrigger={quickTranslate.expandTrigger}
+            onClose={quickTranslate.dismiss}
+            onRetry={quickTranslate.retry}
+            onOpenSettings={() => {
+              quickTranslate.dismiss()
+              setAppSettingsSection('quick-translate')
+            }}
+            onExplain={handleExplainSelection}
+            onAddGlossaryTerm={handleAddGlossaryTerm}
+          />
         )}
         {!activeWebTab && hasDocument && (
           <SelectionCompanionBar
@@ -4774,6 +4872,8 @@ export default function App(): React.JSX.Element {
           onClose={() => setAppSettingsSection(null)}
           temporaryCount={library.temporaryDocuments.length}
           onClearTemporaryDocuments={handleClearTemporaryDocuments}
+          quickTranslateSettings={quickTranslate.settings}
+          onQuickTranslateSettingsChange={quickTranslate.setSettings}
           updates={<ApplicationUpdateSettings update={appUpdate} />}
           shortcuts={(
             <ShortcutSettings

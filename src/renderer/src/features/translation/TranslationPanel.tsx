@@ -3,6 +3,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -11,7 +12,7 @@ import {
   type MutableRefObject,
   type PointerEvent as ReactPointerEvent
 } from 'react'
-import type { TranslatedBlockRecord } from '../../../../shared/contracts'
+import type { AnnotationRecord, TranslatedBlockRecord } from '../../../../shared/contracts'
 import { ZERO_CROP_INSETS } from '../reader/margin-crop'
 import { buildHighlightPolygons } from '../reader/highlight-polygon'
 import {
@@ -25,6 +26,7 @@ import { cleanSelectedQuoteText, type PagePoint, type PageRect } from '../reader
 import type { PageBackdropSnapshot, ReaderMirrorState } from '../reader/PdfViewer'
 import { mapColorToDarkPaperFilter } from './dark-paper-color'
 import { isUsableTranslation } from './pane-translation-helpers'
+import { pickAnnotationForSentenceIds, resolvePageAnnotations } from './translation-annotations'
 import { useTranslationViewport } from './useTranslationViewport'
 import {
   alignBlockSentences,
@@ -71,6 +73,9 @@ export interface TranslationPanelProps {
   activeSentenceIds: ReadonlySet<string>
   hoveredPageNumber?: number | null
   hoveredSentenceIds?: ReadonlySet<string>
+  annotationsByPage?: ReadonlyMap<number, readonly AnnotationRecord[]>
+  editingAnnotationId?: string | null
+  onAnnotationClick?(annotation: AnnotationRecord): void
   onSelectTargetSentences?(selection: TargetSentenceSelection | null): void
   onHoverTargetSentences?(hover: TargetSentenceHover | null): void
   onChangeSplitRatio?(ratio: number | null): void
@@ -330,7 +335,10 @@ interface OverlayPageContentProps {
   activeSentenceIds: ReadonlySet<string>
   isHoveredPage: boolean
   hoveredSentenceIds?: ReadonlySet<string>
+  annotations?: readonly AnnotationRecord[]
+  editingAnnotationId?: string | null
   suppressNextClickRef: MutableRefObject<boolean>
+  onAnnotationClick?(annotation: AnnotationRecord): void
   onSelectTargetSentences?(selection: TargetSentenceSelection | null): void
   onHoverTargetSentences?(hover: TargetSentenceHover | null): void
   onRetranslateBlock?(pageNumber: number, blockKey: string): void
@@ -360,14 +368,22 @@ const OverlayPageContent = memo(function OverlayPageContent({
   activeSentenceIds,
   isHoveredPage,
   hoveredSentenceIds,
+  annotations,
+  editingAnnotationId = null,
   suppressNextClickRef,
+  onAnnotationClick,
   onSelectTargetSentences,
   onHoverTargetSentences,
   onRetranslateBlock,
   onEditBlockTranslation
 }: OverlayPageContentProps): React.JSX.Element {
   const layerRef = useRef<HTMLDivElement | null>(null)
+  const annotationSvgRef = useRef<SVGSVGElement | null>(null)
   const highlightSvgRef = useRef<SVGSVGElement | null>(null)
+  const resolvedAnnotations = useMemo(
+    () => resolvePageAnnotations(annotations, layout),
+    [annotations, layout]
+  )
   const mirrorDragRef = useRef<{
     pointerId: number
     startClientX: number
@@ -484,6 +500,110 @@ const OverlayPageContent = memo(function OverlayPageContent({
       blockEl.style.height = `${fittedHeight}px`
     }
   }, [layout, scale, translations, backdropBitmap])
+
+  // 在排版自适应完成后，绘制本页持久批注多边形（支持已译句段与未译/公式镜像句同步显色）
+  useLayoutEffect(() => {
+    const root = layerRef.current
+    const svg = annotationSvgRef.current
+    if (!root || !svg) return
+
+    if (resolvedAnnotations.length === 0) {
+      svg.replaceChildren()
+      return
+    }
+
+    const layerRect = root.getBoundingClientRect()
+    if (layerRect.width <= 0 || layerRect.height <= 0) {
+      svg.replaceChildren()
+      return
+    }
+
+    const translatedSpans = Array.from(
+      root.querySelectorAll<HTMLElement>('.translation-overlay-sentence[data-source-sentence-ids]')
+    ).map(el => ({
+      el,
+      ids: (el.dataset.sourceSentenceIds ?? '').split(',').filter(Boolean)
+    }))
+    const mirrorEls = Array.from(
+      root.querySelectorAll<HTMLElement>('.translation-mirror-sentence[data-sentence-id]')
+    ).map(el => ({
+      el,
+      id: el.dataset.sentenceId ?? ''
+    }))
+
+    const rectCache = new Map<HTMLElement, PageRect[]>()
+    const range = document.createRange()
+
+    const getTranslatedSpanRects = (span: HTMLElement): PageRect[] => {
+      const cached = rectCache.get(span)
+      if (cached) return cached
+      const rects: PageRect[] = []
+      if (span.childNodes.length > 0) {
+        range.selectNodeContents(span)
+        for (const r of range.getClientRects()) {
+          if (r.width <= 0 || r.height <= 0) continue
+          rects.push({
+            x: r.left - layerRect.left,
+            y: r.top - layerRect.top,
+            width: r.width,
+            height: r.height
+          })
+        }
+      }
+      rectCache.set(span, rects)
+      return rects
+    }
+
+    const getMirrorRects = (mirrorEl: HTMLElement): PageRect[] => {
+      const cached = rectCache.get(mirrorEl)
+      if (cached) return cached
+      const r = mirrorEl.getBoundingClientRect()
+      const rects: PageRect[] =
+        r.width > 0 && r.height > 0
+          ? [
+              {
+                x: r.left - layerRect.left,
+                y: r.top - layerRect.top,
+                width: r.width,
+                height: r.height
+              }
+            ]
+          : []
+      rectCache.set(mirrorEl, rects)
+      return rects
+    }
+
+    const svgNs = 'http://www.w3.org/2000/svg'
+    const pathNodes: SVGPathElement[] = []
+
+    for (const entry of resolvedAnnotations) {
+      const collectedRects: PageRect[] = []
+      for (const item of translatedSpans) {
+        if (item.ids.some(id => entry.sentenceIdSet.has(id))) {
+          collectedRects.push(...getTranslatedSpanRects(item.el))
+        }
+      }
+      for (const item of mirrorEls) {
+        if (item.id && entry.sentenceIdSet.has(item.id)) {
+          collectedRects.push(...getMirrorRects(item.el))
+        }
+      }
+      const polygons = buildHighlightPolygons(collectedRects, { padX: 2, padY: 1, radius: 3.5 })
+      const editingClass = editingAnnotationId === entry.annotation.id ? ' is-editing' : ''
+      for (const poly of polygons) {
+        const path = document.createElementNS(svgNs, 'path')
+        path.setAttribute(
+          'class',
+          `translation-annotation-polygon translation-annotation-polygon--${entry.annotation.color}${editingClass}`
+        )
+        path.setAttribute('data-annotation-id', entry.annotation.id)
+        path.setAttribute('d', poly.path)
+        pathNodes.push(path)
+      }
+    }
+
+    svg.replaceChildren(...pathNodes)
+  }, [layout, scale, translations, backdropBitmap, resolvedAnnotations, editingAnnotationId])
 
   // 在排版自适应完成后，统一由正交并集多边形 SVG 描绘当前选中译文句或未译热区的连续轮廓
   useLayoutEffect(() => {
@@ -745,6 +865,7 @@ const OverlayPageContent = memo(function OverlayPageContent({
             const isActive = isActivePage && activeSentenceIds.has(sentence.id)
             const isHovered = isHoveredPage && Boolean(hoveredSentenceIds?.has(sentence.id))
             const hoverRects = sentence.rects.length > 0 ? [...sentence.rects] : [block.bounds]
+            const hitAnnotation = pickAnnotationForSentenceIds([sentence.id], resolvedAnnotations, editingAnnotationId)
             const handleMirrorFormulaSelect = (event: { stopPropagation(): void }): void => {
               if (suppressNextClickRef.current) {
                 suppressNextClickRef.current = false
@@ -753,6 +874,10 @@ const OverlayPageContent = memo(function OverlayPageContent({
               const sel = window.getSelection()
               if (sel && !sel.isCollapsed) return
               event.stopPropagation()
+              if (hitAnnotation && onAnnotationClick) {
+                onAnnotationClick(hitAnnotation)
+                return
+              }
               onSelectTargetSentences?.({
                 pageNumber: block.pageNumber,
                 sentenceIds: [sentence.id],
@@ -777,7 +902,16 @@ const OverlayPageContent = memo(function OverlayPageContent({
                 tabIndex={0}
                 role="button"
                 aria-label={nonTranslatableLabel}
-                className={`translation-mirror-sentence${isActive ? ' is-active' : ''}${isHovered ? ' is-hovered' : ''}`}
+                title={
+                  hitAnnotation
+                    ? hitAnnotation.note
+                      ? `批注：${hitAnnotation.note.slice(0, 120)}`
+                      : '点击查看或编辑批注'
+                    : undefined
+                }
+                className={`translation-mirror-sentence${isActive ? ' is-active' : ''}${isHovered ? ' is-hovered' : ''}${
+                  hitAnnotation ? ' has-annotation' : ''
+                }`}
                 style={{
                   left: Math.max(0, r.x * scale - 1),
                   top: Math.max(0, r.y * scale - 1),
@@ -787,6 +921,7 @@ const OverlayPageContent = memo(function OverlayPageContent({
                 data-sentence-id={sentence.id}
                 data-block-key={blockKey}
                 data-reading-order={sentence.order}
+                data-annotation-id={hitAnnotation?.id}
                 data-cross-column={sentence.crossColumn ? 'true' : undefined}
                 onPointerEnter={event =>
                   emitSentenceHoverEnter(event, {
@@ -886,6 +1021,11 @@ const OverlayPageContent = memo(function OverlayPageContent({
                 const isSentActive = isActivePage && activeSentenceIds.has(sentence.id)
                 const isSentHovered = isHoveredPage && Boolean(hoveredSentenceIds?.has(sentence.id))
                 const sentHoverRects = sentence.rects.length > 0 ? [...sentence.rects] : [block.bounds]
+                const hitAnnotation = pickAnnotationForSentenceIds(
+                  [sentence.id],
+                  resolvedAnnotations,
+                  editingAnnotationId
+                )
                 const handleMirrorClick = (event: { stopPropagation(): void }): void => {
                   if (suppressNextClickRef.current) {
                     suppressNextClickRef.current = false
@@ -894,6 +1034,10 @@ const OverlayPageContent = memo(function OverlayPageContent({
                   const sel = window.getSelection()
                   if (sel && !sel.isCollapsed) return
                   event.stopPropagation()
+                  if (hitAnnotation && onAnnotationClick) {
+                    onAnnotationClick(hitAnnotation)
+                    return
+                  }
                   onSelectTargetSentences?.({
                     pageNumber: block.pageNumber,
                     sentenceIds: [sentence.id],
@@ -910,7 +1054,16 @@ const OverlayPageContent = memo(function OverlayPageContent({
                     tabIndex={0}
                     role="button"
                     aria-label={`原文第 ${sentence.order} 句`}
-                    className={`translation-mirror-sentence${isSentActive ? ' is-active' : ''}${isSentHovered ? ' is-hovered' : ''}`}
+                    title={
+                      hitAnnotation
+                        ? hitAnnotation.note
+                          ? `批注：${hitAnnotation.note.slice(0, 120)}`
+                          : '点击查看或编辑批注'
+                        : undefined
+                    }
+                    className={`translation-mirror-sentence${isSentActive ? ' is-active' : ''}${isSentHovered ? ' is-hovered' : ''}${
+                      hitAnnotation ? ' has-annotation' : ''
+                    }`}
                     style={{
                       left: Math.max(0, r.x * scale - 1),
                       top: Math.max(0, r.y * scale - 1),
@@ -920,6 +1073,7 @@ const OverlayPageContent = memo(function OverlayPageContent({
                     data-sentence-id={sentence.id}
                     data-block-key={blockKey}
                     data-reading-order={sentence.order}
+                    data-annotation-id={hitAnnotation?.id}
                     data-cross-column={sentence.crossColumn ? 'true' : undefined}
                     onPointerEnter={event =>
                       emitSentenceHoverEnter(event, {
@@ -1062,13 +1216,24 @@ const OverlayPageContent = memo(function OverlayPageContent({
                 const mappedRects = sourceIds.flatMap(id => sentenceById.get(id)?.rects ?? [])
                 const hoverIds = sourceIds.length > 0 ? sourceIds : block.sentences.map(s => s.id)
                 const hoverRects = mappedRects.length > 0 ? mappedRects : [block.bounds]
+                const hitAnnotation = pickAnnotationForSentenceIds(hoverIds, resolvedAnnotations, editingAnnotationId)
                 return (
                   <span
                     key={seg.index}
-                    className={`translation-overlay-sentence${isSegActive ? ' is-active' : ''}${isSegHovered ? ' is-hovered' : ''}`}
+                    className={`translation-overlay-sentence${isSegActive ? ' is-active' : ''}${isSegHovered ? ' is-hovered' : ''}${
+                      hitAnnotation ? ' has-annotation' : ''
+                    }`}
+                    title={
+                      hitAnnotation
+                        ? hitAnnotation.note
+                          ? `批注：${hitAnnotation.note.slice(0, 120)}`
+                          : '点击查看或编辑批注'
+                        : undefined
+                    }
                     data-sentence-index={seg.index}
-                    data-source-sentence-ids={sourceIds.join(',')}
+                    data-source-sentence-ids={hoverIds.join(',')}
                     data-block-key={blockKey}
+                    data-annotation-id={hitAnnotation?.id}
                     onPointerEnter={event =>
                       emitSentenceHoverEnter(event, {
                         pageNumber: block.pageNumber,
@@ -1078,14 +1243,23 @@ const OverlayPageContent = memo(function OverlayPageContent({
                     }
                     onPointerLeave={handleSentenceHoverLeave}
                     onClick={event => {
+                      if (suppressNextClickRef.current) {
+                        suppressNextClickRef.current = false
+                        return
+                      }
                       const sel = window.getSelection()
                       if (sel && !sel.isCollapsed) return
                       event.stopPropagation()
+                      if (hitAnnotation && onAnnotationClick) {
+                        onAnnotationClick(hitAnnotation)
+                        return
+                      }
                       onSelectTargetSentences?.({
                         pageNumber: block.pageNumber,
                         sentenceIds: hoverIds,
                         blockKeys: [blockKey],
                         sourceRects: hoverRects,
+                        selectedText: cleanSelectedQuoteText(seg.text) ?? undefined,
                         toggleIfSame: true,
                         interaction: 'click',
                         commit: true
@@ -1128,6 +1302,14 @@ const OverlayPageContent = memo(function OverlayPageContent({
           </div>
         )
       })}
+      <svg
+        ref={annotationSvgRef}
+        className="translation-annotation-svg"
+        width={Math.max(1, layout.naturalWidth * scale)}
+        height={Math.max(1, layout.naturalHeight * scale)}
+        viewBox={`0 0 ${Math.max(1, layout.naturalWidth * scale)} ${Math.max(1, layout.naturalHeight * scale)}`}
+        aria-hidden="true"
+      />
       <svg
         ref={highlightSvgRef}
         className="translation-highlight-svg"
@@ -1276,6 +1458,9 @@ export function TranslationPanel({
   activeSentenceIds,
   hoveredPageNumber = null,
   hoveredSentenceIds,
+  annotationsByPage,
+  editingAnnotationId = null,
+  onAnnotationClick,
   onSelectTargetSentences,
   onHoverTargetSentences,
   onChangeSplitRatio,
@@ -1547,7 +1732,10 @@ export function TranslationPanel({
                             activeSentenceIds={activeSentenceIds}
                             isHoveredPage={hoveredPageNumber === pageNumber}
                             hoveredSentenceIds={hoveredSentenceIds}
+                            annotations={annotationsByPage?.get(pageNumber)}
+                            editingAnnotationId={editingAnnotationId}
                             suppressNextClickRef={suppressNextClickRef}
+                            onAnnotationClick={onAnnotationClick}
                             onSelectTargetSentences={onSelectTargetSentences}
                             onHoverTargetSentences={onHoverTargetSentences}
                             onRetranslateBlock={onRetranslateBlock}

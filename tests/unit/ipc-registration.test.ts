@@ -38,7 +38,7 @@ beforeEach(() => {
   const cleanupTemporaryDocuments = (onRemoved: (docId: string) => void) => { onRemoved(id) }
   const services = [
     () => window, { listDocuments }, { readPdfBytes, cleanupTemporaryDocuments },
-    { translatePage, cancelPageTranslations, cancel }, {}, {}, {}, {}
+    { translatePage, cancelPageTranslations, cancel }, {}, {}, {}, {}, {}
   ]
   registerIpc(...services as unknown as Parameters<typeof registerIpc>)
 })

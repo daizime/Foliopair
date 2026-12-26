@@ -509,6 +509,26 @@
       "destination": "resources/licenses/npm/napi-rs--canvas-1.0.13/LICENSE",
       "sha256": "0b8e3b4f0042f33677406344854c1dcce3a2878eb3a3f6baee58c6f5752655ce",
       "bytes": 2705
+    },
+    {
+      "source": "https://raw.githubusercontent.com/skywind3000/ECDICT/master/LICENSE (release 1.0.28)",
+      "destination": "resources/licenses/dictionaries/ecdict/LICENSE",
+      "sha256": "f8552dd246f61a4e064569eae6194a01c6b3d63b03bf27c6ca863593c549ed0f",
+      "bytes": 1063
+    }
+  ],
+  "dictionaries": [
+    {
+      "name": "ECDICT",
+      "version": "1.0.28",
+      "license": "MIT",
+      "sourceUrl": "https://github.com/skywind3000/ECDICT/releases/tag/1.0.28",
+      "bundle": "resources/dictionaries/ecdict-core.json.gz",
+      "bundleSha256": "bf19d3b7049720cafba16a7483c1f2231f4c0e7949c68a69eda5d28860577464",
+      "bundleBytes": 2354672,
+      "licenses": [
+        "../resources/licenses/dictionaries/ecdict/LICENSE"
+      ]
     }
   ],
   "scaffold": {

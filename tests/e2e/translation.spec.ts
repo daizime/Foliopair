@@ -351,6 +351,10 @@ test('1:1 双栏对照、文献库收起、原页底图覆写译文、OpenAI 兼
     await waitForScrollSettled(page, '.pdf-scroll')
     await startSpan.scrollIntoViewIfNeeded()
     await waitForScrollSettled(page, '.pdf-scroll')
+    const qtCloseBefore2b = page.getByRole('button', { name: '关闭划词翻译', exact: true })
+    if (await qtCloseBefore2b.isVisible().catch(() => false)) {
+      await qtCloseBefore2b.click()
+    }
     const dragCoords = await page.evaluate(() => {
       const spans = Array.from(document.querySelectorAll<HTMLElement>('.pdf-page[data-page-number="1"] .textLayer span'))
       const firstSpan = spans.find(el => el.textContent?.includes('As shown in'))
@@ -402,6 +406,10 @@ test('1:1 双栏对照、文献库收起、原页底图覆写译文、OpenAI 兼
     await waitForScrollSettled(page, '.pdf-scroll')
     await wordSpan.scrollIntoViewIfNeeded()
     await waitForScrollSettled(page, '.pdf-scroll')
+    const qtCloseBefore2c = page.getByRole('button', { name: '关闭划词翻译', exact: true })
+    if (await qtCloseBefore2c.isVisible().catch(() => false)) {
+      await qtCloseBefore2c.click()
+    }
     const wordSpanBox = (await wordSpan.boundingBox())!
     const wordDragCoords = await page.evaluate(() => {
       const spans = Array.from(document.querySelectorAll<HTMLElement>('.pdf-page[data-page-number="1"] .textLayer span'))
@@ -448,7 +456,7 @@ test('1:1 双栏对照、文献库收起、原页底图覆写译文、OpenAI 兼
     await expect(activeTargetAfterLeftWordDrag.first()).toContainText('如图 1 所示')
     await expect(activeTargetAfterLeftWordDrag.first()).not.toContainText('现代阅读器')
 
-    // (2d) 对左栏划选的单个词点击“蓝色高亮” -> 左栏仅对单词加永久蓝色标注（不整句加标注），右栏仍保留对应整句译文蓝框联动（无标注高亮）
+    // (2d) 对左栏划选的单个词点击“蓝色高亮” -> 左栏仅对单词加永久蓝色标注，右栏同步为对应译文句渲染永久蓝色批注多边形
     await expect(page.locator('.study-companion-bar')).toBeVisible({ timeout: 10000 })
     await page.getByRole('button', { name: '蓝色高亮', exact: true }).click()
     const leftWordBlueHighlight = page.locator('.pdf-page[data-page-number="1"] .pdf-annotation-highlight--blue').first()
@@ -457,14 +465,14 @@ test('1:1 双栏对照、文献库收起、原页底图覆写译文、OpenAI 兼
     expect(blueBox.width).toBeLessThan(wordSpanBox.width * 0.55)
     expect(await page.evaluate(() => window.getSelection()?.isCollapsed ?? true)).toBe(true)
     await expect(page.locator('.pdf-page[data-page-number="1"] .pdf-highlight-layer .pdf-sentence-highlight')).toHaveCount(0)
-    await expect(page.locator('.translation-page[data-page-number="1"] .translation-sentence-polygon')).toHaveCount(1)
-    await expect(page.locator('.translation-page[data-page-number="1"] .pdf-annotation-highlight')).toHaveCount(0)
-    const activeTargetAfterWordAnnotation = page.locator(
-      '.translation-page[data-page-number="1"] .translation-overlay-sentence.is-active'
+    await expect(page.locator('.translation-page[data-page-number="1"] .translation-sentence-polygon')).toHaveCount(0)
+    await expect(page.locator('.translation-page[data-page-number="1"] .translation-annotation-polygon--blue')).toHaveCount(1)
+    const annotatedRightTarget = page.locator(
+      '.translation-page[data-page-number="1"] .translation-overlay-sentence.has-annotation'
     )
-    await expect(activeTargetAfterWordAnnotation).toHaveCount(1)
-    await expect(activeTargetAfterWordAnnotation.first()).toContainText('如图 1 所示')
-    await expect(activeTargetAfterWordAnnotation.first()).not.toContainText('现代阅读器')
+    await expect(annotatedRightTarget).toHaveCount(1)
+    await expect(annotatedRightTarget.first()).toContainText('如图 1 所示')
+    await expect(annotatedRightTarget.first()).not.toContainText('现代阅读器')
 
     // (3) 右点译文 2 行第 1 句 ("现代阅读器需要稳定的版面架构...") -> 左右两侧均渲染单一连续多边形轮廓
     const rightFirstSentenceSpan = page

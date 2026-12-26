@@ -118,6 +118,15 @@
   overflow-wrap: anywhere;
 }
 
+.app-settings__row select {
+  padding: 5px 9px;
+  border: 1px solid var(--pf-border-strong);
+  border-radius: 6px;
+  background: var(--pf-bg-surface);
+  color: var(--pf-text);
+  font-size: 12.5px;
+}
+
 .app-settings__instruction, .app-settings__error {
   margin: 0;
   color: var(--pf-text-muted);

@@ -585,24 +585,36 @@ html[data-theme="dark"] .study-color-dot.is-selected {
   box-shadow: 0 0 0 2px var(--pf-border-strong);
 }
 
-html[data-theme="dark"] .pdf-annotation-highlight--yellow {
+html[data-theme="dark"] .pdf-annotation-highlight--yellow,
+html[data-theme="dark"] .translation-annotation-polygon--yellow {
   fill: rgba(250, 204, 21, 0.42);
   stroke: rgba(250, 204, 21, 0.78);
 }
 
-html[data-theme="dark"] .pdf-annotation-highlight--green {
+html[data-theme="dark"] .pdf-annotation-highlight--green,
+html[data-theme="dark"] .translation-annotation-polygon--green {
   fill: rgba(74, 222, 128, 0.36);
   stroke: rgba(74, 222, 128, 0.75);
 }
 
-html[data-theme="dark"] .pdf-annotation-highlight--blue {
+html[data-theme="dark"] .pdf-annotation-highlight--blue,
+html[data-theme="dark"] .translation-annotation-polygon--blue {
   fill: rgba(96, 165, 250, 0.38);
   stroke: rgba(96, 165, 250, 0.78);
 }
 
-html[data-theme="dark"] .pdf-annotation-highlight--pink {
+html[data-theme="dark"] .pdf-annotation-highlight--pink,
+html[data-theme="dark"] .translation-annotation-polygon--pink {
   fill: rgba(244, 114, 182, 0.38);
   stroke: rgba(244, 114, 182, 0.78);
+}
+
+html[data-theme="dark"] .translation-annotation-svg {
+  mix-blend-mode: normal;
+}
+
+html[data-theme="dark"] .translation-annotation-polygon.is-editing {
+  filter: drop-shadow(0 0 3px rgba(147, 197, 253, 0.45));
 }
 
 html[data-theme="dark"] .workspace-topbar .reader-toolbar__import {
