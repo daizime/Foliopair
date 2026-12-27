@@ -13,6 +13,7 @@ import { registerLibrary } from './library'
 import { registerTranslation } from './translation'
 import { registerLiterature } from './literature'
 import { registerExports } from './exports'
+import { registerResearch } from './research'
 import { registerQuickTranslate } from './quick-translate'
 
 export type { ApplicationActions, WebPdfActions } from './types'
@@ -50,12 +51,13 @@ export function registerIpc(
   registerApplication(handle, database, application)
   const ensureLibraryAvailable = registerLibrary(handle, database, documents, translations, webPdf, quickTranslate)
   // 清空文献库还会等待网页导入和磁盘操作，期间不得重新启动会写回历史或缓存的请求。
-  const handleTranslation: RegisterHandler = (channel, run) => handle(channel, (window, args) => {
+  const handleWithLibrary: RegisterHandler = (channel, run) => handle(channel, (window, args) => {
     ensureLibraryAvailable()
     return run(window, args)
   })
-  registerTranslation(handleTranslation, getWindow, database, translations, literatureSearch)
+  registerTranslation(handleWithLibrary, getWindow, database, translations, literatureSearch)
   registerLiterature(handle, literatureSearch)
   registerExports(handle, database, backups)
-  registerQuickTranslate(handleTranslation, quickTranslate)
+  registerResearch(handleWithLibrary, database, ensureLibraryAvailable)
+  registerQuickTranslate(handleWithLibrary, quickTranslate)
 }

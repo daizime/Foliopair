@@ -1,4 +1,4 @@
-import { BrowserWindow, Menu, screen, session, type MenuItemConstructorOptions } from 'electron'
+import { BrowserWindow, dialog, Menu, screen, session, type MenuItemConstructorOptions } from 'electron'
 import { join } from 'node:path'
 import type { ReadingTheme } from '../shared/contracts'
 import { APP_URL, DEV_ORIGIN, contentSecurityPolicy, developmentUrl } from './services/app-protocol'
@@ -95,7 +95,8 @@ export function installSessionSecurity(): void {
 }
 export async function createWindow(
   onCreated?: (window: BrowserWindow) => void,
-  initialTheme: ReadingTheme = 'light'
+  initialTheme: ReadingTheme = 'light',
+  onCloseCanceled?: () => void
 ): Promise<BrowserWindow> {
   const dev = developmentUrl() !== null
   installApplicationMenu(dev)
@@ -141,6 +142,19 @@ export async function createWindow(
   window.webContents.on('will-attach-webview', event => event.preventDefault())
   let closeAllowed = false
   let flushing = false
+  window.webContents.on('will-prevent-unload', event => {
+    const choice = dialog.showMessageBoxSync(window, {
+      type: 'warning', title: '保留未保存的修改？', message: '仍有未保存的修改，离开后这些内容将丢失。',
+      buttons: ['继续编辑', '放弃修改并离开'], defaultId: 0, cancelId: 0, noLink: true
+    })
+    // Electron 中取消 will-prevent-unload 事件才会继续卸载页面。
+    if (choice === 1) event.preventDefault()
+    else {
+      closeAllowed = false
+      flushing = false
+      onCloseCanceled?.()
+    }
+  })
   window.on('close', event => {
     if (closeAllowed) return
     event.preventDefault()

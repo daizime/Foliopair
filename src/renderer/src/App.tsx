@@ -73,6 +73,7 @@ import { FocusDialog } from './features/translation/FocusDialog'
 import { CommandPalette, type Command } from './features/workspace/CommandPalette'
 import { OfflineExample } from './features/workspace/OfflineExample'
 import { ToolDialog } from './components/ToolDialog'
+import { ResearchDesk, type ResearchSeed } from './features/study/ResearchDesk'
 import { useTranslationPreview } from './features/translation/useTranslationPreview'
 import { useBatchTranslation } from './features/translation/useBatchTranslation'
 import { useTranslationTasks } from './features/translation/useTranslationTasks'
@@ -237,6 +238,7 @@ export default function App(): React.JSX.Element {
   const [editingFolderId, setEditingFolderId] = useState<string | null>(null)
   const [exportIncludeNotes, setExportIncludeNotes] = useState(true)
   const [tool, setTool] = useState<'commands' | 'collections' | 'example' | null>(null)
+  const [researchDesk, setResearchDesk] = useState<{ seed?: ResearchSeed } | null>(null)
   const [focusReader, setFocusReader] = useState<PaneStudyHandle | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [settingsFocusSection, setSettingsFocusSection] = useState<'default' | 'usage'>('default')
@@ -905,8 +907,12 @@ export default function App(): React.JSX.Element {
     [jobs]
   )
 
+  const readingPageRef = useRef<{ documentId: string; page: number } | null>(null)
+  useEffect(() => {
+    if (activeWebTabId || readingPageRef.current?.documentId !== activeDocumentId) readingPageRef.current = null
+  }, [activeWebTabId, activeDocumentId])
   const handleTranslateBatch = useBatchTranslation({
-    selectedDocumentId, totalPageCount: mirrorState.pageCount, selectedDocumentIdRef, layoutsRef,
+    selectedDocumentId, totalPageCount: mirrorState.pageCount, selectedDocumentIdRef, readingPageRef, layoutsRef,
     translationsByPageRef, analyzePageRef, handlePageLayout, setTranslationsByPage, setTranslationError,
     setBatchOptionsOpen, handleTranslationCompleted, handleTranslationErrorToast,
     reportNotice: library.reportNotice, reportError: library.reportError,
@@ -1922,6 +1928,7 @@ export default function App(): React.JSX.Element {
 
   const handleActivePage = useCallback((documentId: string, page: number): void | (() => void) => {
     if (activeWebTabId || activeDocumentId !== documentId) return
+    readingPageRef.current = { documentId, page }
     if (!docByIdRef.current.get(documentId)?.isTemporary) updateLocalProgress(documentId, page)
     if (!pendingHit?.pageNumber || pendingHit.documentId !== documentId) return navigationReady(documentId)
     if (pendingHit.annotationId && !annotationsByDocId.has(documentId)) return
@@ -2223,14 +2230,14 @@ export default function App(): React.JSX.Element {
     [documentScope?.folderId, library, refreshDocumentScope, effectiveSelection, resolvePaneHandle, activeDocumentIdRef, invalidateTranslationSession, center.scheduler]
   )
 
-  const handleExportBackup = useCallback(async (): Promise<void> => {
+  const handleExportBackup = useCallback(async (includeResearch: boolean): Promise<void> => {
     if (backingUp) return
     setBackingUp(true)
     try {
-      const result = await window.paperflow.exportBackup()
+      const result = await window.paperflow.exportBackup(includeResearch)
       if (!result.canceled) {
         library.reportNotice(
-          `已导出备份 ${result.fileName ?? '.zip'}：${result.documentCount} 篇文献、${result.annotationCount} 条批注、${result.glossaryCount} 条术语（含 Zotero/EndNote/Obsidian 兼容文件）`
+          `已导出备份 ${result.fileName ?? '.zip'}：${result.documentCount} 篇文献、${result.annotationCount} 条批注、${result.glossaryCount} 条术语${includeResearch ? '、' + result.researchCount + ' 个科研主题' : ''}（含 Zotero/EndNote/Obsidian 兼容文件）`
         )
       }
     } catch (err: unknown) {
@@ -2344,7 +2351,9 @@ export default function App(): React.JSX.Element {
         queriedCachePagesRef.current.clear()
         setTranslationRevision(r => r + 1)
         library.reportNotice(
-          `已恢复 ${result.fileName ?? '备份'}：新增 ${result.importedDocuments} 篇、已有 ${result.existingDocuments} 篇、批注 ${result.restoredAnnotations} 条、译文 ${result.restoredTranslations} 块、术语 ${result.restoredGlossary} 条`
+          `已恢复 ${result.fileName ?? '备份'}：新增 ${result.importedDocuments} 篇、已有 ${result.existingDocuments} 篇、批注 ${result.restoredAnnotations} 条、译文 ${result.restoredTranslations} 块、术语 ${result.restoredGlossary} 条` +
+          (result.restoredResearch || result.existingResearch
+            ? `。科研主题新增 ${result.restoredResearch} 个，保留本地已有主题 ${result.existingResearch} 个。` : '')
         )
       }
     } catch (err: unknown) {
@@ -2719,7 +2728,9 @@ export default function App(): React.JSX.Element {
     if (!handle?.getPageCount()) return library.reportError('请等待文献加载完成。')
     setFocusReader(handle)
   }
+  const openResearch = () => { closeTool(); setResearchDesk({}) }
   const commands: Command[] = [
+    { title: '科研工作台', detail: '多篇对比矩阵、证据库、主题笔记、综述与导出', run: openResearch },
     ...(activeDocument ? [
       { title: '段落精读与校对', detail: '对照原文、检查术语和数字、锁定译文、恢复修订历史', run: startFocus },
       { title: '批注与笔记', detail: '查看本篇高亮及笔记', run: () => { closeTool(); setImmersiveDocument(null); setAnnotationsOpen(true) } },
@@ -2891,6 +2902,7 @@ export default function App(): React.JSX.Element {
       <WorkspaceHeader
         pendingTasks={center.outstanding.size}
         onCommands={() => setTool('commands')}
+        onOpenResearch={openResearch}
         commandsKey={shortcuts.commands}
         onOpenTasks={() => center.setOpen(true)}
         onEnterImmersive={activeWebTab ? undefined : () => setImmersiveDocument(selectedDocumentId)}
@@ -3123,7 +3135,7 @@ export default function App(): React.JSX.Element {
             return ok
           }}
           backingUp={backingUp}
-          onExportBackup={() => void handleExportBackup()}
+          onExportBackup={include => void handleExportBackup(include)}
           onImportBackup={() => void handleImportBackup()}
           onExportFolderPdfs={input => void handleExportFolderPdfs(input)}
           onExportFolderBibtex={input => void handleExportFolderBibtex(input)}
@@ -3803,6 +3815,7 @@ export default function App(): React.JSX.Element {
           onJumpToPage={page => { remember(); handleJumpToPage(page) }}
           onJumpToCitation={handleJumpToCitation}
           onPrepareRagIndex={handlePrepareRagIndex}
+          onVerifyReply={message => setResearchDesk({ seed: { kind: 'ai', message } })}
           onSaveReplyAsNote={handleSaveAiReplyAsNote}
           onUsageMutated={() => {
             void refreshUsageAndBalance({ refreshBalance: false })
@@ -3818,6 +3831,7 @@ export default function App(): React.JSX.Element {
           onSelectPaneId={setActivePaneId}
           onClose={() => setAnnotationsOpen(false)}
           onSelectAnnotation={handleJumpToAnnotation}
+          onCollect={annotation => setResearchDesk({ seed: { kind: 'annotation', annotation } })}
           onUpdateAnnotation={handleUpdateAnnotation}
           onDeleteAnnotation={handleDeleteAnnotation}
           onExportMarkdown={handleExportAnnotationsMarkdown}
@@ -3835,6 +3849,17 @@ export default function App(): React.JSX.Element {
           </div>
         )}
       </main>
+      {researchDesk && <ResearchDesk documents={library.documents} activeId={activeDocumentId}
+        getPage={() => resolvePaneHandle(effectiveActivePaneId)?.getPageNumber() ?? 1}
+        seed={researchDesk.seed} onClose={() => setResearchDesk(null)}
+        onRead={(id, page, quote) => {
+          const doc = docByIdRef.current.get(id)
+          if (!doc) { library.reportError('文献不可用，请检查回收站。'); return }
+          setResearchDesk(null)
+          const query = quote.trim().replace(/\s+/g, ' ').slice(0, 120)
+          handleJumpToSearchHit({ documentId: id, displayTitle: doc.displayTitle, originalFilename: doc.originalFilename,
+            source: 'original', pageNumber: page, query, snippet: query })
+        }} />}
       {tool === 'commands' && <CommandPalette actions={commands} onClose={closeTool} onOpen={openToolDocument}
         recent={library.recentIds.slice(0, 5).flatMap(id => docById.get(id) ?? [])}
         onHit={hit => { closeTool(); handleJumpToSearchHit(hit) }} />}

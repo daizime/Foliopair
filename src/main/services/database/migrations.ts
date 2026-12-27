@@ -1,6 +1,6 @@
 import type Database from 'better-sqlite3'
 
-export const DATABASE_VERSION = 13
+export const DATABASE_VERSION = 14
 
 /** 在同一连接、同一事务中按版本依次补齐表结构。失败时保留原库版本。 */
 export function migrateDatabase(database: Database.Database): void {
@@ -253,6 +253,23 @@ export function migrateDatabase(database: Database.Database): void {
         CREATE INDEX IF NOT EXISTS idx_translation_history
           ON translation_revisions(document_id, page_number, block_id, target_language, id DESC);
         PRAGMA user_version = 13;
+      `)
+    }
+    if (version < 14) {
+      database.exec(`
+        CREATE TABLE IF NOT EXISTS research_books (
+          id TEXT PRIMARY KEY NOT NULL, revision INTEGER NOT NULL, title TEXT NOT NULL,
+          question TEXT NOT NULL, notes TEXT NOT NULL, draft TEXT NOT NULL,
+          dimensions TEXT NOT NULL CHECK(json_valid(dimensions)), updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS research_sources (
+          book_id TEXT NOT NULL REFERENCES research_books(id) ON DELETE CASCADE,
+          document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+          ordinal INTEGER NOT NULL, cards TEXT NOT NULL CHECK(json_valid(cards)),
+          PRIMARY KEY(book_id, document_id), UNIQUE(book_id, ordinal)
+        );
+        CREATE INDEX IF NOT EXISTS idx_research_document ON research_sources(document_id);
+        PRAGMA user_version = 14;
       `)
     }
   })()

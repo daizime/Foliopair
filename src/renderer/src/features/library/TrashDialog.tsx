@@ -33,7 +33,7 @@ export function TrashDialog({ onClose, onChange }: { onClose(): void; onChange()
   }
 
   return <ToolDialog title="回收站" onClose={onClose}>
-    <p>保留本机 PDF、批注、进度和译文，不参与检索或备份。永久删除或重置文献库后无法恢复。</p>
+    <p>保留本机 PDF、批注、进度、译文和关联证据，不参与检索或备份。永久删除会清除关联证据，主题笔记与综述中已写入的文字仍会保留。</p>
     {error && <p role="alert">{error}</p>}
     {!busy && !error && items.length === 0 && <p className="pf-subtle">回收站为空</p>}
     {busy && <p role="status">处理中…</p>}

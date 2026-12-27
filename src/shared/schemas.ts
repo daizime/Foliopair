@@ -36,6 +36,7 @@ export const readerStateSchema = z.object({
 }).strict()
 export const pageCountArgsSchema = z.tuple([documentIdSchema, pageNumberSchema])
 export const noArgsSchema = z.tuple([])
+export const exportBackupArgsSchema = z.union([noArgsSchema, z.tuple([z.boolean()])])
 export const documentIdArgsSchema = z.tuple([documentIdSchema])
 export const deleteDocumentArgsSchema = z.union([documentIdArgsSchema, z.tuple([documentIdSchema, z.boolean()])])
 export const renameDocumentArgsSchema = z.tuple([documentIdSchema, displayTitleSchema])
@@ -894,3 +895,33 @@ export const cancelQuickTranslateArgsSchema = z.union([
   z.tuple([]),
   z.tuple([z.string().trim().min(1).max(64).refine(isSafeText, '请求 ID 无效。').optional()])
 ])
+
+const researchLine = (max: number) => z.string().trim().min(1).max(max).refine(isSafeText)
+const researchText = (max: number) => z.string().max(max).refine(isSafeMultilineText)
+const researchRevision = z.number().int().min(0).max(2147483647)
+export const evidenceSchema = z.object({
+  id: z.uuid(), page: pageNumberSchema, endPage: pageNumberSchema,
+  source: z.enum(['manual', 'annotation', 'ai']), dimension: researchLine(48),
+  quote: researchText(64000), claim: researchText(12000).refine(text => !!text.trim(), '请填写陈述。'),
+  comment: researchText(8000), verdict: z.enum(['pending', 'verified', 'contradicted', 'insufficient'])
+}).strict().refine(card => card.endPage >= card.page && card.endPage - card.page < 64, '页码范围无效。')
+  .refine(card => card.verdict !== 'verified' || !!card.quote.trim(), '已核验的陈述须附摘录。')
+export const researchBookSchema = z.object({
+  id: z.uuid(), revision: researchRevision, title: researchLine(100),
+  question: researchText(2000), notes: researchText(80000), draft: researchText(200000),
+  dimensions: z.array(researchLine(48)).min(1).max(30),
+  sources: z.array(z.object({ documentId: documentIdSchema, cards: z.array(evidenceSchema).max(300) }).strict()).max(50)
+}).strict().superRefine((book, ctx) => {
+  const cards = book.sources.flatMap(s => s.cards)
+  if (new Set(book.dimensions).size !== book.dimensions.length ||
+      new Set(book.sources.map(s => s.documentId)).size !== book.sources.length ||
+      new Set(cards.map(c => c.id)).size !== cards.length || cards.some(c => !book.dimensions.includes(c.dimension))) {
+    ctx.addIssue({ code: 'custom', message: '来源、对比维度或证据重复，或证据缺少对应维度。' })
+  }
+  if (cards.length > 1000 || JSON.stringify(book).length > 4_000_000) {
+    ctx.addIssue({ code: 'custom', message: '主题过大，请拆分为多个研究主题。' })
+  }
+})
+export const saveResearchArgsSchema = z.tuple([researchBookSchema])
+export const deleteResearchArgsSchema = z.tuple([z.uuid(), researchRevision])
+export const exportResearchArgsSchema = z.tuple([z.uuid(), researchRevision, z.enum(['md', 'csv', 'xlsx'])])

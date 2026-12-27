@@ -73,6 +73,23 @@ export function pendingPages(task: TranslationTask): number[] {
   return task.pages.filter(page => !finished.has(page))
 }
 
+export type ReadingPage = { documentId: string; page: number }
+
+/**
+ * 在本次获准的待译页中选取下一页。只改执行顺序，不改持久化范围，也不重复已处理的页。
+ * 需要检测参考文献边界时必须保持顺序，否则会提前发送可能应跳过的内容。
+ */
+export function nextTaskPage(documentId: string, pages: readonly number[], skipReferences: boolean) {
+  const pending = new Set(pages)
+  const order = pending.values()
+  return (active: ReadingPage | null) => {
+    if (!skipReferences && active?.documentId === documentId && pending.delete(active.page)) return active.page
+    const page = order.next().value
+    if (page !== undefined) pending.delete(page)
+    return page
+  }
+}
+
 export function settlePage(
   task: TranslationTask,
   page: number,

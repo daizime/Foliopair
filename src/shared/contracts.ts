@@ -1,3 +1,4 @@
+import type { BookSummary, ResearchBook, ResearchFormat } from './research'
 import type { RelatedPaperRecommendationPayload } from './related-papers'
 import type { TranslationPageResponse } from './translation-failure'
 export type {
@@ -390,6 +391,7 @@ export interface ExportBackupResult {
   annotationCount: number
   translationCount: number
   glossaryCount: number
+  researchCount?: number
 }
 
 export interface ImportBackupResult {
@@ -400,6 +402,8 @@ export interface ImportBackupResult {
   restoredAnnotations: number
   restoredTranslations: number
   restoredGlossary: number
+  restoredResearch?: number
+  existingResearch?: number
 }
 
 export interface ResetLibraryResult {
@@ -1029,6 +1033,11 @@ export interface PaperFlowAPI {
   cancelAiChat(requestId?: string): Promise<void>
   clearChatMessages(sessionKey: string): Promise<void>
   exportSlideDeckPptx(deck: AcademicSlideDeck): Promise<ExportSlideDeckResult>
+  listResearchBooks(): Promise<BookSummary[]>
+  loadResearchBook(id: string): Promise<ResearchBook>
+  saveResearchBook(book: ResearchBook): Promise<ResearchBook>
+  deleteResearchBook(id: string, revision: number): Promise<void>
+  exportResearchBook(id: string, revision: number, format: ResearchFormat): Promise<ExportMarkdownContentResult>
   exportMarkdownContent(suggestedName: string, markdown: string): Promise<ExportMarkdownContentResult>
   searchLiterature(input: SearchLiteratureInput): Promise<SearchLiteratureResult>
   importLiteraturePdf(input: ImportLiteraturePdfInput): Promise<ImportResult>
@@ -1056,7 +1065,7 @@ export interface PaperFlowAPI {
   updateAnnotation(input: UpdateAnnotationInput): Promise<AnnotationRecord>
   deleteAnnotation(annotationId: string): Promise<void>
   exportAnnotationsMarkdown(documentId: string): Promise<ExportAnnotationsResult>
-  exportBackup(): Promise<ExportBackupResult>
+  exportBackup(includeResearch?: boolean): Promise<ExportBackupResult>
   importBackup(): Promise<ImportBackupResult>
   exportFolderPdfs(input: ExportFolderPdfsInput): Promise<ExportFolderPdfsResult>
   copyText(text: string): Promise<void>
@@ -1141,6 +1150,8 @@ export const CHANNELS = {
   cancelAiChat: 'ai-chat:cancel',
   clearChatMessages: 'ai-chat:clear',
   exportSlideDeckPptx: 'ai-chat:export-pptx',
+  listResearchBooks: 'research:list', loadResearchBook: 'research:load', saveResearchBook: 'research:save',
+  deleteResearchBook: 'research:delete', exportResearchBook: 'research:export',
   exportMarkdownContent: 'ai-chat:export-md',
   searchLiterature: 'literature:search',
   importLiteraturePdf: 'literature:import-pdf',

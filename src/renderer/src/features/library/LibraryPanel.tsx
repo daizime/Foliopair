@@ -73,7 +73,7 @@ interface Props {
   onDelete(id: string): Promise<boolean>
   onResetLibrary?(): Promise<boolean>
   backingUp?: boolean
-  onExportBackup?(): void
+  onExportBackup?(includeResearch: boolean): void
   onImportBackup?(): void
   onExportFolderPdfs?(input: ExportFolderPdfsInput): void
   onExportFolderBibtex?(input: { scope: 'all' | 'unassigned' | 'folder'; folderId?: string }): void
@@ -266,6 +266,7 @@ export function LibraryPanel({
   const [creatingFolderBusy, setCreatingFolderBusy] = useState(false)
   const [settingsFolderId, setSettingsFolderId] = useState<string | null>(null)
   const [dropTargetKey, setDropTargetKey] = useState<string | null>(null)
+  const includeResearchRef = useRef<HTMLInputElement | null>(null)
   const renameInputRef = useRef<HTMLInputElement | null>(null)
   const panelRef = useRef<HTMLElement | null>(null)
   const currentResizeRef = useRef<{ startY: number; startHeight: number } | null>(null)
@@ -1300,6 +1301,11 @@ export function LibraryPanel({
             ) : null}
             {onExportBackup || onImportBackup ? (
               <div className="library-popover__section">
+                {onExportBackup && <label className="library-folder-export-opt"
+                  title="本次包含主题笔记、综述及在库证据。笔记和草稿可能保留已移除的来源。">
+                  <input type="checkbox" ref={includeResearchRef} disabled={backingUp || importing} />
+                  <span>同时备份科研主题与摘录</span>
+                </label>}
                 {onExportBackup ? (
                   <button
                     type="button"
@@ -1308,7 +1314,7 @@ export function LibraryPanel({
                     disabled={backingUp || importing}
                     onClick={() => {
                       setMoreMenuOpen(false)
-                      onExportBackup()
+                      onExportBackup(includeResearchRef.current?.checked === true)
                     }}
                   >
                     {backingUp ? '处理中…' : '一键备份 (.zip)'}
@@ -1347,7 +1353,7 @@ export function LibraryPanel({
                   </button>
                 ) : (
                   <div className="library-reset-confirm-bar" data-testid="library-reset-confirm-bar" role="alert">
-                    <span>将永久清空全部 PDF、回收站、分类与批注（保留翻译设置），确认继续？</span>
+                    <span>将永久清空全部 PDF、回收站、分类、批注及科研主题（保留翻译设置），确认继续？</span>
                     <div className="library-reset-confirm-bar__actions">
                       <button
                         type="button"

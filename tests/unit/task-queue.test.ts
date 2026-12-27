@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest'
 import type { DocumentRecord } from '../../src/shared/contracts'
 import {
-  taskPageStates, makeTask, pendingPages, readTasks, reconcileTasks, settlePage, writeTasks,
+  taskPageStates, makeTask, nextTaskPage, pendingPages, readTasks, reconcileTasks, settlePage, writeTasks,
   type TranslationTask
 } from '../../src/renderer/src/features/translation/task-queue'
 
@@ -22,6 +22,19 @@ function roundTrip(tasks: TranslationTask[]) {
 }
 
 describe('翻译任务范围与断点', () => {
+  test('仅提升当前文献已选且未执行的阅读页，返回证据页不重复计费或改变任务范围', () => {
+    const task = makeTask(doc(), '中文', '2-5,8', false)
+    const next = nextTaskPage(task.documentId, task.pages, task.skipReferences)
+    const read = (page: number) => ({ documentId: task.documentId, page })
+    expect([next(read(5)), next(read(5)), next(read(7)), next({ documentId: doc(2).id, page: 8 }), next(null)])
+      .toEqual([5, 2, 3, 4, 8])
+    expect(next(read(2))).toBeUndefined()
+    expect(task.pages).toEqual([2, 3, 4, 5, 8])
+    const resume = nextTaskPage(task.documentId, [2, 5, 8], false)
+    expect([resume(read(4)), resume(read(8)), resume(read(8))]).toEqual([2, 8, 5])
+    const ordered = nextTaskPage(task.documentId, [2, 5, 8], true)
+    expect([ordered(read(8)), ordered(read(8)), ordered(read(8))]).toEqual([2, 5, 8])
+  })
   test('空白选择全文，支持合并重叠区间，保持文献顺序', () => {
     expect(makeTask(doc(), '中文', '  ', true).pages).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
     expect(makeTask(doc(), '中文', '8， 3 - 5, 4至6 2~3, 8', false).pages).toEqual([2, 3, 4, 5, 6, 8])

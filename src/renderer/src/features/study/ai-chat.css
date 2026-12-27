@@ -529,6 +529,7 @@ button.ai-chat-edge-tab:active:enabled {
 
 .ai-chat-bubble__meta {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -1246,6 +1247,8 @@ html[data-theme='dark'] .ai-chat-composer textarea {
 
 .ai-chat-bubble__actions {
   display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: center;
   gap: 6px;
 }

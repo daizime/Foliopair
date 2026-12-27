@@ -19,6 +19,7 @@ export interface AnnotationsDrawerProps {
   onSelectPaneId?(paneId: string): void
   onClose(): void
   onSelectAnnotation(annotation: AnnotationRecord): void
+  onCollect?(annotation: AnnotationRecord): void
   onUpdateAnnotation(id: string, patch: { color?: AnnotationColor; note?: string }): Promise<void>
   onDeleteAnnotation(id: string): Promise<void>
   onExportMarkdown(): Promise<{ canceled: boolean; markdown: string; count: number; fileName?: string } | null>
@@ -44,6 +45,7 @@ export function AnnotationsDrawer({
   onSelectPaneId,
   onClose,
   onSelectAnnotation,
+  onCollect,
   onUpdateAnnotation,
   onDeleteAnnotation,
   onExportMarkdown
@@ -195,6 +197,7 @@ export function AnnotationsDrawer({
                   <>
                     {ann.note ? <p className="study-annotation-card__note">{ann.note}</p> : null}
                     <div className="study-annotation-card__actions">
+                      {onCollect && <button type="button" onClick={() => onCollect(ann)}>收为证据</button>}
                       <button
                         type="button"
                         onClick={() => {

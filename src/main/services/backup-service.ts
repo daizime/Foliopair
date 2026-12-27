@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { lstat, mkdir, readdir, writeFile } from 'node:fs/promises'
 import { basename, join, resolve, sep } from 'node:path'
@@ -21,6 +22,7 @@ import {
   libraryFolderSchema,
   pageNumberSchema,
   readingStatusSchema,
+  researchBookSchema,
   researchProfileSchema
 } from '../../shared/schemas'
 import { formatAnnotationsMarkdown } from './annotation-export'
@@ -92,7 +94,8 @@ const backupManifestSchema = z.object({
   annotations: z.array(backupAnnotationSchema).default([]),
   translations: z.array(backupTranslationSchema).default([]),
   glossary: z.array(glossaryEntrySchema).default([]),
-  researchProfile: researchProfileSchema.nullable().optional()
+  researchProfile: researchProfileSchema.nullable().optional(),
+  researchBooks: z.array(researchBookSchema).refine(books => new Set(books.map(b => b.id)).size === books.length).optional()
 })
 
 export type BackupManifest = z.infer<typeof backupManifestSchema>
@@ -103,6 +106,7 @@ export interface ExportBackupArchiveOutput {
   annotationCount: number
   translationCount: number
   glossaryCount: number
+  researchCount?: number
 }
 
 export interface ImportBackupArchiveOutput {
@@ -111,6 +115,8 @@ export interface ImportBackupArchiveOutput {
   restoredAnnotations: number
   restoredTranslations: number
   restoredGlossary: number
+  restoredResearch?: number
+  existingResearch?: number
 }
 
 const WINDOWS_RESERVED_NAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i
@@ -315,7 +321,7 @@ export class BackupService {
     private readonly zipOptions?: ReadZipOptions
   ) {}
 
-  async exportBackupArchive(): Promise<ExportBackupArchiveOutput> {
+  async exportBackupArchive(includeResearch = false): Promise<ExportBackupArchiveOutput> {
     const storedDocs = this.database.listStoredDocuments()
     const folders = this.database.listFolders()
     const readerStates = new Map(this.database.listAllReaderStates().map(state => [state.documentId, state]))
@@ -442,6 +448,9 @@ export class BackupService {
     }
 
     const researchProfile = readResearchProfile(this.database)
+    const researchBooks = includeResearch
+      ? this.database.research.list().map(({ id, revision }) => this.database.research.load(id, revision))
+      : undefined
 
     const manifest: BackupManifest = {
       schemaVersion: 1,
@@ -452,7 +461,8 @@ export class BackupService {
       annotations: manifestAnnotations,
       translations: manifestTranslations,
       glossary,
-      researchProfile
+      researchProfile,
+      researchBooks
     }
 
     entries.push({
@@ -482,6 +492,7 @@ export class BackupService {
           `批注笔记：${manifestAnnotations.length} 条`,
           `译文缓存：${manifestTranslations.length} 块`,
           `专业术语：${glossary.length} 条`,
+          researchBooks ? `另含 ${researchBooks.length} 个科研主题及摘录，请妥善保管。恢复时保留本地同一主题。` : '不包含科研主题。',
           '',
           '如何在其他工具中使用：',
           '- Foliopair：在文献库左下角点击「恢复备份」并选择本 .zip 文件即可一键无损还原（含分类文件夹与专属术语表）。',
@@ -510,7 +521,8 @@ export class BackupService {
       documentCount: manifestDocs.length,
       annotationCount: manifestAnnotations.length,
       translationCount: manifestTranslations.length,
-      glossaryCount: glossary.length
+      glossaryCount: glossary.length,
+      ...(researchBooks && { researchCount: researchBooks.length })
     }
   }
 
@@ -530,6 +542,21 @@ export class BackupService {
     const manifest = backupManifestSchema.parse(parsedJson)
     // 在写库前核对跨页引用，避免无效的后续页让整条批注在逐项恢复时被跳过。
     const owners = new Map(manifest.documents.map(doc => [doc.sha256, doc]))
+    const books = manifest.researchBooks ?? []
+    const original = new Map(manifest.documents.map(doc => [doc.id, doc]))
+    const referenced = new Set<string>()
+    if (books.length && (original.size !== manifest.documents.length || owners.size !== manifest.documents.length)) {
+      throw new Error('备份中的科研主题无法唯一匹配文献。')
+    }
+    for (const book of books) {
+      for (const source of book.sources) {
+        const owner = original.get(source.documentId)
+        if (!owner || source.cards.some(c => !owner.pageCount || c.endPage > owner.pageCount)) {
+          throw new Error('备份中的科研证据缺少原文或页码超出范围。')
+        }
+        referenced.add(owner.id)
+      }
+    }
     for (const annotation of manifest.annotations) {
       const lastPage = annotation.additionalPages?.at(-1)
       if (!lastPage) continue
@@ -544,6 +571,9 @@ export class BackupService {
       if (!pdfEntry) throw new Error(`备份包缺少 PDF 文件：${doc.pdfPath}`)
       if (!validatePdfSize(pdfEntry.byteLength) || !validatePdfHeader(pdfEntry)) {
         throw new Error(`备份包中的 PDF 无效或超出大小限制：${doc.pdfPath}`)
+      }
+      if (referenced.has(doc.id) && createHash('sha256').update(pdfEntry).digest('hex') !== doc.sha256) {
+        throw new Error('科研证据对应的 PDF 与备份清单不一致。')
       }
     }
 
@@ -673,6 +703,16 @@ export class BackupService {
       restoredTranslations += group.items.length
     }
 
+    // 文献在新设备上可能取得不同 UUID，也可能因相同内容复用已有文献。
+    const restoredResearch = this.database.research.restoreMissing(books.map(book => ({
+      ...book,
+      sources: book.sources.map(source => {
+        const owner = original.get(source.documentId)
+        const documentId = owner && shaToDocumentId.get(owner.sha256)
+        if (!documentId) throw new Error('无法将科研证据关联到导入的文献。')
+        return { ...source, documentId }
+      })
+    })))
     const restoredGlossary = mergeGlossaryIntoSettings(this.database, manifest.glossary)
 
     if (manifest.researchProfile && manifest.researchProfile.mode !== 'skipped') {
@@ -687,7 +727,8 @@ export class BackupService {
       existingDocuments,
       restoredAnnotations,
       restoredTranslations,
-      restoredGlossary
+      restoredGlossary,
+      ...(manifest.researchBooks && { restoredResearch, existingResearch: books.length - restoredResearch })
     }
   }
 

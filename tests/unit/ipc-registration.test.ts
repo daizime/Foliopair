@@ -1,5 +1,10 @@
 import { beforeEach, expect, test, vi } from 'vitest'
 import type { BrowserWindow } from 'electron'
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { newBook } from '../../src/renderer/src/features/study/research-tools'
+import type { ResearchBook } from '../../src/shared/research'
 import { registerIpc } from '../../src/main/ipc'
 import { LibraryDatabase, QUICK_TRANSLATE_CACHE_KEY } from '../../src/main/services/database'
 import { QuickTranslateService } from '../../src/main/services/quick-translate-service'
@@ -8,7 +13,9 @@ import { TranslationPageError, unwrapTranslation } from '../../src/shared/transl
 
 // 合成窗口和服务，仅替换 Electron 边界，执行真实的通道注册和参数校验。
 const handlers = vi.hoisted(() => new Map<string, (event: unknown, ...args: unknown[]) => unknown>())
+const showSaveDialog = vi.hoisted(() => vi.fn())
 vi.mock('electron', () => ({
+  dialog: { showSaveDialog },
   app: { isPackaged: true },
   ipcMain: {
     handle(channel: string, handler: (event: unknown, ...args: unknown[]) => unknown) {
@@ -135,6 +142,7 @@ test('合成划词记录在重置时不可重建，重置后内存和 SQLite 都
     service.saveSettings({ enabled: true, onlineEnabled: false, preferredSource: 'mymemory' })
     const reset = invoke(CHANNELS.resetLibrary, event)
     await expect(invoke(CHANNELS.quickTranslate, event, query)).rejects.toThrow('清空文献库')
+    await expect(invoke(CHANNELS.saveResearchBook, event, newBook())).rejects.toThrow('清空文献库')
     resume()
     await reset
     expect(db.getSetting(QUICK_TRANSLATE_CACHE_KEY)).toBeNull()
@@ -146,5 +154,55 @@ test('合成划词记录在重置时不可重建，重置后内存和 SQLite 都
   } finally {
     resume()
     db.close()
+  }
+})
+
+test('备份科研主题仅接受显式布尔值和原有的空参数', async () => {
+  await expect(invoke(CHANNELS.exportBackup, event, 'true')).rejects.toThrow('请求参数无效')
+  await expect(invoke(CHANNELS.exportBackup, event, true, '路径')).rejects.toThrow('请求参数无效')
+  for (const args of [[], [false], [true]]) {
+    showSaveDialog.mockResolvedValueOnce({ canceled: true })
+    await expect(invoke(CHANNELS.exportBackup, event, ...args)).resolves.toMatchObject({ canceled: true })
+  }
+  expect(showSaveDialog.mock.calls.map(call => call[1].title)).toEqual([
+    '导出文献库一键备份包', '导出文献库一键备份包', '导出备份（含科研主题、笔记与摘录）'
+  ])
+})
+
+test('科研导出不接受渲染进程路径，确认窗口返回后重新核对版本，写入合成目录', async () => {
+  handlers.clear()
+  const db = new LibraryDatabase(':memory:')
+  const dir = await mkdtemp(join(tmpdir(), 'foliopair-research-export-'))
+  const filePath = join(dir, 'synthetic.md')
+  const services = [() => ({ webContents: sender }), db, {}]
+  registerIpc(...services as unknown as Parameters<typeof registerIpc>)
+  try {
+    const input = { ...newBook(), title: '合成/主题', notes: '模拟笔记' }
+    await expect(invoke(CHANNELS.saveResearchBook, { ...event, senderFrame: { ...frame } }, input)).rejects.toThrow('拒绝')
+    const saved = await invoke(CHANNELS.saveResearchBook, event, input) as ResearchBook
+    expect(await invoke(CHANNELS.loadResearchBook, event, saved.id)).toEqual(saved)
+    const call = (...args: unknown[]) => invoke(CHANNELS.exportResearchBook, event, saved.id, saved.revision, ...args)
+    await expect(call('md', filePath)).rejects.toThrow('请求参数无效')
+    await expect(call('pdf')).rejects.toThrow('请求参数无效')
+    expect(showSaveDialog).not.toHaveBeenCalled()
+    showSaveDialog.mockResolvedValueOnce({ canceled: true, filePath })
+    await expect(call('md')).resolves.toEqual({ canceled: true })
+    expect(showSaveDialog.mock.calls[0][1].defaultPath).toBe('Foliopair-合成_主题.md')
+    showSaveDialog.mockResolvedValueOnce({ canceled: false, filePath })
+    await expect(call('csv')).rejects.toThrow('扩展名')
+    expect(await readdir(dir)).toEqual([])
+    showSaveDialog.mockResolvedValueOnce({ canceled: false, filePath })
+    await expect(call('md')).resolves.toEqual({ canceled: false, fileName: 'synthetic.md' })
+    const written = await readFile(filePath, 'utf8')
+    expect(written).toContain('模拟笔记')
+    showSaveDialog.mockImplementationOnce(async () => {
+      db.research.save({ ...saved, notes: '已在另一处修改' })
+      return { canceled: false, filePath }
+    })
+    await expect(call('md')).rejects.toThrow('变化')
+    expect(await readFile(filePath, 'utf8')).toBe(written)
+  } finally {
+    db.close()
+    await rm(dir, { recursive: true, force: true })
   }
 })

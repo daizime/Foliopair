@@ -9,12 +9,14 @@ import type { PageLayoutResult } from '../reader/layout-analysis'
 import { createBackgroundPdf } from './background-pdf'
 import type { useTranslationJobs } from './useTranslationJobs'
 import type { TaskRun } from './task-scheduler'
+import { nextTaskPage, type ReadingPage } from './task-queue'
 
 type Cache = Map<number, Map<string, TranslatedBlockRecord>>
 type JobControls = Pick<ReturnType<typeof useTranslationJobs>,
   'jobs' | 'setDocBatchQueue' | 'setDocTranslatingPage' | 'recordPageResult'>
 
 interface Options extends JobControls {
+  readingPageRef: RefObject<ReadingPage | null>
   selectedDocumentId: string | null
   totalPageCount: number
   selectedDocumentIdRef: RefObject<string | null>
@@ -41,7 +43,7 @@ interface BatchOptions {
 
 // 双栏预译沿用连续译的缓存、进度与计费汇总。用户主动发起的连续译允许切换文献后继续。
 export function useBatchTranslation({
-  selectedDocumentId, totalPageCount, selectedDocumentIdRef, layoutsRef, translationsByPageRef,
+  selectedDocumentId, totalPageCount, selectedDocumentIdRef, readingPageRef, layoutsRef, translationsByPageRef,
   analyzePageRef, handlePageLayout, setTranslationsByPage, setTranslationError, setBatchOptionsOpen,
   handleTranslationCompleted, handleTranslationErrorToast, reportNotice, reportError,
   jobs, setDocBatchQueue, setDocTranslatingPage, recordPageResult
@@ -75,6 +77,7 @@ export function useBatchTranslation({
       let failures = 0
       let firstError = ''
       const totalPages = pagePlan.length
+      const nextPage = task ? nextTaskPage(targetDocumentId, pagePlan, task.skipReferences) : null
       if (!task || selectedDocumentIdRef.current === targetDocumentId) {
         setBatchOptionsOpen(false)
         setTranslationError(null)
@@ -104,12 +107,13 @@ export function useBatchTranslation({
 
       try {
         for (let idx = 0; idx < pagePlan.length; idx += 1) {
-          const pageNumber = pagePlan[idx]
-          const skipReferences = retry?.[pageNumber]?.skipReferences ?? Boolean(options?.skipReferences)
           if (stopped()) break
+          if (task && idx > 0) await task.wait(token)
+          if (stopped()) break
+          const pageNumber = nextPage ? nextPage(readingPageRef.current) : pagePlan[idx]
+          if (pageNumber === undefined) break
+          const skipReferences = retry?.[pageNumber]?.skipReferences ?? task?.skipReferences ?? Boolean(options?.skipReferences)
           if (task) {
-            if (idx > 0) await task.wait(token)
-            if (stopped()) break
             task.begin(pageNumber)
             // 语境只用首页与前一页。长任务无需保留已经处理过的整本文献。
             for (const key of loopLayouts.keys()) {
@@ -287,7 +291,7 @@ export function useBatchTranslation({
       }
     },
     [
-      selectedDocumentId, totalPageCount, selectedDocumentIdRef, layoutsRef, translationsByPageRef,
+      selectedDocumentId, totalPageCount, selectedDocumentIdRef, readingPageRef, layoutsRef, translationsByPageRef,
       analyzePageRef, handlePageLayout, setTranslationsByPage, setTranslationError, setBatchOptionsOpen,
       handleTranslationCompleted, handleTranslationErrorToast, reportNotice, reportError,
       jobs, setDocBatchQueue, setDocTranslatingPage, recordPageResult

@@ -225,6 +225,7 @@ export function TranslationTaskCenter({
           <div className="task-center__summary" aria-live="polite">
             {plan.issue ? <p className="task-center__warning">{plan.issue}</p> : <>
               <strong>已选 {selected.size} 篇 · {plan.count} 页</strong>
+              <p>{skipReferences ? '按页码顺序检测参考文献并停止。' : '优先翻译当前阅读页，仅限所选范围内尚未处理的页。'}</p>
               <p>{plan.count ? usageEstimate(usage, plan.count) : '页码范围适用于每篇文献，留空将翻译全文。'}</p>
             </>}
           </div>

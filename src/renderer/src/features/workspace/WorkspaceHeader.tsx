@@ -38,6 +38,7 @@ function ReadingThemeIcon({ theme }: { theme: ReadingTheme }): React.JSX.Element
 export interface WorkspaceHeaderProps {
   pendingTasks: number
   onCommands(): void
+  onOpenResearch(): void
   commandsKey: string
   onOpenTasks(): void
   libraryCollapsed: boolean
@@ -73,6 +74,7 @@ export interface WorkspaceHeaderProps {
 export function WorkspaceHeader({
   pendingTasks,
   onCommands,
+  onOpenResearch,
   commandsKey,
   onOpenTasks,
   libraryCollapsed,
@@ -135,6 +137,8 @@ export function WorkspaceHeader({
           </button>
           <button type="button" aria-haspopup="dialog" aria-label="命令与本地检索"
             title={'命令与本地检索 · ' + commandsKey} onClick={onCommands}>命令</button>
+          <button type="button" className="app-header__research" aria-haspopup="dialog"
+            title="对比论文、核验证据与整理综述" onClick={onOpenResearch}>科研工作台</button>
           <button type="button" aria-label="翻译任务中心" aria-haspopup="dialog" onClick={onOpenTasks}
             className={pendingTasks ? 'is-active' : undefined}
             title={`翻译任务中心 · ${pendingTasks} 篇待完成`}>

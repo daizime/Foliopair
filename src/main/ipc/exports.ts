@@ -6,6 +6,7 @@ import {
   createAnnotationArgsSchema,
   deleteAnnotationArgsSchema,
   exportAnnotationsArgsSchema,
+  exportBackupArgsSchema,
   exportFolderBibtexArgsSchema,
   exportFolderPdfsArgsSchema,
   exportMarkdownContentArgsSchema,
@@ -95,10 +96,10 @@ export function registerExports(
 
   if (backups) {
     handle(CHANNELS.exportBackup, async (window, args) => {
-      noArgsSchema.parse(args)
+      const [includeResearch = false] = exportBackupArgsSchema.parse(args)
       const dateTag = new Date().toISOString().slice(0, 10)
       const selection = await dialog.showSaveDialog(window, {
-        title: '导出文献库一键备份包',
+        title: includeResearch ? '导出备份（含科研主题、笔记与摘录）' : '导出文献库一键备份包',
         defaultPath: `Foliopair-Backup-${dateTag}.zip`,
         filters: [{ name: 'Foliopair 备份压缩包', extensions: ['zip'] }]
       })
@@ -111,7 +112,7 @@ export function registerExports(
           glossaryCount: 0
         }
       }
-      const exported = await backups.exportBackupArchive()
+      const exported = await backups.exportBackupArchive(includeResearch)
       await writeFile(selection.filePath, exported.zipBuffer)
       return {
         canceled: false,
@@ -119,7 +120,8 @@ export function registerExports(
         documentCount: exported.documentCount,
         annotationCount: exported.annotationCount,
         translationCount: exported.translationCount,
-        glossaryCount: exported.glossaryCount
+        glossaryCount: exported.glossaryCount,
+        ...(includeResearch && { researchCount: exported.researchCount })
       }
     })
 

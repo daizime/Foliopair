@@ -343,9 +343,12 @@ async function start(): Promise<void> {
   }
   const readInitialTheme = (): ReturnType<typeof normalizeReadingTheme> =>
     normalizeReadingTheme(database?.getSetting(WINDOW_THEME_SETTING_KEY))
-  await createWindow(remember, readInitialTheme())
+  const openReader = () => createWindow(remember, readInitialTheme(), () => {
+    if (!movingDirectory && !installerToLaunch) quitting = false
+  })
+  await openReader()
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) void createWindow(remember, readInitialTheme())
+    if (BrowserWindow.getAllWindows().length === 0) void openReader()
   })
 }
 

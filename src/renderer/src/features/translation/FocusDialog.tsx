@@ -49,7 +49,7 @@ export function FocusDialog({ doc, handle, onSaved, onRead, onClose }: {
   }
   const block = data?.page === page ? data.inputs[index] : null
   const row = data?.translations.find(t => t.blockId === block?.blockId && t.sourceHash === block?.sourceHash)
-  return <ToolDialog title="段落精读与校对" wide onClose={() => { if (canLeave()) onClose() }}>
+  return <ToolDialog title="段落精读与校对" wide unsaved={dirty} onClose={() => { if (canLeave()) onClose() }}>
     <div className="pf-row">
       <strong className="pf-grow">{doc.displayTitle}</strong>
       <button disabled={page <= 1} onClick={() => move(page - 1, 0)}>上一页</button>

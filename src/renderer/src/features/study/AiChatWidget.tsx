@@ -126,6 +126,7 @@ export interface AiChatWidgetProps {
   onJumpToPage?(pageNumber: number): void
   onJumpToCitation?(citation: AiMessageCitation, matchedQuoteText?: string): void
   onPrepareRagIndex?(scope: AiChatScope): Promise<void>
+  onVerifyReply?(message: AiChatMessageRecord): void
   onSaveReplyAsNote?(input: { quoteText: string; note: string; pageNumber?: number }): Promise<boolean>
   onUsageMutated?(): void
 }
@@ -208,6 +209,7 @@ export function AiChatWidget({
   onJumpToPage,
   onJumpToCitation,
   onPrepareRagIndex,
+  onVerifyReply,
   onSaveReplyAsNote,
   onUsageMutated
 }: AiChatWidgetProps): React.JSX.Element | null {
@@ -1514,6 +1516,11 @@ export function AiChatWidget({
                             <span>{formatChatBubbleMetaLabel(msg.role, msg.contextSummary)}</span>
                             {msg.role === 'assistant' ? (
                               <span className="ai-chat-bubble__actions">
+                                {onVerifyReply && (
+                                  <button type="button" className="ai-chat-bubble__copy"
+                                    title="将回答与引用逐条对照，保存到科研工作台"
+                                    onClick={() => onVerifyReply(msg)}>核验证据</button>
+                                )}
                                 {activeDocument && onSaveReplyAsNote ? (
                                   <button
                                     type="button"

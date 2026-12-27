@@ -6,6 +6,7 @@ import { PDFDocument } from 'pdf-lib'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BackupService, type BackupManifest } from '../../src/main/services/backup-service'
 import { LibraryDatabase } from '../../src/main/services/database'
+import { newBook, newEntry, saveEntry } from '../../src/renderer/src/features/study/research-tools'
 import { DocumentService } from '../../src/main/services/document-service'
 import { assertZipInputLimits, createZipBuffer, readZipBuffer, ZIP_ARCHIVE_LIMITS } from '../../src/main/services/zip-archive'
 
@@ -250,6 +251,61 @@ describe('合成文献的备份往返、旧包兼容和恢复幂等', () => {
     const archive = await legacyArchive((await sourceBackup.exportBackupArchive()).zipBuffer)
     expect((await targetBackup.importBackupArchive(archive)).restoredAnnotations).toBe(1)
     expect(target.listAllAnnotations()).toHaveLength(2)
+  })
+
+  it('科研主题须主动选择备份，恢复重新关联已入库的论文，不重复或覆盖本机编辑', async () => {
+    const id = await addDocument('synthetic-evidence', 3)
+    const trashed = await addDocument('synthetic-trashed')
+    const entry = newEntry(id, '方法', 2)
+    Object.assign(entry.card, { claim: '间隔一秒', quote: '合成研究材料', verdict: 'verified' })
+    const hidden = newEntry(trashed, '结果')
+    hidden.card.claim = '合成的已移除证据'
+    const book = source.research.save({ ...saveEntry(saveEntry(newBook(), entry), hidden), notes: '合成研究笔记' })
+    source.moveToTrash(trashed)
+    const plain = await sourceBackup.exportBackupArchive()
+    expect(plain).not.toHaveProperty('researchCount')
+    const json = (data: Uint8Array) => readZipBuffer(data).get('foliopair-backup.json')!.toString('utf8')
+    expect(json(plain.zipBuffer)).not.toMatch(/researchBooks|合成研究材料|合成研究笔记/)
+    const optedIn = await sourceBackup.exportBackupArchive(true)
+    expect(optedIn.researchCount).toBe(1)
+    expect(json(optedIn.zipBuffer)).not.toContain('合成的已移除证据')
+    expect(await targetBackup.importBackupArchive(plain.zipBuffer)).not.toHaveProperty('restoredResearch')
+    const newId = target.listDocuments()[0].id
+    expect(newId).not.toBe(id)
+    expect(await targetBackup.importBackupArchive(optedIn.zipBuffer)).toMatchObject({
+      restoredResearch: 1, existingResearch: 0, existingDocuments: 1
+    })
+    const restored = target.research.load(book.id)
+    expect(restored.sources).toEqual([{ documentId: newId, cards: [entry.card] }])
+    expect(restored.notes).toBe(book.notes)
+    const local = target.research.save({ ...restored, notes: '本地新编辑' })
+    expect(await targetBackup.importBackupArchive(optedIn.zipBuffer)).toMatchObject({ restoredResearch: 0, existingResearch: 1 })
+    expect(target.research.load(book.id)).toEqual(local)
+    target.verifyIntegrity()
+  })
+
+  it('科研主题备份先检查引用、页码和原文一致性，错误包不会向空库写入', async () => {
+    const id = await addDocument('synthetic-verified')
+    const entry = newEntry(id, '方法')
+    entry.card.claim = '合成陈述'
+    source.research.save(saveEntry(newBook(), entry))
+    const files = readZipBuffer((await sourceBackup.exportBackupArchive(true)).zipBuffer)
+    const key = 'foliopair-backup.json'
+    const manifest = JSON.parse(files.get(key)!.toString('utf8')) as BackupManifest
+    const sourceRow = manifest.researchBooks![0].sources[0]
+    const altered = () => createZipBuffer([...files].map(([name, data]) => ({
+      name, data: name === key ? Buffer.from(JSON.stringify(manifest)) : data
+    })))
+    sourceRow.documentId = randomUUID()
+    await expect(targetBackup.importBackupArchive(altered())).rejects.toThrow('缺少原文')
+    sourceRow.documentId = id
+    sourceRow.cards[0].endPage = 2
+    await expect(targetBackup.importBackupArchive(altered())).rejects.toThrow('页码超出')
+    sourceRow.cards[0].endPage = 1
+    manifest.documents[0].sha256 = 'a'.repeat(64)
+    await expect(targetBackup.importBackupArchive(altered())).rejects.toThrow('不一致')
+    expect(target.listDocuments()).toEqual([])
+    expect(target.research.list()).toEqual([])
   })
 
   it('同名同级分类及同名子分类保留独立语境、词库和文献归属', async () => {

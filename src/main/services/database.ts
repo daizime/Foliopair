@@ -1,4 +1,5 @@
 import Database from 'better-sqlite3'
+import { ResearchStore } from './database/research'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
@@ -398,6 +399,7 @@ function toPublicDocument(record: StoredDocumentRecord): DocumentRecord {
 /** 数据库位置由主进程以 userData 路径注入；本服务不依赖安装目录。 */
 export class LibraryDatabase {
   private readonly database: Database.Database
+  readonly research: ResearchStore
 
   constructor(filename: string, options?: { fileMustExist?: boolean }) {
     if (filename !== ':memory:' && !options?.fileMustExist) mkdirSync(dirname(filename), { recursive: true })
@@ -407,6 +409,7 @@ export class LibraryDatabase {
       this.database.pragma('journal_mode = WAL')
       this.database.pragma('busy_timeout = 5000')
       migrateDatabase(this.database)
+      this.research = new ResearchStore(this.database)
     } catch (error: unknown) {
       this.database.close()
       throw error
@@ -493,13 +496,19 @@ export class LibraryDatabase {
   moveToTrash(id: string): void {
     const document = this.requireDocument(id)
     if (document.isTemporary) throw new Error('临时文献不能移入回收站。')
-    this.database.prepare('INSERT INTO document_trash (document_id, removed_at) VALUES (?, ?)')
-      .run(document.id, new Date().toISOString())
+    this.database.transaction(() => {
+      this.database.prepare('INSERT INTO document_trash (document_id, removed_at) VALUES (?, ?)')
+        .run(document.id, new Date().toISOString())
+      this.research.invalidate(document.id)
+    })()
   }
 
   restoreDocument(id: string): void {
     const doc = this.getTrashedDocument(id)
-    this.database.prepare('DELETE FROM document_trash WHERE document_id = ?').run(doc.id)
+    this.database.transaction(() => {
+      this.database.prepare('DELETE FROM document_trash WHERE document_id = ?').run(doc.id)
+      this.research.invalidate(doc.id)
+    })()
   }
 
   getByHash(hash: string): StoredDocumentRecord | null {
@@ -633,6 +642,7 @@ export class LibraryDatabase {
     const document = trashOnly ? this.getTrashedDocument(id) : this.requireDocument(id)
     const tx = this.database.transaction((): StoredDocumentRecord => {
       this.database.prepare('DELETE FROM document_rag_fts WHERE document_id = ?').run(document.id)
+      this.research.invalidate(document.id)
       const result = this.database.prepare('DELETE FROM documents WHERE id = ?').run(document.id)
       if (result.changes !== 1) throw new Error('文献不存在，请重新选择文献。')
       this.database.prepare('DELETE FROM app_settings WHERE key = ?').run(`${DOC_SUMMARY_SETTING_PREFIX}${document.id}`)
@@ -1567,6 +1577,7 @@ export class LibraryDatabase {
         .prepare('SELECT COUNT(*) AS count FROM documents WHERE is_temporary = 0')
         .get() as { count: number }
       const folderCountRow = this.database.prepare('SELECT COUNT(*) AS count FROM folders').get() as { count: number }
+      this.database.prepare('DELETE FROM research_books').run()
       this.database.prepare('DELETE FROM annotations').run()
       this.database.prepare('DELETE FROM translation_cache').run()
       this.database.prepare('DELETE FROM document_rag_fts').run()
