@@ -187,6 +187,7 @@ export function useBatchTranslation({
           const allCached = !task && !retry && allBlocks.every(block =>
             isUsableTranslation(pageMap?.get(block.blockId), block.sourceHash, block.sourceText)
           )
+          let cacheHit = allCached
           if (!allCached) {
             setDocTranslatingPage(targetDocumentId, pageNumber)
             const context = buildPageTranslationContext(loopLayouts, pageNumber, loopTranslations)
@@ -218,6 +219,7 @@ export function useBatchTranslation({
               continue
             }
             if (stopped()) break
+            cacheHit = result.translatedCount === 0 && result.fromCacheCount === allBlocks.length
             const updatedPageMap = new Map(loopTranslations.get(pageNumber) ?? [])
             for (const row of result.items) updatedPageMap.set(row.blockId, row)
             loopTranslations.set(pageNumber, updatedPageMap)
@@ -236,7 +238,7 @@ export function useBatchTranslation({
           }
 
           if (!preview) recordPageResult(targetDocumentId, pageNumber, null)
-          task?.settle(pageNumber, 'done', skippedFromPage !== null)
+          task?.settle(pageNumber, cacheHit ? 'cached' : 'done', skippedFromPage !== null)
           if (skippedFromPage !== null) {
             break
           }

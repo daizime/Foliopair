@@ -1065,8 +1065,8 @@ const OverlayPageContent = memo(function OverlayPageContent({
                     type="button"
                     className="translation-block-retranslate-btn"
                     aria-label="重译此段"
-                    title="仅重新翻译此段落"
-                    disabled={isBlockRetranslating || isTranslating}
+                    title={cached?.providerSignature === 'manual-locked' ? '已锁定，打开段落精读可解锁' : '仅重新翻译此段落'}
+                    disabled={isBlockRetranslating || isTranslating || cached?.providerSignature === 'manual-locked'}
                     onClick={event => {
                       event.stopPropagation()
                       onRetranslateBlock(block.pageNumber, blockKey)

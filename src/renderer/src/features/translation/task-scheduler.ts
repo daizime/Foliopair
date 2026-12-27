@@ -8,7 +8,7 @@ export interface TaskRun {
   bind(signal: AbortSignal): void
   wait(signal: AbortSignal): Promise<void>
   begin(page: number): void
-  settle(page: number, outcome: 'done' | 'skipped' | 'failed', skipRest: boolean, message?: string): void
+  settle(page: number, outcome: 'done' | 'cached' | 'skipped' | 'failed', skipRest: boolean, message?: string): void
   stop(message: string, stopQueue?: boolean): void
 }
 type Store = Pick<Storage, 'getItem' | 'setItem'>

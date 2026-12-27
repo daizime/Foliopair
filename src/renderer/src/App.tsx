@@ -68,6 +68,10 @@ import {
 } from './features/translation/usage-format'
 import { useReadingHistory } from './features/reader/useReadingHistory'
 import { restoreTranslatedScroll } from './features/reader/reading-history'
+import { SmartCollections } from './features/library/SmartCollections'
+import { FocusDialog } from './features/translation/FocusDialog'
+import { CommandPalette, type Command } from './features/workspace/CommandPalette'
+import { OfflineExample } from './features/workspace/OfflineExample'
 import { ToolDialog } from './components/ToolDialog'
 import { useTranslationPreview } from './features/translation/useTranslationPreview'
 import { useBatchTranslation } from './features/translation/useBatchTranslation'
@@ -232,6 +236,8 @@ export default function App(): React.JSX.Element {
   const [documentScope, setDocumentScope] = useState<DocumentTranslationScope | null>(null)
   const [editingFolderId, setEditingFolderId] = useState<string | null>(null)
   const [exportIncludeNotes, setExportIncludeNotes] = useState(true)
+  const [tool, setTool] = useState<'commands' | 'collections' | 'example' | null>(null)
+  const [focusReader, setFocusReader] = useState<PaneStudyHandle | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [settingsFocusSection, setSettingsFocusSection] = useState<'default' | 'usage'>('default')
   const [appSettingsSection, setAppSettingsSection] = useState<ApplicationSettingsSection | null>(null)
@@ -2379,6 +2385,12 @@ export default function App(): React.JSX.Element {
       if (isEditableTarget(event.target) || isEditableTarget(document.activeElement)) return
       if (settingsOpen) return
 
+      if (matchesShortcutEvent(event, shortcuts.commands)) {
+        if (activeWebTabId || webPdfModal.open || editingFolderId || appSettingsSection || citationOpen || document.querySelector('dialog[open]')) return
+        event.preventDefault()
+        setTool('commands')
+        return
+      }
       if (matchesShortcutEvent(event, shortcuts.toggleShortcuts)) {
         event.preventDefault()
         setCitationOpen(false)
@@ -2697,6 +2709,29 @@ export default function App(): React.JSX.Element {
     [closePeek, jump]
   )
 
+  const closeTool = () => setTool(null)
+  const openToolDocument = (id: string) => { closeTool(); openWithHistory(id) }
+  const openExample = () => setTool('example')
+  const importFromTool = () => { closeTool(); importPdf() }
+  function startFocus() {
+    const handle = resolvePaneHandle(effectiveActivePaneId)
+    closeTool()
+    if (!handle?.getPageCount()) return library.reportError('请等待文献加载完成。')
+    setFocusReader(handle)
+  }
+  const commands: Command[] = [
+    ...(activeDocument ? [
+      { title: '段落精读与校对', detail: '对照原文、检查术语和数字、锁定译文、恢复修订历史', run: startFocus },
+      { title: '批注与笔记', detail: '查看本篇高亮及笔记', run: () => { closeTool(); setImmersiveDocument(null); setAnnotationsOpen(true) } },
+      { title: '引用格式', detail: '复制 BibTeX 或引用', run: () => { closeTool(); setCitationOpen(true) } }
+    ] : []),
+    { title: '智能文献集合', detail: '按收藏、阅读状态、标签、批注和译文覆盖筛选', run: () => setTool('collections') },
+    { title: '翻译任务中心', detail: '查看页级进度、失败与缓存', run: () => { closeTool(); center.setOpen(true) } },
+    { title: '翻译与 AI 引擎', detail: '设置模型、测试连接与密钥服务', run: () => { closeTool(); setSettingsOpen(true) } },
+    { title: '打开 PDF', detail: '从本机导入文献', run: importFromTool },
+    { title: '体验示例论文', detail: '离线双语示例，无需配置', run: openExample }
+  ]
+
   const openPaneSummaries = useMemo(
     () =>
       resolvedPanes.map((item, index) => ({
@@ -2855,6 +2890,8 @@ export default function App(): React.JSX.Element {
     >
       <WorkspaceHeader
         pendingTasks={center.outstanding.size}
+        onCommands={() => setTool('commands')}
+        commandsKey={shortcuts.commands}
         onOpenTasks={() => center.setOpen(true)}
         onEnterImmersive={activeWebTab ? undefined : () => setImmersiveDocument(selectedDocumentId)}
         immersiveShortcut={shortcuts.toggleImmersive}
@@ -3577,7 +3614,8 @@ export default function App(): React.JSX.Element {
                   })}
                   onImportPdf={importPdf}
                   onOpenWebPdf={() => setWebPdfModal({ open: true })}
-                  onResumeDocument={handleOpenDocument}
+                  onResumeDocument={openWithHistory}
+                  onExample={openExample}
                   onExpandLibrary={() => setLibraryCollapsed(false)}
                 />
               )}
@@ -3797,6 +3835,20 @@ export default function App(): React.JSX.Element {
           </div>
         )}
       </main>
+      {tool === 'commands' && <CommandPalette actions={commands} onClose={closeTool} onOpen={openToolDocument}
+        recent={library.recentIds.slice(0, 5).flatMap(id => docById.get(id) ?? [])}
+        onHit={hit => { closeTool(); handleJumpToSearchHit(hit) }} />}
+      {tool === 'collections' && <SmartCollections documents={library.documents} onOpen={openToolDocument} onClose={closeTool} />}
+      {tool === 'example' && <OfflineExample onImport={importFromTool} onClose={closeTool} />}
+      {focusReader && activeDocument && focusReader.documentId === activeDocument.id &&
+        <FocusDialog key={activeDocument.id} handle={focusReader} doc={activeDocument}
+          onClose={() => setFocusReader(null)} onSaved={(page, record) => {
+            if (selectedDocumentIdRef.current === activeDocument.id) {
+              setTranslationsByPage(prev => mergePageTranslationRecords(prev, page, [record]))
+            }
+            setTranslationRevision(n => n + 1)
+          }}
+          onRead={page => { setFocusReader(null); jump({ id: activeDocument.id, page }) }} />}
       {previewOffer && <ToolDialog title="预译当前阅读位置？" onClose={() => answerPreview(false)}>
         <strong>{previewOffer.title}</strong>
         <p>将第 {previewOffer.pages.join('、')} 页的待译文本及必要上下文发送给 {previewOffer.destination}，可能产生费用。只切换视图无需发送。</p>
@@ -3848,6 +3900,7 @@ export default function App(): React.JSX.Element {
               openWithHistory(id)
             } else center.scheduler.action(id, action)
           }}
+          onPage={(id, page) => { center.setOpen(false); jump({ id, page }) }}
           onPauseAll={center.scheduler.pauseAll}
           onClearCompleted={center.scheduler.clearCompleted}
           onClose={() => center.setOpen(false)}

@@ -61,6 +61,8 @@ const api: PaperFlowAPI = {
   getPageTranslations: (documentId, pageNumber) => ipcRenderer.invoke(CHANNELS.getPageTranslations, documentId, pageNumber),
   listDocumentTranslations: documentId => ipcRenderer.invoke(CHANNELS.listDocumentTranslations, documentId),
   translatePage,
+  listLibraryActivity: () => ipcRenderer.invoke(CHANNELS.listLibraryActivity),
+  translationHistory: (id, page, block) => ipcRenderer.invoke(CHANNELS.translationHistory, id, page, block),
   updateBlockTranslation: input => ipcRenderer.invoke(CHANNELS.updateBlockTranslation, input),
   exportTranslationDocument: input => ipcRenderer.invoke(CHANNELS.exportTranslationDocument, input),
   onTranslationProgress: listener => {

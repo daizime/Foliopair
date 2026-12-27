@@ -721,6 +721,26 @@ export class LibraryDatabase {
     return pages
   }
 
+  listLibraryActivity(language: string) {
+    return this.database.prepare(`
+      SELECT d.id,
+        (SELECT count(*) FROM annotations a WHERE a.document_id = d.id) AS annotations,
+        (SELECT count(DISTINCT page_number) FROM translation_cache t
+          WHERE t.document_id = d.id AND target_language = ?) AS translatedPages
+      FROM active_documents d WHERE d.is_temporary = 0
+    `).all(language) as Array<{ id: string; annotations: number; translatedPages: number }>
+  }
+
+  translationHistory(id: string, page: number, block: string, language: string): TranslatedBlockRecord[] {
+    const doc = this.requireDocument(id)
+    return this.database.prepare(`
+      SELECT block_id AS blockId, source_hash AS sourceHash, translated_text AS translatedText,
+        provider_signature AS providerSignature, updated_at AS updatedAt
+      FROM translation_revisions WHERE document_id = ? AND page_number = ? AND block_id = ? AND target_language = ?
+      ORDER BY id DESC LIMIT 20
+    `).all(doc.id, pageNumberSchema.parse(page), block, language) as TranslatedBlockRecord[]
+  }
+
   upsertPageTranslations(
     documentId: string,
     pageNumber: number,
@@ -741,10 +761,28 @@ export class LibraryDatabase {
         source_hash = excluded.source_hash,
         provider_signature = excluded.provider_signature,
         translated_text = excluded.translated_text,
-        updated_at = excluded.updated_at
+        updated_at = CASE WHEN translation_cache.updated_at >= excluded.updated_at
+          THEN COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', translation_cache.updated_at, '+0.001 seconds'), excluded.updated_at)
+          ELSE excluded.updated_at END
+    `)
+    // 原子记录被替换的译文，仅切换锁定状态不占历史名额。
+    const archive = this.database.prepare(`
+      INSERT INTO translation_revisions
+        (document_id, page_number, block_id, source_hash, target_language, provider_signature, translated_text, updated_at)
+      SELECT document_id, page_number, block_id, source_hash, target_language, provider_signature, translated_text, updated_at
+      FROM translation_cache WHERE document_id = ? AND page_number = ? AND block_id = ? AND target_language = ?
+        AND translated_text <> ?
+    `)
+    const trim = this.database.prepare(`
+      DELETE FROM translation_revisions WHERE id IN (
+        SELECT id FROM translation_revisions WHERE document_id = ? AND page_number = ? AND block_id = ? AND target_language = ?
+        ORDER BY id DESC LIMIT -1 OFFSET 20
+      )
     `)
     this.database.transaction(() => {
       for (const item of items) {
+        const key = [document.id, page, item.blockId, targetLanguage] as const
+        if (archive.run(...key, item.translatedText).changes) trim.run(...key)
         stmt.run({
           documentId: document.id,
           pageNumber: page,
@@ -761,7 +799,10 @@ export class LibraryDatabase {
 
   clearDocumentTranslations(documentId: string): void {
     const document = this.requireDocument(documentId)
-    this.database.prepare('DELETE FROM translation_cache WHERE document_id = ?').run(document.id)
+    this.database.transaction(() => {
+      this.database.prepare('DELETE FROM translation_revisions WHERE document_id = ?').run(document.id)
+      this.database.prepare('DELETE FROM translation_cache WHERE document_id = ?').run(document.id)
+    })()
   }
 
   listAnnotations(documentId: string): AnnotationRecord[] {

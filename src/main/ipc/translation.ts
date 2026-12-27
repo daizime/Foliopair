@@ -17,6 +17,7 @@ import {
   isSafeCliToken,
   listChatMessagesArgsSchema,
   listDocumentTranslationsArgsSchema,
+  translationHistoryArgsSchema,
   noArgsSchema,
   resetUsageStatsArgsSchema,
   runAiSkillArgsSchema,
@@ -121,6 +122,14 @@ export function registerTranslation(
     handle(CHANNELS.listDocumentTranslations, (_window, args) => {
       const [documentId] = listDocumentTranslationsArgsSchema.parse(args)
       return translations.listDocumentTranslations(documentId)
+    })
+    handle(CHANNELS.listLibraryActivity, (_window, args) => {
+      noArgsSchema.parse(args)
+      return database.listLibraryActivity(translations.currentLanguage())
+    })
+    handle(CHANNELS.translationHistory, (_window, args) => {
+      const [id, page, block] = translationHistoryArgsSchema.parse(args)
+      return database.translationHistory(id, page, block, translations.currentLanguage())
     })
     handle(CHANNELS.updateBlockTranslation, (_window, args) => {
       const [input] = updateBlockTranslationArgsSchema.parse(args)

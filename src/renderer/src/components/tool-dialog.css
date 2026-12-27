@@ -34,3 +34,14 @@
 .pf-card { padding: 12px; background: var(--pf-bg-sidebar); border: 1px solid var(--pf-border); border-radius: var(--pf-radius-md); }
 .pf-undo { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; font-size: 12px; padding: 8px; background: var(--pf-bg-active); }
 .pf-undo button { padding: 2px 6px; }
+
+.pf-results { display: grid; gap: 4px; }
+.pf-results button, .pf-example { display: block; text-align: left; width: 100%; white-space: normal; overflow-wrap: anywhere; padding: 10px 12px; }
+.pf-results button[aria-current="true"] { border-color: var(--pf-border-active); background: var(--pf-bg-active); }
+.pf-command-input { width: 100%; }
+.pf-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.pf-pair p, .pf-pair textarea, .pf-example span { white-space: pre-wrap; font-size: 15px; line-height: 1.85; overflow-wrap: anywhere; }
+.pf-pair textarea { width: 100%; display: block; min-height: 200px; resize: vertical; }
+.pf-tool summary { cursor: pointer; color: var(--pf-accent); }
+.pf-tool select { max-width: 100%; }
+@media (max-width: 740px) { .pf-pair { grid-template-columns: minmax(0, 1fr); } }

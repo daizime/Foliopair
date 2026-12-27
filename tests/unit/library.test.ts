@@ -158,7 +158,8 @@ describe('数据库、进度和参数边界', () => {
         { name: 'original_pages' },
         { name: 'original_pages_fts' },
         { name: 'reader_state' },
-        { name: 'translation_cache' }
+        { name: 'translation_cache' },
+        { name: 'translation_revisions' }
       ])
     } finally { inspection.close() }
   })

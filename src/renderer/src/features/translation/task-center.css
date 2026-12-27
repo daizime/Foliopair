@@ -174,3 +174,13 @@ dialog.task-center {
   .task-center__header, .task-center__body section { padding: 8px 12px; gap: 7px; }
   .task-center__papers, .task-center__tasks { min-height: 85px; }
 }
+
+.task-pages { font-size: 12px; margin-block: 6px; }
+.task-pages summary { color: var(--pf-accent); cursor: pointer; padding-block: 4px; }
+.task-pages__grid { display: grid; grid-template-columns: repeat(auto-fill,minmax(62px,1fr)); gap: 4px; margin-top: 6px; }
+.task-pages__grid small { display: block; color: inherit; font-size: 10px; }
+.task-pages__grid [data-mark="已译"] { background: var(--pf-accent-soft); color: var(--pf-accent-text); }
+.task-pages__grid [data-mark="缓存"] { background: var(--pf-bg-raised); color: var(--pf-accent); }
+.task-pages__grid [data-mark="翻译中"] { border-color: var(--pf-accent); color: var(--pf-accent); }
+.task-pages__grid [data-mark="失败"] { background: var(--pf-danger-soft); color: var(--pf-danger); }
+.task-pages__grid [data-mark="跳过"] { border-style: dashed; }

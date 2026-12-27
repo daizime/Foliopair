@@ -13,6 +13,7 @@ export function ToolDialog({ title, children, onClose, wide = false }: {
   useEffect(() => {
     const dialog = ref.current!
     dialog.showModal()
+    dialog.querySelector<HTMLElement>('[data-initial-focus]')?.focus()
     return () => dialog.close()
   }, [])
   return (

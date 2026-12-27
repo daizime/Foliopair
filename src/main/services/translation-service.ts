@@ -356,6 +356,10 @@ export class TranslationService {
     return this.database.getPageTranslations(id, page, config.targetLanguage)
   }
 
+  currentLanguage(): string {
+    return this.readStoredConfig().targetLanguage
+  }
+
   listDocumentTranslations(documentId: string): DocumentPageTranslations[] {
     const id = documentIdSchema.parse(documentId)
     const config = this.readStoredConfig()
@@ -365,12 +369,23 @@ export class TranslationService {
   updateBlockTranslation(input: UpdateBlockTranslationInput): TranslatedBlockRecord {
     const validated = updateBlockTranslationInputSchema.parse(input)
     const config = this.readStoredConfig()
-    // 手动校对译文不带 |scope: 标签，确保不被后续切分/连翻缓存失效检测误覆写；仅用户主动点「重译」时替换
+    const previous = this.database.getPageTranslations(validated.documentId, validated.pageNumber, config.targetLanguage)
+      .find(row => row.blockId === validated.blockId)
+    if ((validated.expectedUpdatedAt === null && previous && previous.sourceHash === validated.sourceHash) ||
+      (validated.expectedLanguage && validated.expectedLanguage !== config.targetLanguage) ||
+      (validated.expectedUpdatedAt && (previous?.updatedAt !== validated.expectedUpdatedAt || previous.sourceHash !== validated.sourceHash))) {
+      throw new Error('译文或目标语言已改变，请重新打开校对窗口。')
+    }
+    if (previous && previous.sourceHash === validated.sourceHash &&
+        !hasAllExpectedFormulaPlaceholders(previous.translatedText, validated.translatedText)) {
+      throw new Error('请保留所有公式占位符。')
+    }
+    const locked = validated.locked ?? (previous?.providerSignature === 'manual-locked')
     this.database.upsertPageTranslations(
       validated.documentId,
       validated.pageNumber,
       config.targetLanguage,
-      'manual-edit',
+      locked ? 'manual-locked' : 'manual-edit',
       [
         {
           blockId: validated.blockId,
@@ -1244,7 +1259,7 @@ export class TranslationService {
       const scopeMatches =
         !cached?.providerSignature.includes('|scope:') || cached.providerSignature === signature
       if (
-        !validated.force &&
+        (!validated.force || cached?.providerSignature === 'manual-locked') &&
         cached &&
         cached.sourceHash === block.sourceHash &&
         cached.translatedText.trim() &&
@@ -1453,21 +1468,34 @@ export class TranslationService {
         }
 
         if (completedBatch.length > 0) {
+          // 请求在途时用户可能又完成了校对。丢弃这些块的迟到结果，也不向前端广播。
+          const current = new Map(this.database.getPageTranslations(validated.documentId, validated.pageNumber,
+            config.targetLanguage).map(row => [row.blockId, row]))
+          const accepted = completedBatch.filter(block => {
+            const latest = current.get(block.blockId)
+            const previous = existingById.get(block.blockId)
+            if (!latest?.providerSignature.startsWith('manual-')) return true
+            const unchanged = latest.updatedAt === previous?.updatedAt && latest.translatedText === previous.translatedText &&
+              latest.providerSignature === previous.providerSignature
+            if (!unchanged) knownTranslations.set(block.blockId, latest.translatedText)
+            return unchanged
+          })
+          if (!accepted.length) continue
           this.database.upsertPageTranslations(
             validated.documentId,
             validated.pageNumber,
             config.targetLanguage,
             signature,
-            completedBatch
+            accepted
           )
-          translatedCount += completedBatch.length
+          translatedCount += accepted.length
           if (onProgress) {
             const updatedAt = new Date().toISOString()
             onProgress({
               ...(validated.clientRevision !== undefined ? { clientRevision: validated.clientRevision } : {}),
               documentId: validated.documentId,
               pageNumber: validated.pageNumber,
-              items: completedBatch.map(entry => ({
+              items: accepted.map(entry => ({
                 blockId: entry.blockId,
                 sourceHash: entry.sourceHash,
                 translatedText: entry.translatedText,

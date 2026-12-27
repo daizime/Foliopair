@@ -1,6 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { DocumentRecord, UsageStatsSummary } from '../../../../shared/contracts'
-import { makeTask, type TranslationTask } from './task-queue'
+import { taskPageStates, makeTask, type TranslationTask } from './task-queue'
 import { estimateReferenceCost, formatExactTokens } from './usage-format'
 import { recoveryHint } from './translation-error'
 import './task-center.css'
@@ -20,6 +20,7 @@ interface Props {
   onInterval(n: number): void
   onStart(ids: string[], range: string, skipReferences: boolean): void
   onAction(id: string, action: 'pause' | 'resume' | 'retry' | 'priority' | 'remove' | 'read'): void
+  onPage(id: string, page: number): void
   onPauseAll(): void
   onClearCompleted(): void
   onClose(): void
@@ -45,10 +46,34 @@ function usageEstimate(usage: UsageStatsSummary | null, pages: number): string {
   return `按历史均值约 ${formatExactTokens(tokenEstimate.totalTokens)} Token${cost ? '，费用' + cost.text : ''}，仅供参考`
 }
 
-function TaskRow({ task, doc, configured, language, onAction }: {
+function PageMap({ task, onPage }: { task: TranslationTask } & Pick<Props, 'onPage'>) {
+  const [open, setOpen] = useState(false)
+  const [group, setGroup] = useState(0)
+  const marks = useMemo(() => open ? taskPageStates(task) : null, [open, task])
+  const groups = Math.ceil(task.pages.length / 60)
+  const start = Math.min(group, groups - 1) * 60
+  return <details className="task-pages" onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>页级进度 · {task.cached?.length ?? 0} 页命中缓存</summary>
+    {marks && <>
+      {groups > 1 && <select aria-label="进度页组" value={start / 60} onChange={e => setGroup(Number(e.target.value))}>
+        {Array.from({ length: groups }, (_, i) => <option key={i} value={i}>
+          第 {task.pages[i * 60]} – {task.pages[Math.min(task.pages.length, (i + 1) * 60) - 1]} 页
+        </option>)}
+      </select>}
+      <div className="task-pages__grid">
+        {task.pages.slice(start, start + 60).map(n => <button type="button" key={n} data-mark={marks.get(n)}
+          aria-label={`第 ${n} 页，${marks.get(n)}，点击阅读`} onClick={() => onPage(task.documentId, n)}>
+          {n}<small>{marks.get(n)}</small>
+        </button>)}
+      </div>
+    </>}
+  </details>
+}
+
+function TaskRow({ task, doc, configured, language, onAction, onPage }: {
   task: TranslationTask
   doc: DocumentRecord
-} & Pick<Props, 'configured' | 'language' | 'onAction'>) {
+} & Pick<Props, 'configured' | 'language' | 'onAction' | 'onPage'>) {
   const { status, documentId, currentPage } = task
   const finished = task.done.length + task.skipped.length
   const active = status === 'waiting' || status === 'running'
@@ -68,6 +93,7 @@ function TaskRow({ task, doc, configured, language, onAction }: {
         {status === 'running' && currentPage !== null && <span>正在翻译第 {currentPage} 页</span>}
       </div>
       <progress value={finished} max={task.pages.length} aria-label={doc.displayTitle + ' 翻译进度'} />
+      <PageMap task={task} onPage={onPage} />
       {failurePages && <p className="task-center__warning">{failurePages}</p>}
       {task.message && <p className="task-center__warning">{task.message}<br />{recoveryHint(task.message)}</p>}
       {changed && status !== 'completed' && (
@@ -94,7 +120,7 @@ function TaskRow({ task, doc, configured, language, onAction }: {
 
 export function TranslationTaskCenter({
   documents, selectedId, tasks, engine, language, configured, usage, error,
-  concurrency, intervalMs, onConcurrency, onInterval, onStart, onAction,
+  concurrency, intervalMs, onConcurrency, onInterval, onStart, onAction, onPage,
   onPauseAll, onClearCompleted, onClose, onSettings
 }: Props) {
   const modal = useRef<HTMLDialogElement>(null)
@@ -235,7 +261,7 @@ export function TranslationTaskCenter({
             {!tasks.length && <li className="task-center__empty">暂无任务。选择文献并开始翻译后，可在这里查看进度。</li>}
             {tasks.map(task => {
               const doc = docs.get(task.documentId)
-              return doc && <TaskRow key={task.documentId} task={task} doc={doc} configured={configured} language={language} onAction={onAction} />
+              return doc && <TaskRow key={task.documentId} task={task} doc={doc} configured={configured} language={language} onAction={onAction} onPage={onPage} />
             })}
           </ul>
           <p>关闭面板后继续翻译。重启应用后，未完成的任务需手动继续。</p>

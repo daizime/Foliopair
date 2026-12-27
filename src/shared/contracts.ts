@@ -192,7 +192,16 @@ export interface TranslatedBlockRecord {
   updatedAt: string
 }
 
+export interface LibraryActivity {
+  id: string
+  annotations: number
+  translatedPages: number
+}
+
 export interface UpdateBlockTranslationInput {
+  locked?: boolean
+  expectedUpdatedAt?: string | null
+  expectedLanguage?: string
   documentId: string
   pageNumber: number
   blockId: string
@@ -997,6 +1006,8 @@ export interface PaperFlowAPI {
   saveUsagePreferences(input: UsagePreferences): Promise<UsageStatsSummary>
   resetUsageStats(scope?: 'today' | 'all'): Promise<UsageStatsSummary>
   getPageTranslations(documentId: string, pageNumber: number): Promise<TranslatedBlockRecord[]>
+  listLibraryActivity(): Promise<LibraryActivity[]>
+  translationHistory(documentId: string, page: number, blockId: string): Promise<TranslatedBlockRecord[]>
   listDocumentTranslations(documentId: string): Promise<DocumentPageTranslations[]>
   translatePage(input: TranslatePageInput): Promise<TranslatePageResult>
   translatePage(input: TranslatePageInput, mode: 'outcome'): Promise<TranslationPageResponse>
@@ -1111,6 +1122,7 @@ export const CHANNELS = {
   getPageTranslations: 'translation:get-page',
   listDocumentTranslations: 'translation:list-document',
   translatePage: 'translation:translate-page',
+  listLibraryActivity: 'library:activity', translationHistory: 'translation:history',
   updateBlockTranslation: 'translation:update-block',
   exportTranslationDocument: 'translation:export-document',
   translationProgress: 'translation:progress',

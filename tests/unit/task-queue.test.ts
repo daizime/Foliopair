@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest'
 import type { DocumentRecord } from '../../src/shared/contracts'
 import {
-  makeTask, pendingPages, readTasks, reconcileTasks, settlePage, writeTasks,
+  taskPageStates, makeTask, pendingPages, readTasks, reconcileTasks, settlePage, writeTasks,
   type TranslationTask
 } from '../../src/renderer/src/features/translation/task-queue'
 
@@ -118,4 +118,16 @@ describe('任务存储与重启', () => {
     expect(() => roundTrip(tasks)).toThrow('50')
     expect(roundTrip(tasks.slice(0, 50)).tasks).toHaveLength(50)
   })
+})
+
+test('任务页图保留缓存命中并与待处理、失败和跳过区分', () => {
+  let task = makeTask(doc(), 'zh-CN', '1-5', false)
+  task = settlePage(task, 1, 'done')
+  task = settlePage(task, 2, 'cached')
+  task = settlePage(task, 3, 'failed')
+  task = settlePage(task, 4, 'skipped')
+  const saved = roundTrip([task]).tasks[0]
+  expect([...taskPageStates(saved).values()]).toEqual(['已译', '缓存', '失败', '跳过', '待译'])
+  expect(pendingPages(saved)).toEqual([3, 5])
+  expect(taskPageStates({ ...saved, status: 'running', currentPage: 3 }).get(3)).toBe('翻译中')
 })

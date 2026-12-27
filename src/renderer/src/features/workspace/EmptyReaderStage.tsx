@@ -44,6 +44,7 @@ export interface EmptyReaderStageProps {
   resumeDocument: DocumentRecord | null
   recent: Array<{ document: DocumentRecord; page?: number }>
   initialQuoteIndex: number
+  onExample?(): void
   onImportPdf(): void
   onOpenWebPdf(): void
   onResumeDocument(docId: string): void
@@ -58,6 +59,7 @@ export function EmptyReaderStage({
   resumeDocument,
   recent,
   initialQuoteIndex,
+  onExample,
   onImportPdf,
   onOpenWebPdf,
   onResumeDocument,
@@ -138,6 +140,7 @@ export function EmptyReaderStage({
             </button>
           </>
         )}
+        {onExample && <button type="button" className="reader-placeholder__ghost" onClick={onExample}>体验示例论文</button>}
         {libraryCollapsed && hasClosedAllExisting ? (
           <button
             type="button"

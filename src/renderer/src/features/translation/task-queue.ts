@@ -7,6 +7,7 @@ export interface TranslationTask {
   skipReferences: boolean
   pages: number[]
   done: number[]
+  cached?: number[]
   skipped: number[]
   failed: number[]
   status: 'waiting' | 'running' | 'paused' | 'failed' | 'completed'
@@ -75,17 +76,20 @@ export function pendingPages(task: TranslationTask): number[] {
 export function settlePage(
   task: TranslationTask,
   page: number,
-  outcome: 'done' | 'skipped' | 'failed',
+  outcome: 'done' | 'cached' | 'skipped' | 'failed',
   skipRest = false
 ): TranslationTask {
   if (!task.pages.includes(page)) return task
   const done = new Set(task.done)
+  const cached = new Set(task.cached)
   const skipped = new Set(task.skipped)
   const failed = new Set(task.failed)
   done.delete(page)
   skipped.delete(page)
   failed.delete(page)
-  if (outcome === 'done') done.add(page)
+  cached.delete(page)
+  if (outcome === 'cached') cached.add(page)
+  if (outcome === 'done' || outcome === 'cached') done.add(page)
   else if (outcome === 'skipped') skipped.add(page)
   else failed.add(page)
 
@@ -99,6 +103,7 @@ export function settlePage(
   return {
     ...task,
     done: task.pages.filter(n => done.has(n)),
+    cached: task.pages.filter(n => cached.has(n)),
     skipped: task.pages.filter(n => skipped.has(n)),
     failed: task.pages.filter(n => failed.has(n))
   }
@@ -110,7 +115,7 @@ export function reconcileTasks(tasks: TranslationTask[], docs: readonly Document
   return valid.length === tasks.length ? tasks : valid
 }
 
-// 每页仅占一个字符。未选、待处理、完成、跳过和失败分别对应 -、p、d、s、f。
+// 每页仅占一个字符。未选、待处理、完成、缓存、跳过和失败分别对应 -、p、d、c、s、f。
 // 不写入正文、凭据、引擎配置或可能包含服务响应的错误消息。
 export function writeTasks(storage: Pick<Storage, 'setItem'>, tasks: TranslationTask[]): void {
   if (tasks.length > MAX_DOCUMENTS) throw new Error('任务中心最多保留 50 篇文献，请先清理已完成的任务。')
@@ -129,6 +134,7 @@ export function writeTasks(storage: Pick<Storage, 'setItem'>, tasks: Translation
     }
     mark(task.pages, 'p', '-')
     mark(task.done, 'd', 'p')
+    mark(task.cached ?? [], 'c', 'd')
     mark(task.skipped, 's', 'p')
     mark(task.failed, 'f', 'p')
     return { documentId, pageCount, language, skipReferences, progress: marks.join(''), stoppedOnError: task.status === 'failed' }
@@ -141,7 +147,7 @@ function restoreTask(raw: unknown): TranslationTask | null {
   const { documentId, pageCount, language, skipReferences, progress, stoppedOnError } = raw as Record<string, unknown>
   if (typeof documentId !== 'string' || !UUID.test(documentId) || !validCount(pageCount) ||
       !validLanguage(language) || typeof skipReferences !== 'boolean' || typeof stoppedOnError !== 'boolean' ||
-      typeof progress !== 'string' || progress.length !== pageCount || !/^[-pdsf]+$/.test(progress)) return null
+      typeof progress !== 'string' || progress.length !== pageCount || !/^[-pdcsf]+$/.test(progress)) return null
 
   const task: TranslationTask = {
     documentId, pageCount, language, skipReferences, pages: [], done: [], skipped: [], failed: [],
@@ -150,7 +156,8 @@ function restoreTask(raw: unknown): TranslationTask | null {
   for (let i = 0; i < progress.length; i++) {
     if (progress[i] === '-') continue
     task.pages.push(i + 1)
-    if (progress[i] === 'd') task.done.push(i + 1)
+    if (progress[i] === 'd' || progress[i] === 'c') task.done.push(i + 1)
+    if (progress[i] === 'c') (task.cached ??= []).push(i + 1)
     if (progress[i] === 's') task.skipped.push(i + 1)
     if (progress[i] === 'f') task.failed.push(i + 1)
   }
@@ -176,4 +183,14 @@ export function readTasks(storage: Pick<Storage, 'getItem'>): TranslationTask[] 
   } catch {
     return []
   }
+}
+
+export function taskPageStates(task: TranslationTask) {
+  const states = new Map(task.pages.map(page => [page, '待译']))
+  for (const n of task.done) states.set(n, '已译')
+  for (const n of task.cached ?? []) states.set(n, '缓存')
+  for (const n of task.skipped) states.set(n, '跳过')
+  for (const n of task.failed) states.set(n, '失败')
+  if (task.currentPage !== null && task.status === 'running') states.set(task.currentPage, '翻译中')
+  return states
 }

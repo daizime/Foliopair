@@ -420,7 +420,7 @@ export function TranslationSettingsModal({
   }
 
   const handleClearCache = async (): Promise<void> => {
-    if (!documentId) return
+    if (!documentId || !window.confirm('将清除本文全部译文、锁定的修订和历史版本，无法撤销。确认清空？')) return
     setClearing(true)
     setError(null)
     try {

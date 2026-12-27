@@ -125,8 +125,14 @@ export const resetUsageStatsArgsSchema = z.union([
 ])
 export const getPageTranslationsArgsSchema = z.tuple([documentIdSchema, pageNumberSchema])
 export const translatePageArgsSchema = z.tuple([translatePageInputSchema])
+export const translationHistoryArgsSchema = z.tuple([
+  documentIdSchema, pageNumberSchema, z.string().trim().min(1).max(64).refine(isSafeText)
+])
 export const updateBlockTranslationInputSchema = z
   .object({
+    locked: z.boolean().optional(),
+    expectedUpdatedAt: z.string().min(1).max(64).nullable().optional(),
+    expectedLanguage: z.string().min(1).max(32).optional(),
     documentId: documentIdSchema,
     pageNumber: pageNumberSchema,
     blockId: z.string().trim().min(1).max(64).refine(isSafeText, '块 ID 无效。'),

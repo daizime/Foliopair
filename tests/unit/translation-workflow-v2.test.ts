@@ -415,3 +415,57 @@ describe('轨道一：批量翻译范围解析、参考文献识别、单段手�
     expect(isSafeCliToken('model_reasoning_effort=high')).toBe(true)
   })
 })
+
+it('合成校对：锁定跳过强制重译，历史隔离、限量并随清缓存清理', async () => {
+  const db = makeDb()
+  const service = new TranslationService({ database: db, fetchImpl: async () => { throw new Error('不应联网') } })
+  try {
+    const id = insertSampleDoc(db)
+    const block = { blockId: 'b', kind: 'paragraph' as const, sourceText: 'Test ⟪M1⟫', sourceHash: 'a'.repeat(16) }
+    const input = { documentId: id, pageNumber: 1, blockId: block.blockId, sourceHash: block.sourceHash,
+      translatedText: '合成译文 ⟪M1⟫', locked: true }
+    const first = service.updateBlockTranslation(input)
+    const result = await service.translatePage({ documentId: id, pageNumber: 1, blocks: [block], force: true })
+    expect(result.fromCacheCount).toBe(1)
+    expect(result.items[0]).toEqual(first)
+    expect(() => service.updateBlockTranslation({ ...input, translatedText: '丢失公式' })).toThrow('公式')
+    expect(() => service.updateBlockTranslation({ ...input, expectedUpdatedAt: null })).toThrow('已改变')
+    expect(() => service.updateBlockTranslation({ ...input, expectedLanguage: 'fr' })).toThrow('已改变')
+    for (let i = 1; i <= 25; i++) service.updateBlockTranslation({ ...input, translatedText: '修订' + i + ' ⟪M1⟫' })
+    expect(() => service.updateBlockTranslation({ ...input, expectedUpdatedAt: first.updatedAt })).toThrow('已改变')
+    const versions = db.translationHistory(id, 1, 'b', service.currentLanguage())
+    expect(versions).toHaveLength(20)
+    expect(versions[0].translatedText).toBe('修订24 ⟪M1⟫')
+    expect(db.translationHistory(id, 1, 'b', 'fr')).toEqual([])
+    expect(db.translationHistory(id, 2, 'b', service.currentLanguage())).toEqual([])
+    expect(db.listLibraryActivity(service.currentLanguage())).toEqual([{ id, annotations: 0, translatedPages: 1 }])
+    db.moveToTrash(id)
+    expect(db.listLibraryActivity(service.currentLanguage())).toEqual([])
+    expect(() => db.translationHistory(id, 1, 'b', service.currentLanguage())).toThrow()
+    db.restoreDocument(id)
+    expect(db.translationHistory(id, 1, 'b', service.currentLanguage())).toEqual(versions)
+    service.clearDocumentTranslations(id)
+    expect(db.translationHistory(id, 1, 'b', service.currentLanguage())).toEqual([])
+  } finally { db.close() }
+})
+
+it('合成请求在途期间的人工修订不被迟到响应或进度事件覆盖', async () => {
+  const db = makeDb()
+  try {
+    const id = insertSampleDoc(db)
+    const block = { blockId: 'b1', kind: 'paragraph' as const, sourceText: 'Synthetic claim', sourceHash: 'b'.repeat(16) }
+    const service: TranslationService = new TranslationService({ database: db, fetchImpl: async () => {
+      service.updateBlockTranslation({ documentId: id, pageNumber: 1, blockId: block.blockId,
+        sourceHash: block.sourceHash, translatedText: '人工修订', locked: true })
+      return Response.json({ choices: [{ message: { content: '{"translations":[{"id":"b1","text":"迟到结果"}]}' } }] })
+    } })
+    service.saveSettings({ provider: 'openai-compatible', targetLanguage: 'zh-CN',
+      openai: { baseUrl: 'https://synthetic.example/v1', model: 'synthetic' },
+      cli: { preset: 'codex', command: 'codex', model: '', extraArgs: [], timeoutSec: 60 } })
+    const updates: string[] = []
+    const result = await service.translatePage({ documentId: id, pageNumber: 1, blocks: [block] },
+      event => updates.push(...event.items.map(item => item.translatedText)))
+    expect(result.items[0].translatedText).toBe('人工修订')
+    expect(updates).not.toContain('迟到结果')
+  } finally { db.close() }
+})

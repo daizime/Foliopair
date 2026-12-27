@@ -9,6 +9,7 @@ export type ShortcutActionId =
   | 'zoomOut'
   | 'zoomReset'
   | 'findInDoc'
+  | 'commands'
   | 'toggleTheme'
   | 'cycleViewMode'
   | 'toggleLibrary'
@@ -54,6 +55,7 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroupDefinition[] = [
       { id: 'zoomIn', description: '放大页面', defaultCombo: 'Ctrl+=' },
       { id: 'zoomOut', description: '缩小页面', defaultCombo: 'Ctrl+-' },
       { id: 'zoomReset', description: '自适应页面宽度', defaultCombo: 'Ctrl+0' },
+      { id: 'commands', description: '命令与本地检索', defaultCombo: 'Ctrl+k' },
       { id: 'findInDoc', description: '文内全文搜索', defaultCombo: 'Ctrl+f' }
     ]
   },
@@ -432,6 +434,11 @@ export function loadStoredShortcuts(
       const free = ['Shift+F8', 'Alt+F8', 'Ctrl+Shift+F8', ...'abcdefghijklmnopqrstuvwxyz'.split('').map(k => 'Alt+' + k)]
         .find(key => !seenCombos.has(key))
       if (free) overrides.toggleImmersive = free
+    }
+    if (!overrides.commands && seenCombos.has(DEFAULT_SHORTCUTS.commands)) {
+      const free = ['Ctrl+Shift+k', 'Alt+k', ...'abcdefghijklmnopqrstuvwxyz'.split('').map(k => 'Ctrl+Shift+' + k)]
+        .find(key => !seenCombos.has(key) && key !== overrides.toggleImmersive && validateShortcutCombo(key).ok)
+      if (free) overrides.commands = free
     }
     return overrides
   } catch {
