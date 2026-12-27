@@ -288,6 +288,7 @@ describe('AI related-papers recommendation, verification & URL helpers (合成�
         database: db,
         safeStorage: {
           isEncryptionAvailable: () => true,
+          getSelectedStorageBackend: () => 'gnome_libsecret',
           encryptString: s => Buffer.from(s),
           decryptString: b => b.toString('utf8')
         },

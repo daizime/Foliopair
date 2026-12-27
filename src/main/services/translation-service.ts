@@ -314,6 +314,7 @@ export class TranslationService {
         baseUrl: config.openai.baseUrl,
         model: config.openai.model,
         ...(config.openai.embeddingModel ? { embeddingModel: config.openai.embeddingModel } : {}),
+        encryptionAvailable: this.credentials.encryptionAvailable(),
         hasApiKey: Boolean(apiKey),
         apiKeyPreview: maskApiKey(apiKey)
       },

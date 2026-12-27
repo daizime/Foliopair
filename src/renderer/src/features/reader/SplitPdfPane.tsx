@@ -1,3 +1,4 @@
+import { restoreTranslatedScroll, type ReadingPosition } from './reading-history'
 import type { TranslationActions } from '../translation/translation-jobs'
 import type { SaveReadingProgress } from '../library/document-writes'
 import {
@@ -83,6 +84,8 @@ export function PaneExpandIcon({ expanded }: { expanded: boolean }): React.JSX.E
 export interface PaneStudyHandle {
   paneId: string
   documentId: string
+  getScale(): number
+  restorePosition(position: ReadingPosition): void
   getPageNumber(): number
   getPageCount(): number
   getViewMode(): SplitPaneViewMode
@@ -101,7 +104,7 @@ export interface PaneStudyHandle {
     obstacleBounds?: readonly PageRect[]
   ): Promise<string | null>
   navigateToPage(pageNumber: number): void
-  focusCitation(citation: AiMessageCitation, matchedQuoteText?: string): Promise<void>
+  focusCitation(citation: AiMessageCitation, matchedQuoteText?: string, cancelled?: () => boolean): Promise<void>
   highlightAnnotation(annotation: AnnotationRecord): void
   syncPostHighlightSentence(info: {
     pageNumber: number
@@ -164,6 +167,7 @@ export interface SplitPdfPaneProps {
   onOpenSettings(): void
   onClose(): void
   onPageCount(): Promise<void>
+  onBeforeJump(): void
   onActivePage(documentId: string, pageNumber: number): void | (() => void)
   onResizerPointerDown(event: ReactPointerEvent<HTMLDivElement>): void
   onResizerPointerMove(event: ReactPointerEvent<HTMLDivElement>): void
@@ -227,6 +231,7 @@ export function SplitPdfPane({
   onOpenSettings,
   onClose,
   onPageCount,
+  onBeforeJump,
   onActivePage,
   onResizerPointerDown,
   onResizerPointerMove,
@@ -487,6 +492,11 @@ export function SplitPdfPane({
         return documentIdRef.current
       },
       getPageNumber: () => mirrorRef.current.currentPage,
+      getScale: () => mirrorRef.current.scale,
+      restorePosition: position => {
+        toolbarActionsRef.current?.restorePosition(position)
+        restoreTranslatedScroll(position, () => documentIdRef.current, () => paneTranslationRef.current.translationScrollEl)
+      },
       getPageCount: () => mirrorRef.current.pageCount,
       getViewMode: () => paneViewModeRef.current,
       getScrollSyncLocked: () => paneTranslationRef.current.scrollSyncLocked,
@@ -522,8 +532,8 @@ export function SplitPdfPane({
         return fn(pageNumber, kind, captionBounds, obstacleBounds)
       },
       navigateToPage: navigateVisiblePage,
-      focusCitation: (citation, matchedQuoteText) =>
-        paneTranslationRef.current.focusCitation(citation, matchedQuoteText),
+      focusCitation: (citation, matchedQuoteText, cancelled) =>
+        paneTranslationRef.current.focusCitation(citation, matchedQuoteText, cancelled),
       highlightAnnotation: annotation => {
         paneTranslationRef.current.highlightAnnotation(annotation)
       },
@@ -544,7 +554,7 @@ export function SplitPdfPane({
     return () => {
       onRegisterStudyHandle(pane.id, null)
     }
-  }, [pane.id, extractPageTextRef, onRegisterStudyHandle, navigateVisiblePage])
+  }, [pane.id, extractPageTextRef, onRegisterStudyHandle, navigateVisiblePage, toolbarActionsRef])
 
   const slotLabel = formatPaneSlotLabel(index, totalPanes)
   const testId = index === 1 ? 'split-pane-secondary' : `split-pane-${index}`
@@ -776,6 +786,7 @@ export function SplitPdfPane({
             shortcuts={shortcuts}
             onPageCount={onPageCount}
             onActivePage={onActivePage}
+            onBeforeJump={onBeforeJump}
             onPageLayout={paneTranslation.handlePageLayout}
             onPageBackdrop={paneTranslation.handlePageBackdrop}
             onScrollRootChange={paneTranslation.setPdfScrollEl}
@@ -818,6 +829,7 @@ export function SplitPdfPane({
               paneTranslation.handleEditBlockTranslation(pageNumber, blockKey, sourceHash, translatedText)
             }
             onOpenSettings={onOpenSettings}
+            onRetryCurrent={page => void paneTranslation.handleTranslatePage(page, false)}
             onDismissTranslationError={() => paneTranslation.setTranslationError(null)}
             scrollRef={paneTranslation.setTranslationScrollEl}
             activePageNumber={paneTranslation.activeTranslationPageNumber}

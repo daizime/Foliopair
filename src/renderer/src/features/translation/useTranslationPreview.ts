@@ -3,7 +3,7 @@ import type { DetectedLocalAiClient, DocumentRecord, TranslatedBlockRecord, Tran
 import type { PageLayoutResult } from '../reader/layout-analysis'
 import type { ReaderMirrorState } from '../reader/PdfViewer'
 import type { ReaderViewMode } from '../workspace/WorkspaceTabsBar'
-import { classifyPdfLanguageFromText, isTranslationEngineConfigured, type UnconfiguredEnginePromptState } from './auto-translate'
+import { previewDestination, previewPages, classifyPdfLanguageFromText, isTranslationEngineConfigured, type UnconfiguredEnginePromptState } from './auto-translate'
 import type { FailedPages } from './batch-translation'
 import { buildPageTranslationInputs, isUsableTranslation, mergePageTranslationRecords } from './pane-translation-helpers'
 import { buildPageTranslationContext } from './translation-context'
@@ -173,7 +173,22 @@ export function useTranslationPreview({
     jobs
   ])
 
-  // 用户主动打开原译双栏后，为尚无译文的非中文文献预译前两页。
+  const [offer, setOffer] = useState<{
+    id: string; title: string; pages: number[]; destination: string; settings: TranslationSettings
+    start(): void
+  } | null>(null)
+  const currentPageRef = useRef(mirrorState.currentPage)
+  currentPageRef.current = mirrorState.currentPage
+
+  // 只在主动切换双栏时本地判断语言。发给引擎前须明确同意这一次的页码与目标。
+  useEffect(() => {
+    if (offer && (offer.id !== selectedDocumentId || viewMode !== 'dual' || isCompareMode ||
+      offer.settings !== translationSettings || taskOwnsSelection || offer.pages[0] !== mirrorState.currentPage)) {
+      setOffer(null)
+      autoTranslateEvaluatedRef.current.delete(offer.id)
+    }
+  }, [offer, selectedDocumentId, viewMode, isCompareMode, translationSettings, taskOwnsSelection,
+    mirrorState.currentPage, autoTranslateEvaluatedRef])
   useEffect(() => {
     if (
       taskOwnsSelection || !selectedDocumentId ||
@@ -289,9 +304,20 @@ export function useTranslationPreview({
         }
 
         setUnconfiguredPrompt(curr => (curr?.documentId === targetDocId ? null : curr))
+        const start = currentPageRef.current
+        const pages = previewPages(start, totalPageCount)
+        if (pages.length === 0) return
         const previewLayouts = new Map([[1, page1Layout]])
         if (page2Layout) previewLayouts.set(2, page2Layout)
-        await handleTranslateBatch(1, { preview: { layouts: previewLayouts, stillRequested } })
+        setOffer({
+          id: targetDocId, title: docTitle, pages, settings: currentSettings, destination: previewDestination(currentSettings),
+          start() {
+            const valid = () => stillRequested() && pages.includes(currentPageRef.current)
+            if (valid() && currentPageRef.current === start) {
+              void handleTranslateBatch(start, { preview: { layouts: previewLayouts, stillRequested: valid } })
+            }
+          }
+        })
       } catch (err: unknown) {
         if (!stillRequested()) return
         const message = formatTranslationErrorMessage(err)
@@ -324,5 +350,17 @@ export function useTranslationPreview({
     setUnconfiguredPrompt, setTranslationError, isCompareModeRef
   ])
 
-  return { prefetchNextPage, handlePrefetchNextPageChange }
+  const previewOffer = offer && offer.id === selectedDocumentId && offer.settings === translationSettings &&
+    viewMode === 'dual' && !isCompareMode && !taskOwnsSelection && offer.pages[0] === mirrorState.currentPage ? offer : null
+  function answerPreview(allow: boolean) {
+    setOffer(null)
+    if (!previewOffer) return
+    if (allow) previewOffer.start()
+    else {
+      autoTranslateRequestedDocumentRef.current = null
+      autoTranslateEvaluatedRef.current.delete(previewOffer.id)
+    }
+  }
+
+  return { prefetchNextPage, handlePrefetchNextPageChange, previewOffer, answerPreview }
 }

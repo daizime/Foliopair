@@ -1,3 +1,4 @@
+import { recoveryHint } from './translation-error'
 import {
   memo,
   useCallback,
@@ -66,6 +67,7 @@ export interface TranslationPanelProps {
   retranslatingBlockKeys?: ReadonlySet<string>
   translationError: string | null
   staleScopeNotice?: string | null
+  onRetryCurrent?(pageNumber: number): void
   onRefreshStalePage?(pageNumber: number): void
   onRetranslateBlock?(pageNumber: number, blockKey: string): void
   onEditBlockTranslation?(pageNumber: number, blockKey: string, sourceHash: string, translatedText: string): Promise<void>
@@ -1298,6 +1300,7 @@ export function TranslationPanel({
   retranslatingBlockKeys,
   translationError,
   staleScopeNotice,
+  onRetryCurrent,
   onRefreshStalePage,
   onRetranslateBlock,
   onEditBlockTranslation,
@@ -1628,8 +1631,10 @@ export function TranslationPanel({
               ×
             </button>
             <div className="translation-header__error-head">翻译暂时不可用</div>
-            <div className="translation-header__error-body">{translationError}</div>
+            <div className="translation-header__error-body">{translationError}<br />{recoveryHint(translationError)}</div>
             <div className="translation-header__error-actions">
+              {onRetryCurrent && <button type="button" disabled={translatingPage !== null}
+                onClick={() => { onDismissTranslationError(); onRetryCurrent(mirror.currentPage) }}>重试当前页</button>}
               <button
                 type="button"
                 className="translation-header__error-primary"

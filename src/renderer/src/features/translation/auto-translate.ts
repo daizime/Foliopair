@@ -125,3 +125,18 @@ export function resolveDocumentViewMode(
   if (!documentId) return 'source'
   return docViewModes[documentId] ?? 'source'
 }
+
+/** 只请求已向读者展示的页码，末页不绕回首页。 */
+export function previewPages(current: number, total: number): number[] {
+  if (!Number.isInteger(current) || !Number.isInteger(total) || current < 1 || current > total) return []
+  return current < total ? [current, current + 1] : [current]
+}
+
+export function previewDestination(settings: TranslationSettings): string {
+  if (settings.provider === 'cli') return '本机 CLI（客户端可能联网）'
+  try {
+    return new URL(settings.openai.baseUrl).origin + ' · ' + settings.openai.model
+  } catch {
+    return '当前 API 服务'
+  }
+}

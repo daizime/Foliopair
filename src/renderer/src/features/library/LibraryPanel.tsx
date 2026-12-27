@@ -20,6 +20,7 @@ import type { ApplicationSettingsSection } from '../workspace/ApplicationSetting
 import type { ApplicationUpdateController } from '../workspace/ApplicationUpdate'
 import type { PendingWebImportItem } from './pending-web-imports'
 import { formatDocumentTitle, type ImportFailureDetail } from './useLibrary'
+import { TrashDialog } from './TrashDialog'
 import './library.css'
 
 interface Props {
@@ -68,6 +69,7 @@ interface Props {
   onBatchMoveToFolder?(documentIds: string[], folderId: string | null): Promise<void>
   onBatchAddTag?(documentIds: string[], tag: string): Promise<void>
   onJumpToSearchHit?(hit: LibrarySearchHit): void
+  onRefresh(): Promise<void>
   onDelete(id: string): Promise<boolean>
   onResetLibrary?(): Promise<boolean>
   backingUp?: boolean
@@ -191,6 +193,7 @@ export function LibraryPanel({
   onBatchMoveToFolder,
   onBatchAddTag,
   onJumpToSearchHit,
+  onRefresh,
   onDelete,
   onResetLibrary,
   backingUp = false,
@@ -588,6 +591,24 @@ export function LibraryPanel({
     }
   }
 
+  const [trashOpen, setTrashOpen] = useState(false)
+  const [removed, setRemoved] = useState<string | null>(null)
+  useEffect(() => {
+    if (!removed) return
+    const timer = window.setTimeout(() => setRemoved(null), 10000)
+    return () => window.clearTimeout(timer)
+  }, [removed])
+
+  async function undoRemoval(id: string) {
+    setRemoved(null)
+    try {
+      await window.paperflow.restoreDocument(id)
+      await onRefresh()
+    } catch {
+      onReportError('未能撤销，请在「更多 → 回收站」中查看。')
+    }
+  }
+
   function startDeleteConfirm(id: string): void {
     setEditingId(null)
     setTaggingId(null)
@@ -601,6 +622,7 @@ export function LibraryPanel({
     setBusyId(id)
     try {
       const ok = await onDelete(id)
+      if (ok && documents.some(doc => doc.id === id)) setRemoved(id)
       if (ok) setConfirmDeleteId(current => (current === id ? null : current))
     } finally {
       setBusyId(current => (current === id ? null : current))
@@ -915,7 +937,7 @@ export function LibraryPanel({
         {isMoving ? renderMoveFolderPanel(doc, true) : null}
         {isConfirmingDelete ? (
           <div className="document-actions document-confirm-delete is-tree-inline">
-            <span>确认从文献库删除？</span>
+            <span>移入回收站？</span>
             <div className="document-action-buttons">
               <button
                 type="button"
@@ -1045,6 +1067,10 @@ export function LibraryPanel({
 
   return (
     <aside ref={panelRef} className="library-panel" aria-label="文献库">
+      {trashOpen && <TrashDialog onClose={() => setTrashOpen(false)} onChange={onRefresh} />}
+      {removed && <div className="pf-undo" role="status">已移入回收站
+        <button onClick={() => void undoRemoval(removed)}>撤销</button>
+      </div>}
       <div className="library-popover-anchor">
         <div className="library-heading">
           <div className="library-heading__title">
@@ -1304,6 +1330,8 @@ export function LibraryPanel({
                 ) : null}
               </div>
             ) : null}
+            <button type="button" className="library-popover__item"
+              onClick={() => { setRemoved(null); setMoreMenuOpen(false); setTrashOpen(true) }}>回收站</button>
             {onResetLibrary ? (
               <div className="library-popover__section">
                 {!confirmingReset ? (
@@ -1312,14 +1340,14 @@ export function LibraryPanel({
                     className="library-popover__item library-popover__item--danger"
                     data-testid="library-reset-btn"
                     aria-label="重置文献库"
-                    disabled={backingUp || importing || resetBusy || (documents.length === 0 && folders.length === 0)}
+                    disabled={backingUp || importing || resetBusy}
                     onClick={() => setConfirmingReset(true)}
                   >
                     重置文献库…
                   </button>
                 ) : (
                   <div className="library-reset-confirm-bar" data-testid="library-reset-confirm-bar" role="alert">
-                    <span>将清空全部 PDF、分类与批注（保留翻译设置），确认继续？</span>
+                    <span>将永久清空全部 PDF、回收站、分类与批注（保留翻译设置），确认继续？</span>
                     <div className="library-reset-confirm-bar__actions">
                       <button
                         type="button"
@@ -2161,7 +2189,7 @@ export function LibraryPanel({
                       renderMoveFolderPanel(document, false)
                     ) : isConfirmingDelete ? (
                       <div className="document-actions document-confirm-delete">
-                        <span>确认从文献库删除？</span>
+                        <span>{document.isTemporary ? '确认删除临时副本？' : '移入回收站？'}</span>
                         <div className="document-action-buttons">
                           <button
                             type="button"

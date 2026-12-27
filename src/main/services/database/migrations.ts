@@ -1,6 +1,6 @@
 import type Database from 'better-sqlite3'
 
-export const DATABASE_VERSION = 11
+export const DATABASE_VERSION = 12
 
 /** 在同一连接、同一事务中按版本依次补齐表结构。失败时保留原库版本。 */
 export function migrateDatabase(database: Database.Database): void {
@@ -223,6 +223,18 @@ export function migrateDatabase(database: Database.Database): void {
         ALTER TABLE annotations ADD COLUMN additional_pages_json TEXT NOT NULL DEFAULT '[]'
           CHECK (json_valid(additional_pages_json) AND json_type(additional_pages_json) = 'array');
         PRAGMA user_version = 11;
+      `)
+    }
+    if (version < 12) {
+      // 保留原文、进度、译文、批注的外键。清库与永久删除仍由 documents 级联清理。
+      database.exec(`
+        CREATE TABLE IF NOT EXISTS document_trash (
+          document_id TEXT PRIMARY KEY NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+          removed_at TEXT NOT NULL
+        );
+        CREATE VIEW IF NOT EXISTS active_documents AS
+          SELECT * FROM documents WHERE id NOT IN (SELECT document_id FROM document_trash);
+        PRAGMA user_version = 12;
       `)
     }
   })()

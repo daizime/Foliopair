@@ -1,0 +1,36 @@
+.pf-tool {
+  margin: auto;
+  padding: 0;
+  width: min(580px, 94vw);
+  max-height: 88vh;
+  border: 1px solid var(--pf-border-strong);
+  border-radius: var(--pf-radius-xl);
+  background: var(--pf-bg-surface);
+  color: var(--pf-text);
+  box-shadow: 0 16px 64px #0003;
+  font: 13px/1.55 var(--pf-font-sans);
+  overflow: hidden;
+  -webkit-app-region: no-drag;
+}
+.pf-tool[open] { display: flex; flex-direction: column; }
+.pf-tool--wide { width: min(1120px, 95vw); }
+.pf-tool::backdrop { background: var(--pf-bg-backdrop); }
+.pf-tool__head, .pf-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.pf-tool__head { justify-content: space-between; border-bottom: 1px solid var(--pf-border); padding: 12px 18px; }
+.pf-tool__head h2 { font-size: 16px; font-weight: 650; margin: 0; }
+.pf-tool__head button { padding: 0 8px; font-size: 19px; border: none; }
+.pf-tool__body { overflow: auto; padding: 16px 18px; overscroll-behavior: contain; }
+.pf-tool__body > * + * { margin-block-start: 12px; }
+.pf-tool :is(input:not([type="checkbox"]), select, textarea) {
+  min-width: 0; padding: 7px 9px; border-radius: var(--pf-radius-sm); border: 1px solid var(--pf-border-strong);
+  color: var(--pf-text); background: var(--pf-bg-chrome);
+}
+.pf-tool :is(button, input, select, textarea):focus-visible { outline: 2px solid var(--pf-accent); outline-offset: 1px; }
+.pf-tool small, .pf-subtle { display: block; color: var(--pf-text-muted); font-size: 12px; }
+.pf-tool strong { overflow-wrap: anywhere; }
+.pf-tool button[aria-pressed="true"] { color: var(--pf-accent); background: var(--pf-bg-active); border-color: var(--pf-border-active); }
+.pf-tool [role="alert"] { color: var(--pf-danger); overflow-wrap: anywhere; }
+.pf-grow { flex: 1 1 150px; min-width: 0; }
+.pf-card { padding: 12px; background: var(--pf-bg-sidebar); border: 1px solid var(--pf-border); border-radius: var(--pf-radius-md); }
+.pf-undo { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; font-size: 12px; padding: 8px; background: var(--pf-bg-active); }
+.pf-undo button { padding: 2px 6px; }

@@ -381,6 +381,22 @@ export class DocumentService {
     return this.enqueue(() => this.deleteStoredDocument(documentId, temporaryOnly))
   }
 
+  moveToTrash(id: string): Promise<void> {
+    return this.enqueue(async () => this.database.moveToTrash(id))
+  }
+
+  restoreDocument(id: string): Promise<void> {
+    return this.enqueue(async () => {
+      const doc = this.database.getTrashedDocument(id)
+      await this.readVerifiedCopy(doc)
+      this.database.restoreDocument(doc.id)
+    })
+  }
+
+  purgeDocument(id: string): Promise<void> {
+    return this.enqueue(() => this.deleteStoredDocument(id, false, true))
+  }
+
   cleanupTemporaryDocuments(onRemoved?: (documentId: string) => void): Promise<number> {
     return this.enqueue(async () => {
       const removed = this.database.deleteTemporaryDocuments()
@@ -725,15 +741,15 @@ export class DocumentService {
     return targetPath
   }
 
-  private async deleteStoredDocument(documentId: string, temporaryOnly: boolean): Promise<void> {
+  private async deleteStoredDocument(documentId: string, temporaryOnly: boolean, trashOnly = false): Promise<void> {
     const id = documentIdSchema.parse(documentId)
-    const document = this.database.getDocument(id)
+    const document = trashOnly ? this.database.getTrashedDocument(id) : this.database.getDocument(id)
     if (!document) throw new Error('文献不存在，请重新选择文献。')
     // 与转正共用串行队列，在实际删除时重新判断归属。
     if (temporaryOnly && !document.isTemporary) throw new Error('该文献已收入正式文献库，已保留副本。')
     try {
       const targetPath = await this.resolveSafeStoredTarget(id, document.storedFilename, document.isTemporary)
-      this.database.deleteDocument(id)
+      this.database.deleteDocument(id, trashOnly)
       if (targetPath) {
         try {
           await unlink(targetPath)
@@ -800,13 +816,17 @@ export class DocumentService {
       const id = documentIdSchema.parse(documentId)
       const document = this.database.getDocument(id)
       if (!document) throw new Error('文献不存在，请重新选择文献。')
-      const path = await this.checkedStoredPath(id, document.storedFilename, document.isTemporary)
-      const bytes = await this.readSnapshot(path)
-      if (!validatePdfSize(bytes.length) || !validatePdfHeader(bytes) || createHash('sha256').update(bytes).digest('hex') !== document.sha256) {
-        throw new Error('文献库中的 PDF 副本已损坏或被修改，请检查本地文献库。')
-      }
-      return new Uint8Array(bytes)
+      return await this.readVerifiedCopy(document)
     } catch (error: unknown) { throw friendlyFileError(error) }
+  }
+
+  private async readVerifiedCopy(document: StoredDocumentRecord): Promise<Uint8Array> {
+    const path = await this.checkedStoredPath(document.id, document.storedFilename, document.isTemporary)
+    const bytes = await this.readSnapshot(path)
+    if (!validatePdfSize(bytes.length) || !validatePdfHeader(bytes) || createHash('sha256').update(bytes).digest('hex') !== document.sha256) {
+      throw new Error('文献库中的 PDF 副本已损坏或被修改，请检查本地文献库。')
+    }
+    return new Uint8Array(bytes)
   }
 }
 

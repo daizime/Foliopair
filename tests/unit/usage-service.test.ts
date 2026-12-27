@@ -31,6 +31,7 @@ let dbPath: string
 
 const fakeSafeStorage: SafeStorageAdapter = {
   isEncryptionAvailable: () => true,
+  getSelectedStorageBackend: () => 'gnome_libsecret',
   encryptString: plain => Buffer.from(`MOCKENC:${plain}`, 'utf8'),
   decryptString: buf => buf.toString('utf8').replace(/^MOCKENC:/, '')
 }

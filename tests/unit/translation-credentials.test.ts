@@ -63,6 +63,7 @@ describe('服务地址绑定与系统加密凭据', () => {
       { ...mockEncryption, getSelectedStorageBackend: undefined }]) {
       const db = memoryStore()
       const credentials = new TranslationCredentialStore(db, adapter, 'linux')
+      expect(credentials.encryptionAvailable()).toBe(false)
       expect(() => credentials.write('https://api.example/v1', 'synthetic-private-key')).toThrow('系统安全加密不可用')
       expect(db.getSetting(TRANSLATION_CREDENTIALS_KEY)).toBeNull()
       db.setSetting(LEGACY_TRANSLATION_API_KEY, 'plain:v1:' + Buffer.from('synthetic-old-key').toString('base64'))

@@ -930,3 +930,11 @@ h2 {
   vertical-align: -0.15em;
   color: inherit;
 }
+
+@media (max-width: 1040px) {
+  .app-header .app-header__brand strong, .app-header .app-header__focus-pill { display: none; }
+  .app-header .app-header__engine-btn { max-width: 104px; }
+  .app-header .app-header__nav-group .app-header__onboarding-btn,
+  .app-header .app-header__center-group .reader-glossary-scope-pill { max-width: 72px; }
+  .app-header button { padding-inline: 4px; font-size: 11px; }
+}

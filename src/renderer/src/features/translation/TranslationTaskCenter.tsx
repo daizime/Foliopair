@@ -2,6 +2,7 @@ import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { DocumentRecord, UsageStatsSummary } from '../../../../shared/contracts'
 import { makeTask, type TranslationTask } from './task-queue'
 import { estimateReferenceCost, formatExactTokens } from './usage-format'
+import { recoveryHint } from './translation-error'
 import './task-center.css'
 
 interface Props {
@@ -68,7 +69,7 @@ function TaskRow({ task, doc, configured, language, onAction }: {
       </div>
       <progress value={finished} max={task.pages.length} aria-label={doc.displayTitle + ' 翻译进度'} />
       {failurePages && <p className="task-center__warning">{failurePages}</p>}
-      {task.message && <p className="task-center__warning">{task.message}</p>}
+      {task.message && <p className="task-center__warning">{task.message}<br />{recoveryHint(task.message)}</p>}
       {changed && status !== 'completed' && (
         <p className="task-center__warning">目标语言已改变，请切回原语言或移除后重新创建任务。</p>
       )}

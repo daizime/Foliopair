@@ -34,7 +34,7 @@ export class TranslationCredentialStore {
     private readonly platform: NodeJS.Platform = process.platform
   ) {}
 
-  private encryptionAvailable(): boolean {
+  encryptionAvailable(): boolean {
     try {
       if (!this.safeStorage?.isEncryptionAvailable()) return false
       if (this.platform !== 'linux') return true

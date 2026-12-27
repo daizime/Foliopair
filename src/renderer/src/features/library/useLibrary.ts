@@ -630,7 +630,7 @@ export function useLibrary(forgetIndex: (id: string) => void): {
     const finish = writes.beginRemoval([documentId])
     try {
       const isTemporaryDoc = temporaryDocumentsRef.current.some(item => item.id === documentId)
-      await window.paperflow.deleteDocument(documentId, temporaryOnly)
+      await window.paperflow.deleteDocument(documentId, temporaryOnly || isTemporaryDoc)
       if (isTemporaryDoc) {
         const remainingTemp = temporaryDocumentsRef.current.filter(item => item.id !== documentId)
         temporaryDocumentsRef.current = remainingTemp

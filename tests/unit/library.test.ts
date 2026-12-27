@@ -152,6 +152,7 @@ describe('数据库、进度和参数边界', () => {
         { name: 'document_rag_chunks' },
         { name: 'document_rag_embeddings' },
         { name: 'document_rag_fts' },
+        { name: 'document_trash' },
         { name: 'documents' },
         { name: 'folders' },
         { name: 'original_pages' },
@@ -339,5 +340,64 @@ describe('缓冲区导入、重命名、删除与孤立文件清理', () => {
     expect(await readFile(outsideTarget, 'utf8')).toBe('protected outside content')
     if (createdSymlink) await rm(storedPath)
     else await rm(storedPath, { recursive: true })
+  })
+})
+
+describe('回收站（合成 PDF）', () => {
+  it('重启及孤儿清理不丢失数据，检索与备份排除回收站，恢复后保留关联', async () => {
+    const path = join(fixtures, 'valid.pdf')
+    const { document: doc } = await service.importFile(path)
+    const documentId = doc.id
+    const progress = { documentId, pageNumber: 2, scale: 1.25, updatedAt: new Date().toISOString() }
+    database.saveReaderState(progress)
+    const note = database.createAnnotation({ documentId, pageNumber: 2, note: 'syntheticnote',
+      quoteText: 'synthetic', rects: [], sentenceIds: [], color: 'blue' })
+    database.upsertPageTranslations(documentId, 2, 'zh-CN', 'synthetic', [
+      { blockId: 's', sourceHash: 'a'.repeat(16), translatedText: 'synthetictranslation' }
+    ])
+    database.indexOriginalPages({ documentId, pageCount: doc.pageCount ?? 3, pages: [{ pageNumber: 1, text: 'synthetictext' }] })
+    await expect(service.purgeDocument(documentId)).rejects.toThrow('回收站')
+    await service.moveToTrash(documentId)
+    await service.cleanupOrphanFiles()
+    database.close()
+    database = new LibraryDatabase(filename)
+    service = new DocumentService(database, join(root, 'library'), validatePdf)
+    expect(database.listTrash()).toMatchObject([{ id: documentId, annotationCount: 1, translatedPages: 1 }])
+    expect(database.getDocument(documentId)).toBeNull()
+    expect(database.listDocuments()).toEqual([])
+    expect(database.listStoredDocuments()).toEqual([])
+    expect(database.listAllAnnotations()).toEqual([])
+    expect(database.listAllTranslationCache()).toEqual([])
+    expect(database.listReaderProgress()).toEqual({})
+    expect(database.searchLibrary('valid')).toEqual([])
+    expect(database.searchLibrary('synthetic')).toEqual([])
+    expect(database.searchLibrary('synthetictext', 'original')).toEqual([])
+    expect(() => database.deleteAnnotation(note.id)).toThrow()
+    expect(() => database.updateAnnotation({ id: note.id, note: 'stale' })).toThrow()
+    await expect(service.importFile(path)).rejects.toThrow('回收站')
+    await service.restoreDocument(documentId)
+    expect(database.listTrash()).toEqual([])
+    expect(database.listReaderProgress()[documentId]).toBe(2)
+    expect(database.listAnnotations(documentId)).toEqual([note])
+    expect(database.listAllTranslationCache()).toHaveLength(1)
+    expect(database.searchLibrary('synthetictext', 'original')).toHaveLength(1)
+    await service.moveToTrash(documentId)
+    await service.purgeDocument(documentId)
+    expect(database.listTrash()).toEqual([])
+    expect(database.listStoredFilenames().size).toBe(0)
+    expect(await readdir(join(root, 'library'))).toEqual([])
+    await expect(service.restoreDocument(documentId)).rejects.toThrow('回收站')
+    database.verifyIntegrity()
+  })
+
+  it('损坏副本拒绝恢复，重置时清理回收站', async () => {
+    const { document: { id } } = await service.importFile(join(fixtures, 'valid.pdf'))
+    await service.moveToTrash(id)
+    await writeFile(join(root, 'library', id + '.pdf'), '%PDF-1.7\nsynthetic broken pdf')
+    await expect(service.restoreDocument(id)).rejects.toThrow('已损坏')
+    expect(database.listTrash()).toHaveLength(1)
+    await service.resetLibrary()
+    expect(database.listTrash()).toEqual([])
+    expect(await readdir(join(root, 'library'))).toEqual([])
   })
 })

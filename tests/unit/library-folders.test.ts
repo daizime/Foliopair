@@ -20,6 +20,7 @@ async function validatePdf(bytes: Uint8Array): Promise<number> {
 
 const fakeSafeStorage: SafeStorageAdapter = {
   isEncryptionAvailable: () => true,
+  getSelectedStorageBackend: () => 'gnome_libsecret',
   encryptString: plain => Buffer.from(`ENC:${plain}`, 'utf8'),
   decryptString: buf => buf.toString('utf8').replace(/^ENC:/, '')
 }

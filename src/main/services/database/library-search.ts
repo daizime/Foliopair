@@ -34,7 +34,7 @@ export function searchLibrary(
   const docRows = scope ? [] : database
     .prepare(`
         SELECT id, display_title, original_filename, tags_json
-        FROM documents
+        FROM active_documents
         WHERE is_temporary = 0
           AND (
             display_title LIKE ? ESCAPE '\\'
@@ -71,7 +71,7 @@ export function searchLibrary(
     .prepare(`
         SELECT a.id, a.document_id, d.display_title, d.original_filename, a.page_number, a.quote_text, a.note
         FROM annotations a
-        JOIN documents d ON d.id = a.document_id
+        JOIN active_documents d ON d.id = a.document_id
         WHERE d.is_temporary = 0 AND (a.quote_text LIKE ? ESCAPE '\\' OR a.note LIKE ? ESCAPE '\\')
         ORDER BY a.updated_at DESC, a.id
         LIMIT ?
@@ -104,7 +104,7 @@ export function searchLibrary(
     .prepare(`
         SELECT t.document_id, d.display_title, d.original_filename, t.page_number, t.translated_text
         FROM translation_cache t
-        JOIN documents d ON d.id = t.document_id
+        JOIN active_documents d ON d.id = t.document_id
         WHERE d.is_temporary = 0 AND t.translated_text LIKE ? ESCAPE '\\'
         ORDER BY t.updated_at DESC, t.document_id, t.page_number
         LIMIT ?
@@ -138,7 +138,7 @@ export function searchLibrary(
     const value = canMatch ? `"${term.replaceAll('"', '""')}"` : `%${escapeLikePattern(term)}%`
     const rows = database.prepare(`
       SELECT p.document_id, d.display_title, d.original_filename, p.page_number, p.text
-      FROM original_pages p JOIN documents d ON d.id = p.document_id
+      FROM original_pages p JOIN active_documents d ON d.id = p.document_id
       WHERE d.is_temporary = 0 AND ${filter}
       ORDER BY d.imported_at DESC, p.document_id, p.page_number
       LIMIT ?

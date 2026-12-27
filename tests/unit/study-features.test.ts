@@ -39,6 +39,7 @@ function openTrackedDb(path: string): LibraryDatabase {
 function makeFakeSafeStorage(): SafeStorageAdapter {
   return {
     isEncryptionAvailable: () => true,
+    getSelectedStorageBackend: () => 'gnome_libsecret',
     encryptString: text => Buffer.from(`sealed:${text}`, 'utf8'),
     decryptString: buf => {
       const raw = buf.toString('utf8')

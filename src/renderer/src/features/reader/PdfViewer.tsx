@@ -1,3 +1,4 @@
+import type { ReadingPosition } from './reading-history'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
 import type { FirstPageCitationSource, FirstPageTextItem } from '../../../../shared/citation'
 import type { AnnotationRecord, DocumentRecord } from '../../../../shared/contracts'
@@ -54,6 +55,7 @@ export interface ReaderMirrorState {
 export interface ReaderToolbarActions {
   toggleOutline(): void
   toggleSearch(): void
+  restorePosition(position: ReadingPosition): void
   findOnPage(query: string, pageNumber: number): void
   setScale(scale: number, options?: { skipAnchor?: boolean }): void
   adjustScale(delta: number): void
@@ -70,6 +72,7 @@ export interface PdfViewerProps {
   translationPageNumbers?: readonly number[]
   onKeyboardNavigate?(pageNumber: number): void
   onRevealSearch?(): void
+  onBeforeJump?(): void
   onActivePage?(documentId: string, pageNumber: number): void | (() => void)
   onPageData?(pageNumber: number, data: PdfPageData | null): void
   onPageLayout?(pageNumber: number, result: PageLayoutResult | null): void
@@ -131,6 +134,7 @@ export function PdfViewer({
   translationPageNumbers = EMPTY_TRANSLATION_PAGES,
   onKeyboardNavigate,
   onRevealSearch,
+  onBeforeJump,
   onActivePage,
   onPageData,
   onPageLayout,
@@ -256,6 +260,8 @@ export function PdfViewer({
   const onSourceSentenceHoverRef = useRef(onSourceSentenceHover)
   const onAnnotationClickRef = useRef(onAnnotationClick)
   const annotationsByPageRef = useRef(annotationsByPage)
+  const beforeJump = useRef(onBeforeJump)
+  beforeJump.current = onBeforeJump
   const onOutlineNavigateRef = useRef(onOutlineNavigate)
   const pointerDownInRootRef = useRef(false)
   const searchOpenRef = useRef(searchOpen)
@@ -955,6 +961,7 @@ export function PdfViewer({
             const target = matches[initialIndex]
             setActiveMatchIndex(initialIndex)
             pendingScrollMatchIdRef.current = target.id
+            if (!libraryTarget) beforeJump.current?.()
             if (target.pageNumber !== current.current) navigate(target.pageNumber)
           }
         }
@@ -971,6 +978,7 @@ export function PdfViewer({
   const stepSearchMatch = useCallback((delta: number): void => {
     if (searchMatches.length === 0) return
     const nextIndex = ((activeMatchIndex + delta) % searchMatches.length + searchMatches.length) % searchMatches.length
+    beforeJump.current?.()
     const target = searchMatches[nextIndex]
     setActiveMatchIndex(nextIndex)
     pendingScrollMatchIdRef.current = target.id
@@ -1251,6 +1259,15 @@ export function PdfViewer({
     if (!toolbarActionsRef) return
     const actions: ReaderToolbarActions = {
       toggleOutline: () => setOutlineOpen(open => !open),
+      restorePosition: position => {
+        applyScale(position.scale, { skipAnchor: true })
+        current.current = position.page
+        setPageNumber(position.page)
+        if (rootRef.current) rootRef.current.scrollLeft = position.left
+        anchorIntent.current = { request: ++fitRequest.current, pageNumber: position.page,
+          pageFraction: position.fraction, resetHorizontal: false }
+        setFitCommit(fitRequest.current)
+      },
       findOnPage: (query, pageNumber) => {
         setLibraryTarget({ pageNumber })
         setCaseSensitive(false)
@@ -1340,6 +1357,7 @@ export function PdfViewer({
           activeItemId={activeOutlineId}
           onNavigate={item => {
             if (item.pageNumber !== null) {
+              beforeJump.current?.()
               setActiveOutlineId(item.id)
               navigate(item.pageNumber)
               onOutlineNavigateRef.current?.(item)
@@ -1416,7 +1434,7 @@ export function PdfViewer({
               scale={scale}
               disabled={!pdf || loading}
               cropMargins={cropMargins}
-              onNavigate={navigate}
+              onNavigate={page => { beforeJump.current?.(); navigate(page) }}
               onScale={applyScale}
               onFitWidth={() => { void fitWidth() }}
               onToggleCropMargins={() => {

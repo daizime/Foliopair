@@ -66,6 +66,9 @@ import {
   formatHeaderEnginePill,
   type UsageToastState
 } from './features/translation/usage-format'
+import { useReadingHistory } from './features/reader/useReadingHistory'
+import { restoreTranslatedScroll } from './features/reader/reading-history'
+import { ToolDialog } from './components/ToolDialog'
 import { useTranslationPreview } from './features/translation/useTranslationPreview'
 import { useBatchTranslation } from './features/translation/useBatchTranslation'
 import { useTranslationTasks } from './features/translation/useTranslationTasks'
@@ -989,7 +992,7 @@ export default function App(): React.JSX.Element {
     [library, exportingTranslation]
   )
 
-  const { prefetchNextPage, handlePrefetchNextPageChange } = useTranslationPreview({
+  const { prefetchNextPage, handlePrefetchNextPageChange, previewOffer, answerPreview } = useTranslationPreview({
     taskOwnsSelection,
     selectedDocumentId, selectedDocumentIdRef, docByIdRef, mirrorState, viewMode, viewModeRef,
     isCompareMode, isCompareModeRef, layouts, layoutsRef, analyzePageRef, translationsByPage,
@@ -1152,6 +1155,11 @@ export default function App(): React.JSX.Element {
           return primaryReaderIdRef.current ?? ''
         },
         getPageNumber: () => mirrorStateRef.current.currentPage,
+        getScale: () => mirrorStateRef.current.scale,
+        restorePosition: position => {
+          toolbarActionsRef.current?.restorePosition(position)
+          restoreTranslatedScroll(position, () => primaryReaderIdRef.current, () => translationScrollElRef.current)
+        },
         getPageCount: () => mirrorStateRef.current.pageCount,
         getViewMode: () => effectivePrimaryViewModeRef.current,
         getScrollSyncLocked: () => scrollSyncLockedRef.current,
@@ -1187,7 +1195,7 @@ export default function App(): React.JSX.Element {
           return fn(pageNumber, kind, captionBounds, obstacleBounds)
         },
         navigateToPage: navigatePrimaryReader,
-        focusCitation: async (citation, matchedQuoteText) => {
+        focusCitation: async (citation, matchedQuoteText, cancelled) => {
           const reqId = ++citationFocusReqIdRef.current
           await executeCitationFocus({
             citation,
@@ -1214,7 +1222,7 @@ export default function App(): React.JSX.Element {
               activeLinkRef.current = link
               setActiveLink(link)
             },
-            isStale: () => citationFocusReqIdRef.current !== reqId
+            isStale: () => citationFocusReqIdRef.current !== reqId || Boolean(cancelled?.())
           })
         },
         highlightAnnotation: annotation => {
@@ -1714,6 +1722,22 @@ export default function App(): React.JSX.Element {
     return await window.paperflow.exportAnnotationsMarkdown(activeDocumentId)
   }, [activeDocumentId])
 
+  const { ready: navigationReady, remember, jump, open: openWithHistory, travel, back, forward } = useReadingHistory({
+    documents: docById, activeId: activeDocumentId,
+    blocked: Boolean(activeWebTabId || settingsOpen || appSettingsSection || onboardingOpen || citationOpen),
+    activeHandle: () => resolvePaneHandle(effectiveActivePaneId),
+    report: library.reportError,
+    open(id, position) {
+      setExpandedPaneId(null)
+      const pane = resolvedPanes.find(item => item.document.id === id)?.pane.id ?? effectiveActivePaneId
+      handleOpenDocument(id)
+      if (position) {
+        if (isCompareMode) handleChangePaneViewMode(pane, position.mode)
+        else persistDocViewMode(id, position.mode)
+      }
+    }
+  })
+
   const handleJumpToAnnotation = useCallback(
     (annotation: AnnotationRecord): void => {
       const matchingPane =
@@ -1723,12 +1747,13 @@ export default function App(): React.JSX.Element {
       const handle = resolvePaneHandle(targetPaneId)
       if (!handle) return
       setActivePaneId(targetPaneId)
+      remember()
       handle.navigateToPage(annotation.pageNumber)
       if (annotation.rects.length > 0) {
         handle.highlightAnnotation(annotation)
       }
     },
-    [resolvedPanes, effectiveActivePaneId, primaryPaneId, resolvePaneHandle, setActivePaneId]
+    [resolvedPanes, effectiveActivePaneId, primaryPaneId, resolvePaneHandle, setActivePaneId, remember]
   )
 
   const handleSaveAiReplyAsNote = useCallback(
@@ -1875,6 +1900,7 @@ export default function App(): React.JSX.Element {
     (hit: LibrarySearchHit): void => {
       if (!docByIdRef.current.has(hit.documentId)) return
       setExpandedPaneId(null)
+      remember()
       handleOpenDocument(hit.documentId)
       const pane = resolvedPanes.find(item => item.document.id === hit.documentId)?.pane ?? activePaneItem?.pane
       const mode = isCompareMode && pane ? getPaneViewMode(pane) : resolveDocumentViewMode(docViewModes, hit.documentId)
@@ -1885,13 +1911,13 @@ export default function App(): React.JSX.Element {
       }
       setPendingHit(hit)
     },
-    [handleOpenDocument, resolvedPanes, activePaneItem, isCompareMode, docViewModes, handleChangePaneViewMode, persistDocViewMode, setExpandedPaneId]
+    [remember, handleOpenDocument, resolvedPanes, activePaneItem, isCompareMode, docViewModes, handleChangePaneViewMode, persistDocViewMode, setExpandedPaneId]
   )
 
   const handleActivePage = useCallback((documentId: string, page: number): void | (() => void) => {
     if (activeWebTabId || activeDocumentId !== documentId) return
     if (!docByIdRef.current.get(documentId)?.isTemporary) updateLocalProgress(documentId, page)
-    if (!pendingHit?.pageNumber || pendingHit.documentId !== documentId) return
+    if (!pendingHit?.pageNumber || pendingHit.documentId !== documentId) return navigationReady(documentId)
     if (pendingHit.annotationId && !annotationsByDocId.has(documentId)) return
     const target = pendingHit.pageNumber
     // 等待新栏注册导航句柄、译文区根据新页数完成布局。切换标签时撤销旧请求。
@@ -1915,7 +1941,7 @@ export default function App(): React.JSX.Element {
       setPendingHit(null)
     })
     return () => cancelAnimationFrame(frame)
-  }, [activeWebTabId, activeDocumentId, updateLocalProgress, pendingHit, resolvePaneHandle, effectiveActivePaneId, primaryPaneId, annotationsByDocId])
+  }, [activeWebTabId, activeDocumentId, updateLocalProgress, navigationReady, pendingHit, resolvePaneHandle, effectiveActivePaneId, primaryPaneId, annotationsByDocId])
 
   const searchRevision = useMemo(
     () => ({ documents: library.documents, annotationsByDocId, translationsByPage, translationRevision }),
@@ -2664,19 +2690,11 @@ export default function App(): React.JSX.Element {
   )
 
   const handleJumpToCitation = useCallback(
-    (citation: AiMessageCitation, matchedQuoteText?: string): void => {
-      const panes = resolvedPanesRef.current
-      const matchingPane =
-        panes.find(r => r.pane.id === effectiveActivePaneId && r.document.id === citation.documentId) ??
-        panes.find(r => r.document.id === citation.documentId)
-      const targetPaneId = matchingPane?.pane.id ?? primaryPaneIdRef.current
-      const handle = resolvePaneHandle(targetPaneId)
-      if (!handle || handle.documentId !== citation.documentId) return
-      setActivePaneId(targetPaneId)
+    (citation: AiMessageCitation, quote?: string): void => {
       closePeek()
-      void handle.focusCitation(citation, matchedQuoteText)
+      jump({ id: citation.documentId, page: citation.pageNumber, citation, quote })
     },
-    [effectiveActivePaneId, resolvePaneHandle, setActivePaneId, closePeek]
+    [closePeek, jump]
   )
 
   const openPaneSummaries = useMemo(
@@ -2820,7 +2838,7 @@ export default function App(): React.JSX.Element {
       scale={mirrorState.scale}
       disabled={mirrorState.toolbarDisabled}
       cropMargins={mirrorState.cropMargins}
-      onNavigate={page => handleJumpToPage(page)}
+      onNavigate={page => { remember(); handleJumpToPage(page) }}
       onScale={next => toolbarActionsRef.current?.setScale(next)}
       onFitWidth={() => toolbarActionsRef.current?.fitWidth()}
       onToggleCropMargins={() => toolbarActionsRef.current?.toggleCropMargins()}
@@ -2927,7 +2945,8 @@ export default function App(): React.JSX.Element {
           scrollSyncLocked={scrollSyncLocked}
           libraryCollapsed={libraryCollapsed}
           libraryImporting={library.importing}
-          onOpenDocument={handleOpenDocument}
+          history={{ back, forward, travel }}
+          onOpenDocument={openWithHistory}
           onSelectWebTab={tabId => setActiveWebTabId(tabId)}
           onCloseWebTab={handleCloseWebTab}
           onOpenInSplit={handleOpenInSplit}
@@ -3019,7 +3038,7 @@ export default function App(): React.JSX.Element {
           onOpenWebPdf={() => setWebPdfModal({ open: true })}
           onImportFolder={parentId => void library.importFolder(parentId)}
           onRetry={retryLibrary}
-          onSelect={handleOpenDocument}
+          onSelect={openWithHistory}
           onOpenInSplit={handleOpenInSplit}
           onSelectFolder={setActiveFolderId}
           onOpenFolderSettings={folderId => setEditingFolderId(folderId)}
@@ -3042,6 +3061,7 @@ export default function App(): React.JSX.Element {
           onBatchMoveToFolder={handleBatchMoveToFolder}
           onBatchAddTag={handleBatchAddTag}
           onJumpToSearchHit={handleJumpToSearchHit}
+          onRefresh={library.refresh}
           onDelete={library.deleteDocument}
           onResetLibrary={async () => {
             const ok = await library.resetLibrary()
@@ -3340,6 +3360,7 @@ export default function App(): React.JSX.Element {
                     isActivePane={effectiveActivePaneId === primaryPane.pane.id}
                     shortcuts={shortcuts}
                     onPageCount={library.refresh}
+                    onBeforeJump={remember}
                     onActivePage={handleActivePage}
                     onPageLayout={handlePageLayout}
                     onPageBackdrop={handlePageBackdrop}
@@ -3385,6 +3406,7 @@ export default function App(): React.JSX.Element {
                     }}
                     onEditBlockTranslation={handleEditBlockTranslation}
                     onOpenSettings={() => setSettingsOpen(true)}
+                    onRetryCurrent={page => void handleTranslatePage(page, false)}
                     onDismissTranslationError={() => setTranslationError(null)}
                     scrollRef={setTranslationScrollEl}
                     activePageNumber={translationActivePageNumber}
@@ -3468,6 +3490,7 @@ export default function App(): React.JSX.Element {
                     syncPrimarySelected(next)
                   }}
                   onPageCount={library.refresh}
+                  onBeforeJump={remember}
                   onActivePage={handleActivePage}
                   onResizerPointerDown={event => handlePaneResizerPointerDown(item.pane.id, event)}
                   onResizerPointerMove={handlePaneResizerPointerMove}
@@ -3505,6 +3528,7 @@ export default function App(): React.JSX.Element {
                   isActivePane
                   shortcuts={shortcuts}
                   onPageCount={library.refresh}
+                  onBeforeJump={remember}
                   onActivePage={handleActivePage}
                   onPageLayout={handlePageLayout}
                   onPageBackdrop={handlePageBackdrop}
@@ -3585,6 +3609,7 @@ export default function App(): React.JSX.Element {
                 onRetranslateBlock={(pageNumber, blockKey) => { void handleRetranslateBlock(pageNumber, blockKey) }}
                 onEditBlockTranslation={handleEditBlockTranslation}
                 onOpenSettings={() => setSettingsOpen(true)}
+                onRetryCurrent={page => void handleTranslatePage(page, false)}
                 onDismissTranslationError={() => setTranslationError(null)}
                 scrollRef={setTranslationScrollEl}
                 activePageNumber={translationActivePageNumber}
@@ -3672,7 +3697,7 @@ export default function App(): React.JSX.Element {
             onPeekReference={handlePeekReference}
             onClosePeek={closePeek}
             onTogglePeekPin={() => setPeekPinned(p => !p)}
-            onJumpToPage={handleJumpToPage}
+            onJumpToPage={(page, from) => { remember(); handleJumpToPage(page, from) }}
             onJumpToCitation={handleJumpToCitation}
             onReturnToPage={handleReturnToPage}
             glossaryScopeLabel={
@@ -3732,12 +3757,12 @@ export default function App(): React.JSX.Element {
               meta: input.meta
             })
           }
-          onOpenLocalDocument={handleOpenDocument}
+          onOpenLocalDocument={openWithHistory}
           onPromoteTemporaryDocument={docId => handlePromoteTemporaryDocument(docId, targetImportFolderId)}
           onVerifyPendingImport={pendingId => {
             void handleVerifyPendingImport(pendingId)
           }}
-          onJumpToPage={handleJumpToPage}
+          onJumpToPage={page => { remember(); handleJumpToPage(page) }}
           onJumpToCitation={handleJumpToCitation}
           onPrepareRagIndex={handlePrepareRagIndex}
           onSaveReplyAsNote={handleSaveAiReplyAsNote}
@@ -3772,6 +3797,14 @@ export default function App(): React.JSX.Element {
           </div>
         )}
       </main>
+      {previewOffer && <ToolDialog title="预译当前阅读位置？" onClose={() => answerPreview(false)}>
+        <strong>{previewOffer.title}</strong>
+        <p>将第 {previewOffer.pages.join('、')} 页的待译文本及必要上下文发送给 {previewOffer.destination}，可能产生费用。只切换视图无需发送。</p>
+        <div className="pf-row">
+          <button onClick={() => answerPreview(false)}>只看双栏</button>
+          <button onClick={() => answerPreview(true)}>同意并预译本次页码</button>
+        </div>
+      </ToolDialog>}
       <UsageToastLayer
         toast={usageToast}
         unconfiguredPrompt={
@@ -3812,7 +3845,7 @@ export default function App(): React.JSX.Element {
           onAction={(id, action) => {
             if (action === 'read') {
               center.setOpen(false)
-              handleOpenDocument(id)
+              openWithHistory(id)
             } else center.scheduler.action(id, action)
           }}
           onPauseAll={center.scheduler.pauseAll}

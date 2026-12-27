@@ -422,14 +422,14 @@ export class LibraryDatabase {
 
   listDocuments(): DocumentRecord[] {
     const rows = this.database
-      .prepare('SELECT * FROM documents WHERE is_temporary = 0 ORDER BY imported_at DESC, id')
+      .prepare('SELECT * FROM active_documents WHERE is_temporary = 0 ORDER BY imported_at DESC, id')
       .all() as DocumentRow[]
     return rows.map(row => toPublicDocument(toStoredDocument(row)))
   }
 
-  listStoredDocuments(): StoredDocumentRecord[] {
+  listStoredDocuments(includeTrash = false): StoredDocumentRecord[] {
     const rows = this.database
-      .prepare('SELECT * FROM documents WHERE is_temporary = 0 ORDER BY imported_at DESC, id')
+      .prepare(`SELECT * FROM ${includeTrash ? 'documents' : 'active_documents'} WHERE is_temporary = 0 ORDER BY imported_at DESC, id`)
       .all() as DocumentRow[]
     return rows.map(toStoredDocument)
   }
@@ -464,13 +464,48 @@ export class LibraryDatabase {
 
   getDocument(id: string): StoredDocumentRecord | null {
     const documentId = documentIdSchema.parse(id)
-    const row = this.database.prepare('SELECT * FROM documents WHERE id = ?').get(documentId) as DocumentRow | undefined
+    const row = this.database.prepare('SELECT * FROM active_documents WHERE id = ?').get(documentId) as DocumentRow | undefined
     return row ? toStoredDocument(row) : null
+  }
+
+  listTrash() {
+    const rows = this.database.prepare(`
+      SELECT d.*, t.removed_at,
+        (SELECT COUNT(*) FROM annotations a WHERE a.document_id = d.id) AS notes,
+        (SELECT COUNT(DISTINCT page_number) FROM translation_cache c WHERE c.document_id = d.id) AS pages
+      FROM document_trash t JOIN documents d ON d.id = t.document_id ORDER BY t.removed_at DESC, d.id
+    `).all() as Array<DocumentRow & { removed_at: string; notes: number; pages: number }>
+    return rows.map(row => ({
+      ...toPublicDocument(toStoredDocument(row)), removedAt: row.removed_at,
+      annotationCount: row.notes, translatedPages: row.pages
+    }))
+  }
+
+  getTrashedDocument(id: string): StoredDocumentRecord {
+    const row = this.database.prepare(`
+      SELECT d.* FROM documents d JOIN document_trash t ON d.id = t.document_id
+      WHERE d.id = ? AND d.is_temporary = 0
+    `).get(documentIdSchema.parse(id)) as DocumentRow | undefined
+    if (!row) throw new Error('该文献已不在回收站。')
+    return toStoredDocument(row)
+  }
+
+  moveToTrash(id: string): void {
+    const document = this.requireDocument(id)
+    if (document.isTemporary) throw new Error('临时文献不能移入回收站。')
+    this.database.prepare('INSERT INTO document_trash (document_id, removed_at) VALUES (?, ?)')
+      .run(document.id, new Date().toISOString())
+  }
+
+  restoreDocument(id: string): void {
+    const doc = this.getTrashedDocument(id)
+    this.database.prepare('DELETE FROM document_trash WHERE document_id = ?').run(doc.id)
   }
 
   getByHash(hash: string): StoredDocumentRecord | null {
     const sha256 = z.string().regex(/^[a-f0-9]{64}$/).parse(hash)
     const row = this.database.prepare('SELECT * FROM documents WHERE sha256 = ?').get(sha256) as DocumentRow | undefined
+    if (row && !this.getDocument(row.id)) throw new Error('相同 PDF 在回收站中，请从文献库「更多 → 回收站」恢复。')
     return row ? toStoredDocument(row) : null
   }
 
@@ -594,8 +629,8 @@ export class LibraryDatabase {
     return toPublicDocument(this.requireDocument(document.id))
   }
 
-  deleteDocument(id: string): StoredDocumentRecord {
-    const document = this.requireDocument(id)
+  deleteDocument(id: string, trashOnly = false): StoredDocumentRecord {
+    const document = trashOnly ? this.getTrashedDocument(id) : this.requireDocument(id)
     const tx = this.database.transaction((): StoredDocumentRecord => {
       this.database.prepare('DELETE FROM document_rag_fts WHERE document_id = ?').run(document.id)
       const result = this.database.prepare('DELETE FROM documents WHERE id = ?').run(document.id)
@@ -778,6 +813,7 @@ export class LibraryDatabase {
     const validated = updateAnnotationInputSchema.parse(input)
     const existing = this.database.prepare('SELECT * FROM annotations WHERE id = ?').get(validated.id) as AnnotationRow | undefined
     if (!existing) throw new Error('批注不存在或已被删除。')
+    this.requireDocument(existing.document_id)
     const nextColor = validated.color ?? existing.color
     const nextNote = validated.note !== undefined ? validated.note.trim() : existing.note
     const now = new Date().toISOString()
@@ -790,7 +826,7 @@ export class LibraryDatabase {
 
   deleteAnnotation(annotationId: string): void {
     const id = annotationIdSchema.parse(annotationId)
-    const result = this.database.prepare('DELETE FROM annotations WHERE id = ?').run(id)
+    const result = this.database.prepare('DELETE FROM annotations WHERE id = ? AND document_id IN (SELECT id FROM active_documents)').run(id)
     if (result.changes !== 1) throw new Error('批注不存在或已被删除。')
   }
 
@@ -1029,7 +1065,7 @@ export class LibraryDatabase {
       .prepare(`
         SELECT rs.document_id, rs.page_number
         FROM reader_state rs
-        JOIN documents d ON d.id = rs.document_id
+        JOIN active_documents d ON d.id = rs.document_id
         WHERE d.is_temporary = 0
         ORDER BY rs.updated_at DESC, rs.document_id
       `)
@@ -1049,7 +1085,7 @@ export class LibraryDatabase {
       .prepare(`
         SELECT rs.*
         FROM reader_state rs
-        JOIN documents d ON d.id = rs.document_id
+        JOIN active_documents d ON d.id = rs.document_id
         WHERE d.is_temporary = 0
         ORDER BY rs.document_id
       `)
@@ -1067,7 +1103,7 @@ export class LibraryDatabase {
       .prepare(`
         SELECT a.*
         FROM annotations a
-        JOIN documents d ON d.id = a.document_id
+        JOIN active_documents d ON d.id = a.document_id
         WHERE d.is_temporary = 0
         ORDER BY a.document_id, a.page_number ASC, a.created_at ASC
       `)
@@ -1080,7 +1116,7 @@ export class LibraryDatabase {
       .prepare(`
         SELECT t.*
         FROM translation_cache t
-        JOIN documents d ON d.id = t.document_id
+        JOIN active_documents d ON d.id = t.document_id
         WHERE d.is_temporary = 0
         ORDER BY t.document_id, t.page_number ASC, t.block_id
       `)

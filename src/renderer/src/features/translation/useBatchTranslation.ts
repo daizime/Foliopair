@@ -1,6 +1,7 @@
 import { useCallback, type RefObject, type Dispatch, type SetStateAction } from 'react'
 import type { TranslatePageResult, TranslatedBlockRecord } from '../../../../shared/contracts'
 import { canContinueAfterPageFailure, findReferencesHeadingBlockIndex, parseBatchPageRange, type FailedPages } from './batch-translation'
+import { previewPages } from './auto-translate'
 import { buildPageTranslationContext } from './translation-context'
 import { formatTranslationErrorMessage, isCancelledTranslation, requestPageTranslation } from './translation-error'
 import { buildPageTranslationInputs, isUsableTranslation, mergePageTranslationRecords } from './pane-translation-helpers'
@@ -55,7 +56,7 @@ export function useBatchTranslation({
       const retry = options?.retry
       const pagePlan = task?.pages ?? (retry
         ? Object.keys(retry).map(Number).filter(page => page >= 1 && page <= totalPageCount)
-        : preview ? (totalPageCount >= 2 ? [1, 2] : [1])
+        : preview ? previewPages(startPage, totalPageCount)
           : parseBatchPageRange(options?.rangeText ?? '', totalPageCount, startPage))
       if (pagePlan.length === 0) {
         reportError(`页码范围无效，请输入 1-${totalPageCount} 之间的页码（如 1-5, 8）。`)

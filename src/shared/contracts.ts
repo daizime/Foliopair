@@ -10,6 +10,12 @@ export type {
 export type ReadingStatus = 'unread' | 'reading' | 'done'
 export type ReadingTheme = 'light' | 'sepia' | 'dark'
 
+export interface TrashEntry extends DocumentRecord {
+  removedAt: string
+  annotationCount: number
+  translatedPages: number
+}
+
 export interface DocumentRecord {
   id: string
   originalFilename: string
@@ -114,6 +120,7 @@ export interface TranslationSettings {
     baseUrl: string
     model: string
     embeddingModel?: string
+    encryptionAvailable?: boolean
     hasApiKey: boolean
     apiKeyPreview: string | null
   }
@@ -959,6 +966,9 @@ export interface PaperFlowAPI {
   importPdf(): Promise<ImportPdfBatchResult>
   importPdfBytes(input: ImportPdfBytesInput): Promise<ImportResult>
   listDocuments(): Promise<DocumentRecord[]>
+  listTrash(): Promise<TrashEntry[]>
+  restoreDocument(id: string): Promise<void>
+  purgeDocument(id: string): Promise<void>
   readPdfBytes(documentId: string): Promise<Uint8Array>
   updatePageCount(documentId: string, pageCount: number): Promise<void>
   renameDocument(documentId: string, displayTitle: string): Promise<DocumentRecord>
@@ -1078,6 +1088,7 @@ export function formatPdfByteSize(bytes: number): string {
 export const CHANNELS = {
   importPdf: 'document:import', importPdfBytes: 'document:import-bytes', listDocuments: 'document:list',
   readPdfBytes: 'document:read', updatePageCount: 'document:page-count',
+  listTrash: 'document:trash', restoreDocument: 'document:restore', purgeDocument: 'document:purge',
   renameDocument: 'document:rename', updateDocumentMeta: 'document:update-meta', deleteDocument: 'document:delete',
   resetLibrary: 'library:reset',
   listFolders: 'folder:list', createFolder: 'folder:create', updateFolder: 'folder:update', deleteFolder: 'folder:delete',

@@ -12,6 +12,7 @@ import type { FailedPages } from '../translation/batch-translation'
 export type ReaderViewMode = 'source' | 'dual' | 'translation'
 
 export interface WorkspaceTabsBarProps {
+  history: { back: boolean; forward: boolean; travel(direction: 'back' | 'forward'): void }
   openTabs: readonly DocumentRecord[]
   webTabs?: readonly EmbeddedWebTabState[]
   activeWebTabId?: string | null
@@ -69,6 +70,7 @@ export interface WorkspaceTabsBarProps {
 }
 
 export function WorkspaceTabsBar({
+  history,
   openTabs,
   webTabs = [],
   activeWebTabId = null,
@@ -124,6 +126,7 @@ export function WorkspaceTabsBar({
   onImportPdf,
   onToggleCompareMode
 }: WorkspaceTabsBarProps): React.JSX.Element {
+  const [extra, setExtra] = useState(false)
   const [tempBusy, setTempBusy] = useState<'promote' | 'discard' | null>(null)
   const isViewingWebTab = activeWebTabId !== null
   const totalTabCount = openTabs.length + webTabs.length
@@ -151,6 +154,12 @@ export function WorkspaceTabsBar({
 
   return (
     <div className="workspace-tabs" data-testid="pdf-tab-strip" role="tablist" aria-label="已打开的文献标签页">
+      {!isViewingWebTab && (history.back || history.forward) && (
+        <div className="reading-travel" role="group" aria-label="阅读历史">
+          <button disabled={!history.back} aria-label="后退" title="后退 (Alt + ←)" onClick={() => history.travel('back')}>←</button>
+          <button disabled={!history.forward} aria-label="前进" title="前进 (Alt + →)" onClick={() => history.travel('forward')}>→</button>
+        </div>
+      )}
       <div className="workspace-tabs__list">
         {openTabs.map(tab => {
           const matchingIndices = resolvedPanes
@@ -310,7 +319,7 @@ export function WorkspaceTabsBar({
                   type="button"
                   className={viewMode === mode.id ? 'is-selected' : undefined}
                   aria-pressed={viewMode === mode.id}
-                  title={mode.id === 'dual' ? '进入双栏。引擎就绪且暂无译文时，自动预译前两页。' : undefined}
+                  title={mode.id === 'dual' ? '进入双栏。暂无译文时，可选择预译当前页与下一页。' : undefined}
                   onClick={() => onChangeViewMode(mode.id)}
                 >
                   {mode.label}
@@ -539,6 +548,12 @@ export function WorkspaceTabsBar({
             ) : null}
           </div>
         ) : null}
+        <div className="workspace-extra" onBlur={event => {
+          if (!event.currentTarget.contains(event.relatedTarget)) setExtra(false)
+        }} onKeyDown={event => { if (event.key === 'Escape') setExtra(false) }}>
+          {(hasSelectedDocument || totalTabCount >= 2) && <button className="workspace-extra__toggle"
+            aria-label="更多阅读操作" aria-expanded={extra} onClick={() => setExtra(value => !value)}>•••</button>}
+          <div className="workspace-extra__items" data-open={extra} onClick={() => setExtra(false)}>
         {!isViewingWebTab && hasSelectedDocument ? (
           <button
             type="button"
@@ -563,6 +578,8 @@ export function WorkspaceTabsBar({
             关闭全部
           </button>
         ) : null}
+          </div>
+        </div>
       </div>
     </div>
   )

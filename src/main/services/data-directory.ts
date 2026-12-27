@@ -126,7 +126,7 @@ function validateCopy(directory: string, options?: { foldWal?: boolean; snapshot
   try {
     db.verifyIntegrity()
     const library = join(directory, 'library')
-    const documents = db.listStoredDocuments()
+    const documents = db.listStoredDocuments(true)
     if (options?.snapshot) {
       // 新库可能已写入阅读进度，按文献文件核验，不能直接比较 SQLite 文件哈希。
       const copied = new Map(documents.map(doc => [join('library', doc.storedFilename), doc.sha256]))

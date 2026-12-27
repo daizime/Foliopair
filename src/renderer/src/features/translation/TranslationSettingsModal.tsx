@@ -690,6 +690,15 @@ export function TranslationSettingsModal({
                           </button>
                         ) : null}
                       </div>
+                      <div className="pf-subtle" role="status">
+                        {savedSettings?.openai.encryptionAvailable === false
+                          ? '系统密钥服务不可用。可用临时密钥测试连接，或连接免密本机服务。请先解锁系统密钥环（如 GNOME Keyring 或 KWallet）。'
+                          : savedSettings?.openai.encryptionAvailable ? '系统密钥服务可用 · 密钥按完整服务地址加密保存' : '正在检测系统密钥服务…'}
+                        <button type="button" disabled={saving || testing || loading} onClick={() => {
+                          void window.paperflow.getTranslationSettings().then(next => setSavedSettings(next))
+                            .catch(() => setError('检测失败，请重新打开设置。'))
+                        }}>重新检测</button>
+                      </div>
                       <input
                         type="password"
                         aria-label="API Key"
@@ -1198,7 +1207,7 @@ export function TranslationSettingsModal({
               type="button"
               data-testid="translation-save-btn"
               className="translation-modal__primary"
-              disabled={loading || saving || testing}
+              disabled={loading || saving || testing || (savedSettings?.openai.encryptionAvailable === false && Boolean(apiKeyDraft.trim()))}
               onClick={() => void handleSaveAndClose()}
             >
               {saveButtonText}

@@ -93,7 +93,21 @@ export function registerLibrary(
   handle(CHANNELS.deleteDocument, (_window, args) => {
     const [id, temporaryOnly] = deleteDocumentArgsSchema.parse(args)
     translations?.cancel(id)
-    return documents.deleteDocument(id, temporaryOnly)
+    return temporaryOnly ? documents.deleteDocument(id, true) : documents.moveToTrash(id)
+  })
+  handle(CHANNELS.listTrash, (_window, args) => {
+    noArgsSchema.parse(args)
+    return database.listTrash()
+  })
+  handle(CHANNELS.restoreDocument, (_window, args) => {
+    const [id] = documentIdArgsSchema.parse(args)
+    ensureLibraryAvailable()
+    return documents.restoreDocument(id)
+  })
+  handle(CHANNELS.purgeDocument, (_window, args) => {
+    const [id] = documentIdArgsSchema.parse(args)
+    ensureLibraryAvailable()
+    return documents.purgeDocument(id)
   })
   handle(CHANNELS.resetLibrary, (_window, args) => {
     noArgsSchema.parse(args)

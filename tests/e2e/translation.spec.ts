@@ -957,7 +957,7 @@ test('支持余额接口时翻译后自动刷新顶栏与 5 秒完成浮窗、�
   }
 })
 
-test('主动开启双栏后预译前两页，普通打开及恢复视图不发送正文（合成素材）', async () => {
+test('主动开启双栏并确认后预译前两页，普通打开及恢复视图不发送正文（合成素材）', async () => {
   const requests: Array<{ firstText: string }> = []
   const server = createServer(async (req, res) => {
     const chunks: Buffer[] = []
@@ -1079,7 +1079,11 @@ test('主动开启双栏后预译前两页，普通打开及恢复视图不发�
     await page.getByRole('button', { name: '保存设置', exact: true }).click()
     await expect(settingsDialog).toHaveCount(0)
 
-    // 保存后仍停留在主动开启的双栏，后台预译前两页。
+    // 保存后仍停留在主动开启的双栏，确认目标和范围后才预译。
+    const approvePreview = page.getByRole('button', { name: '同意并预译本次页码' })
+    await expect(approvePreview).toBeVisible()
+    expect(requests.filter(r => r.firstText.includes('EN1'))).toHaveLength(0)
+    await approvePreview.click()
     await expect.poll(() => requests.filter(r => r.firstText.includes('EN1 Page 1 Marker')).length, { timeout: 15000 }).toBe(1)
     await expect.poll(() => requests.filter(r => r.firstText.includes('EN1 Page 2 Marker')).length, { timeout: 15000 }).toBe(1)
     await expect(requests.filter(r => r.firstText.includes('EN1 Page 3 Marker')).length).toBe(0)
@@ -1109,6 +1113,10 @@ test('主动开启双栏后预译前两页，普通打开及恢复视图不发�
     await page.waitForTimeout(800)
     expect(requests.filter(r => r.firstText.includes('EN2'))).toHaveLength(0)
     await page.getByRole('group', { name: '视图模式', exact: true }).getByRole('button', { name: '双栏', exact: true }).click()
+    await page.getByRole('button', { name: '只看双栏' }).click()
+    expect(requests.filter(r => r.firstText.includes('EN2'))).toHaveLength(0)
+    await page.getByRole('group', { name: '视图模式', exact: true }).getByRole('button', { name: '双栏', exact: true }).click()
+    await approvePreview.click()
     await expect.poll(() => requests.filter(r => r.firstText.includes('EN2 Page 1 Marker')).length, { timeout: 15000 }).toBe(1)
     await expect.poll(() => requests.filter(r => r.firstText.includes('EN2 Page 2 Marker')).length, { timeout: 15000 }).toBe(1)
     expect(requests.filter(r => r.firstText.includes('EN2 Page 3 Marker')).length).toBe(0)

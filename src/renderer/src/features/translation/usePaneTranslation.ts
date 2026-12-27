@@ -476,7 +476,7 @@ export function usePaneTranslation({
   }, [activeLink, pdfScrollEl, translationScrollEl, suppressSync, viewMode])
 
   const focusCitation = useCallback(
-    async (citation: AiMessageCitation, matchedQuoteText?: string): Promise<void> => {
+    async (citation: AiMessageCitation, matchedQuoteText?: string, cancelled?: () => boolean): Promise<void> => {
       const reqId = ++citationFocusReqIdRef.current
       await executeCitationFocus({
         citation,
@@ -498,7 +498,7 @@ export function usePaneTranslation({
         onSuppressDualSync: suppressSync,
         nextFocusToken,
         onSetActiveLink: link => setActiveLink(link),
-        isStale: () => citationFocusReqIdRef.current !== reqId
+        isStale: () => citationFocusReqIdRef.current !== reqId || Boolean(cancelled?.())
       })
     },
     [handlePageLayout, nextFocusToken, suppressSync]

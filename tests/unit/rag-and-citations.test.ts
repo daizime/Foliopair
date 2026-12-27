@@ -21,6 +21,7 @@ import { extractRagChunksFromPageLayout, selectPagesToIndex } from '../../src/re
 
 const fakeSafeStorage: SafeStorageAdapter = {
   isEncryptionAvailable: () => true,
+  getSelectedStorageBackend: () => 'gnome_libsecret',
   encryptString: value => Buffer.from(value, 'utf8'),
   decryptString: payload => payload.toString('utf8')
 }
