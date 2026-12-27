@@ -157,21 +157,33 @@ test('长引文批注条不超出窗口，且原文/译文双向高亮与点击�
     ).toBeVisible({ timeout: 15000 })
 
     // 1. 框选左侧超长多句段落（~600 字符），创建黄色高亮，断言底部批注条严格落在窗口与阅读区内部，永不溢出
-    const firstLineSpan = page
-      .locator('.pdf-page[data-page-number="1"] .textLayer span')
+    const painted = page.locator('.pdf-page[data-page-number="1"] .pdf-page-surface:not(.pdf-page-surface--stale):not(.pdf-page-surface--staging) .textLayer span')
+    const firstLineSpan = painted
       .filter({ hasText: 'First, the rigid boundary' })
       .first()
-    const lastLineSpan = page
-      .locator('.pdf-page[data-page-number="1"] .textLayer span')
+    const lastLineSpan = painted
       .filter({ hasText: 'heterogeneous query stages.' })
       .first()
     await firstLineSpan.scrollIntoViewIfNeeded()
-    const firstBox = (await firstLineSpan.boundingBox())!
-    const lastBox = (await lastLineSpan.boundingBox())!
-    await page.mouse.move(firstBox.x + 2, firstBox.y + firstBox.height / 2)
+    // 用真实首尾字符的矩形定位鼠标，避免读到缩放过渡中的旧文字层或空白边缘。
+    const glyph = (span: Element, last: boolean) => {
+      const node = span.firstChild
+      if (!(node instanceof Text) || !node.length) throw new Error('合成 PDF 缺少文字节点')
+      const range = document.createRange()
+      const offset = last ? node.length - 1 : 0
+      range.setStart(node, offset)
+      range.setEnd(node, offset + 1)
+      const r = range.getBoundingClientRect()
+      return { x: r.x + r.width * (last ? 0.78 : 0.22), y: r.y + r.height / 2 }
+    }
+    const first = await firstLineSpan.evaluate(glyph, false)
+    const last = await lastLineSpan.evaluate(glyph, true)
+    await page.mouse.move(first.x, first.y)
     await page.mouse.down()
-    await page.mouse.move(lastBox.x + lastBox.width - 2, lastBox.y + lastBox.height / 2, { steps: 12 })
+    await page.mouse.move(last.x, last.y, { steps: 12 })
     await page.mouse.up()
+    const quote = await page.evaluate(() => window.getSelection()?.toString().replace(/\s+/g, ' ').trim())
+    expect(quote).toMatch(/^First, the rigid boundary.*heterogeneous query stages\.$/)
 
     await expect(page.locator('.study-companion-bar')).toBeVisible({ timeout: 10000 })
     await page.getByRole('button', { name: '黄色高亮', exact: true }).click()

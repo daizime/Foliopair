@@ -1,3 +1,4 @@
+import { DATABASE_VERSION } from '../../src/main/services/database/migrations'
 import Database from 'better-sqlite3'
 import { randomUUID } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -112,7 +113,7 @@ describe('轨道三：DB v6->v7 阅读状态迁移、OpenAlex 引用精准校对
     try {
       const inspect = new Database(dbPath, { readonly: true })
       try {
-        expect(inspect.pragma('user_version', { simple: true })).toBe(9)
+        expect(inspect.pragma('user_version', { simple: true })).toBe(DATABASE_VERSION)
       } finally {
         inspect.close()
       }

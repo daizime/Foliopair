@@ -1,3 +1,4 @@
+import { annotationPageLabel } from '../../shared/annotation-pages'
 import type { AnnotationColor, AnnotationRecord, DocumentRecord } from '../../shared/contracts'
 
 const COLOR_LABELS: Record<AnnotationColor, string> = {
@@ -33,7 +34,8 @@ export function formatAnnotationsMarkdown(
     }
     const label = COLOR_LABELS[ann.color] ?? ann.color
     const quoteLines = ann.quoteText.split(/\r?\n/).map(line => `> ${line}`)
-    lines.push(`### [${label}]`, ...quoteLines, '')
+    const pages = ann.additionalPages?.length ? ` · ${annotationPageLabel(ann)}` : ''
+    lines.push(`### [${label}]${pages}`, ...quoteLines, '')
     if (ann.note.trim()) {
       lines.push(ann.note.trim(), '')
     }

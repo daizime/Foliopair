@@ -12,7 +12,8 @@ import {
 } from '../../../../shared/contracts'
 import { RESEARCH_TRACK_OPTIONS, getTrackById } from '../../../../shared/research-onboarding'
 import { FolderSettingsModal } from './FolderSettingsModal'
-import { LibraryContentHits } from './LibraryContentHits'
+import { LibraryContentHits, OriginalIndexProgress } from './LibraryContentHits'
+import type { OriginalIndexController } from './useOriginalIndex'
 import { DOC_DRAG_MIME, setActiveWorkspaceDrag } from '../reader/split-panes'
 import { ApplicationSettingsIcon, FolderMoveIcon, FolderTreeIcon, SettingsIcon, SplitIcon } from '../../components/UiIcons'
 import type { ApplicationSettingsSection } from '../workspace/ApplicationSettings'
@@ -32,6 +33,7 @@ interface Props {
   readerProgress?: Record<string, number>
   recentIds: readonly string[]
   searchRevision: object
+  originalIndex: OriginalIndexController
   recommendedTags?: string[]
   selectedId?: string
   secondarySelectedId?: string
@@ -154,6 +156,7 @@ export function LibraryPanel({
   readerProgress = {},
   recentIds,
   searchRevision,
+  originalIndex,
   recommendedTags = [],
   selectedId,
   secondarySelectedId,
@@ -1099,7 +1102,7 @@ export function LibraryPanel({
                 maxLength={200}
                 value={query}
                 onChange={event => setQuery(event.target.value)}
-                placeholder="搜索标题、标签、批注或译文"
+                placeholder="搜标题、标签、原文、批注或译文"
                 autoComplete="off"
                 spellCheck={false}
                 disabled={documents.length === 0}
@@ -1896,9 +1899,16 @@ export function LibraryPanel({
       )}
       {loading && <p className="library-feedback library-feedback--loading" role="status">正在读取文献库…</p>}
 
-      {query.trim() && documents.length > 0 && (
-        <LibraryContentHits query={query.trim()} revision={searchRevision} onJump={onJumpToSearchHit} />
-      )}
+      {documents.length > 0 && (query.trim() ? (
+        <LibraryContentHits
+          query={query.trim()}
+          revision={searchRevision}
+          originalIndex={originalIndex}
+          onJump={onJumpToSearchHit}
+        />
+      ) : (originalIndex.running || originalIndex.paused) && (
+        <OriginalIndexProgress index={originalIndex} />
+      ))}
 
       {/* 分类文件夹下方的可拖拽、可折叠「当前查看」模块（展示正在阅读文献与底部临时阅览） */}
       <div

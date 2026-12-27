@@ -3,7 +3,6 @@ import {
   type FirstPageCitationSource,
   type FirstPageTextItem
 } from '../../../../shared/citation'
-import { loadPdf } from './pdf-engine'
 
 /**
  * 离网解析 PDF 第一页文本及元数据，提炼清晰的论文标题（未命中可靠标题时返回 null）。
@@ -13,6 +12,7 @@ export async function extractTitleFromPdfBytes(
   fallbackTitle: string
 ): Promise<string | null> {
   // 拷贝一份缓冲避免 PDF.js Worker 转移并分离调用方持有的 Uint8Array
+  const { loadPdf } = await import('./pdf-session')
   const handle = loadPdf(new Uint8Array(bytes))
   try {
     const pdf = await handle.promise

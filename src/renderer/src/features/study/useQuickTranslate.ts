@@ -6,7 +6,7 @@ import { classifyQuickTranslateSelection, resolveAlignedPageTranslation } from '
 
 const DEFAULT_QUICK_TRANSLATE_SETTINGS: QuickTranslateSettings = {
   enabled: true,
-  onlineEnabled: true,
+  onlineEnabled: false,
   preferredSource: 'auto'
 }
 
@@ -255,7 +255,8 @@ export function useQuickTranslate({
 
   useEffect(() => {
     if (!settingsLoaded || !settings.enabled || suppressed || !effectiveSelection) {
-      lastSelectionKeyRef.current = null
+      // 关闭设置面板时不应把启用联网前的旧选区重新发送。
+      if (!effectiveSelection || effectiveSelection.committed === false) lastSelectionKeyRef.current = null
       dismiss()
       return
     }
@@ -277,14 +278,17 @@ export function useQuickTranslate({
       return
     }
 
-    const selectionKey = `${effectiveSelection.paneId}|${effectiveSelection.documentId}|${effectiveSelection.pageNumber}|${classification.kind}|${classification.text}`
+    const first = effectiveSelection.sourceRects[0]
+    const selectionKey = JSON.stringify([
+      effectiveSelection.paneId, effectiveSelection.documentId, effectiveSelection.pageNumber,
+      effectiveSelection.origin, first?.x, first?.y, targetLanguage, classification.kind, classification.text
+    ])
     if (lastSelectionKeyRef.current === selectionKey) {
       return
     }
     lastSelectionKeyRef.current = selectionKey
 
-    clearTimers()
-    cancelInFlight()
+    dismiss()
 
     debounceTimerRef.current = window.setTimeout(() => {
       debounceTimerRef.current = null
@@ -292,7 +296,10 @@ export function useQuickTranslate({
       if (!latestSelection) return
       const paneHandle = resolvePaneHandleRef.current(latestSelection.paneId)
       const anchor = measureSelectionAnchorRect(latestSelection, paneHandle)
-      if (!anchor) return
+      if (!anchor) {
+        lastSelectionKeyRef.current = null
+        return
+      }
 
       const layout = paneHandle?.getLayouts().get(latestSelection.pageNumber)
       const pageTranslations = paneHandle?.getTranslationsByPage().get(latestSelection.pageNumber)
@@ -349,17 +356,13 @@ export function useQuickTranslate({
       scheduleReanchor()
     }, SELECTION_DEBOUNCE_MS)
 
-    return () => {
-      clearTimers()
-    }
+    // 邻页布局更新会重建同一选区对象。仅在选区变化、主动关闭或卸载时取消计时。
   }, [
     settingsLoaded,
     settings.enabled,
     suppressed,
     effectiveSelection,
     targetLanguage,
-    clearTimers,
-    cancelInFlight,
     dismiss,
     runLookup
   ])
@@ -381,6 +384,7 @@ export function useQuickTranslate({
 
   useEffect(() => {
     return () => {
+      lastSelectionKeyRef.current = null
       clearTimers()
       cancelInFlight()
     }

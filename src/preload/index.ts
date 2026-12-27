@@ -40,6 +40,8 @@ const api: PaperFlowAPI = {
   searchLibrary: (query, scope) => scope === undefined
     ? ipcRenderer.invoke(CHANNELS.searchLibrary, query)
     : ipcRenderer.invoke(CHANNELS.searchLibrary, query, scope),
+  getOriginalIndex: id => ipcRenderer.invoke(CHANNELS.getOriginalIndex, id),
+  indexOriginalPages: input => ipcRenderer.invoke(CHANNELS.indexOriginalPages, input),
   getTranslationSettings: () => ipcRenderer.invoke(CHANNELS.getTranslationSettings),
   saveTranslationSettings: input => ipcRenderer.invoke(CHANNELS.saveTranslationSettings, input),
   getDocumentTranslationScope: documentId => ipcRenderer.invoke(CHANNELS.getDocumentTranslationScope, documentId),

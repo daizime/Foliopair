@@ -13,6 +13,15 @@ import {
 } from '../../src/renderer/src/features/study/shortcuts'
 
 describe('shortcuts: 自定义快捷键解析、冲突检测、匹配与持久化（合成素材）', () => {
+  test('沉浸阅读默认 F8，保留升级前自定义 F8 并区分 Shift 修饰键', () => {
+    expect(matchesShortcutEvent({ key: 'F8' }, DEFAULT_SHORTCUTS.toggleImmersive)).toBe(true)
+    const merged = mergeShortcuts(loadStoredShortcuts({ getItem: () => JSON.stringify({ toggleTheme: 'F8' }) }))
+    expect(merged.toggleTheme).toBe('F8')
+    expect(merged.toggleImmersive).toBe('Shift+F8')
+    expect(matchesShortcutEvent({ key: 'F8', shiftKey: true }, merged.toggleTheme)).toBe(false)
+    expect(matchesShortcutEvent({ key: 'F8', shiftKey: true }, merged.toggleImmersive)).toBe(true)
+  })
+
   test('keyboardEventToShortcutCombo normalizes single keys, shifted symbols, zoom combos, and IME fallback', () => {
     expect(keyboardEventToShortcutCombo({ key: 'Control', ctrlKey: true })).toBeNull()
     expect(keyboardEventToShortcutCombo({ key: 'Shift', shiftKey: true })).toBeNull()

@@ -49,7 +49,7 @@ export function buildPageTextIndex(content: { items: ReadonlyArray<unknown> }): 
   return { text: collectPageText(content, spans), spans }
 }
 
-function collectPageText(content: { items: ReadonlyArray<unknown> }, spans?: TextSpan[]): string {
+export function collectPageText(content: { items: ReadonlyArray<unknown> }, spans?: TextSpan[]): string {
   const parts: string[] = []
   let divIndex = 0
   let offset = 0
@@ -74,7 +74,7 @@ function collectPageText(content: { items: ReadonlyArray<unknown> }, spans?: Tex
 
 /** 匹配时折叠换行和空格，绘制时仍用 PDF.js 原文的 UTF-16 区间。 */
 function searchText(text: string, caseSensitive: boolean): string {
-  const spaced = text.replace(/\s+/gu, ' ')
+  const spaced = text.replaceAll('\0', '').replace(/\s+/gu, ' ')
   return caseSensitive ? spaced : spaced.toLowerCase()
 }
 
@@ -94,8 +94,9 @@ export function findMatchesInText(
   // 普通等长文本直接复用偏移。单个字符转小写后可能扩展，起点与终点须分开映射。
   const starts: number[] = []
   const ends: number[] = []
-  if (/\s{2}/u.test(text) || folded.length !== text.length) {
-    for (const part of text.matchAll(/\s+|\S/gu)) {
+  if (text.includes('\0') || /\s{2}/u.test(text) || folded.length !== text.length) {
+    // 库索引会去除嵌入的 NUL。记录折叠前的边界，确保文字层仍能指向原字符。
+    for (const part of text.matchAll(/\s(?:\0*\s)*|\S/gu)) {
       const size = searchText(part[0], options.caseSensitive).length
       for (let j = 0; j < size; j++) {
         starts.push(part.index)
@@ -141,6 +142,8 @@ const yieldToEventLoop = (): Promise<void> => new Promise(resolve => setTimeout(
 
 export interface SearchRunCallbacks {
   signal?: AbortSignal
+  /** 文献库跳转时先预览目标页，完整结果仍按页码排序。 */
+  previewPage?: number
   yieldEvery?: number
   onProgress?(matches: SearchMatch[], done: boolean, skippedPages: number): void
 }
@@ -206,9 +209,23 @@ export class PdfSearchService {
     const allMatches: SearchMatch[] = []
     let processedSinceYield = 0
     let skippedPages = 0
+    const preview = callbacks?.previewPage
+    let previewMatches: SearchMatch[] | undefined
+    if (preview && preview >= 1 && preview <= this.pdf.numPages) {
+      const text = await this.getPageText(preview).catch(() => null)
+      if (signal?.aborted || this.disposed) return []
+      if (text !== null) {
+        previewMatches = findMatchesInText(text, query, preview, options)
+        if (previewMatches.length) callbacks?.onProgress?.(previewMatches, false, 0)
+      }
+    }
 
     for (let pageNumber = 1; pageNumber <= this.pdf.numPages; pageNumber++) {
       if (signal?.aborted || this.disposed) return []
+      if (pageNumber === preview && previewMatches) {
+        for (const match of previewMatches) allMatches.push(match)
+        continue
+      }
       const pageText = await this.getPageText(pageNumber).catch(() => null)
       if (signal?.aborted || this.disposed) return []
 
@@ -222,7 +239,7 @@ export class PdfSearchService {
       processedSinceYield++
       if (processedSinceYield >= yieldEvery && pageNumber < this.pdf.numPages) {
         processedSinceYield = 0
-        callbacks?.onProgress?.([...allMatches], false, skippedPages)
+        if (!previewMatches?.length) callbacks?.onProgress?.([...allMatches], false, skippedPages)
         await yieldToEventLoop()
         if (signal?.aborted || this.disposed) return []
       }

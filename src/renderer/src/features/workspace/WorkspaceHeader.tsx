@@ -36,8 +36,12 @@ function ReadingThemeIcon({ theme }: { theme: ReadingTheme }): React.JSX.Element
 }
 
 export interface WorkspaceHeaderProps {
+  pendingTasks: number
+  onOpenTasks(): void
   libraryCollapsed: boolean
   onToggleLibrary(): void
+  onEnterImmersive?(): void
+  immersiveShortcut: string
   researchBadgeLabel: string | null
   onOpenOnboarding(): void
   hasDocument: boolean
@@ -65,8 +69,12 @@ export interface WorkspaceHeaderProps {
 }
 
 export function WorkspaceHeader({
+  pendingTasks,
+  onOpenTasks,
   libraryCollapsed,
   onToggleLibrary,
+  onEnterImmersive,
+  immersiveShortcut,
   researchBadgeLabel,
   onOpenOnboarding,
   hasDocument,
@@ -120,6 +128,11 @@ export function WorkspaceHeader({
             onClick={onOpenOnboarding}
           >
             {researchBadgeLabel ?? '科研向导'}
+          </button>
+          <button type="button" aria-label="翻译任务中心" aria-haspopup="dialog" onClick={onOpenTasks}
+            className={pendingTasks ? 'is-active' : undefined}
+            title={`翻译任务中心 · ${pendingTasks} 篇待完成`}>
+            任务{pendingTasks ? ' ' + pendingTasks : ''}
           </button>
           {libraryCollapsed ? (
             <button
@@ -184,6 +197,14 @@ export function WorkspaceHeader({
             >
               引用
             </button>
+            {onEnterImmersive && (
+              <button type="button" aria-label="进入沉浸阅读" title={`进入沉浸阅读 (${immersiveShortcut})`}
+                onClick={onEnterImmersive}>
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+                  <path d="M2 6V2h4m4 0h4v4m0 4v4h-4m-4 0H2v-4" />
+                </svg>
+              </button>
+            )}
           </div>
         ) : null}
       </div>

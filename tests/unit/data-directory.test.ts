@@ -1,3 +1,4 @@
+import { DATABASE_VERSION } from '../../src/main/services/database/migrations'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -77,13 +78,16 @@ describe('数据目录迁移', () => {
     expect(existsSync(join(target, 'paperflow.sqlite'))).toBe(false)
   })
 
-  it('合成 v0.2.1 结构的 v7 库原地升级至 v9，重开仍可读取原 PDF、笔记和进度', async () => {
+  it('合成 v0.2.1 结构的 v7 库原地升级至当前版本，重开仍可读取原 PDF、笔记和进度', async () => {
     const { document, bytes, validate } = await createLegacyLibrary()
     const filename = join(source, 'paperflow.sqlite')
     const fixture = new Database(filename)
     try {
       // 在本用例专属临时库中还原 v7 表结构，不读取真实用户目录。
       fixture.exec(`
+        ALTER TABLE annotations DROP COLUMN additional_pages_json;
+        DROP TABLE original_pages;
+        DROP TABLE original_pages_fts;
         DROP TABLE document_rag_embeddings;
         DROP TABLE document_rag_chunks;
         DROP TABLE document_rag_fts;
@@ -112,7 +116,7 @@ describe('数据目录迁移', () => {
       } finally { upgraded.close() }
     }
     const check = new Database(filename, { readonly: true })
-    try { expect(check.pragma('user_version', { simple: true })).toBe(9) } finally { check.close() }
+    try { expect(check.pragma('user_version', { simple: true })).toBe(DATABASE_VERSION) } finally { check.close() }
   })
 
   it('同目录双库或仅剩空数据库时拒绝启动，保护既有 PDF', async () => {

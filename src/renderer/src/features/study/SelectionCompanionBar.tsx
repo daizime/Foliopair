@@ -7,6 +7,7 @@ import {
   type ExplainMode
 } from '../../../../shared/contracts'
 import { MarkdownMessage } from './MarkdownMessage'
+import type { ExplanationAnchor } from './explanation-note'
 import type { ReferencePeekMatch, ReferenceTarget } from './reference-peek'
 import './study.css'
 
@@ -17,11 +18,11 @@ export interface SelectionCompanionState {
   isFormulaLikely: boolean
 }
 
-export interface ExplainCardState {
+export interface ExplainCardState extends ExplanationAnchor {
   loading: boolean
   mode: ExplainMode
-  quoteText: string
-  pageNumber: number
+  saved?: boolean
+  saveError?: string
   answer: string | null
   citations?: AiMessageCitation[]
   error: string | null
@@ -113,7 +114,6 @@ export function SelectionCompanionBar({
   const [copiedPeekTarget, setCopiedPeekTarget] = useState<'image' | 'text' | null>(null)
   const peekCopySeqRef = useRef(0)
   const [captionExpanded, setCaptionExpanded] = useState(false)
-  const [savedExplainNotice, setSavedExplainNotice] = useState(false)
 
   useEffect(() => {
     setTermOpen(false)
@@ -130,7 +130,6 @@ export function SelectionCompanionBar({
   }, [activeAnnotation])
 
   useEffect(() => {
-    setSavedExplainNotice(false)
     setCopiedNotice(false)
   }, [explainState?.answer, explainState?.loading])
 
@@ -390,6 +389,7 @@ export function SelectionCompanionBar({
               <div role="alert" className="error-banner">{explainState.error}</div>
             ) : (
               <div className="study-explain-card__answer">
+                {explainState.saveError && <div role="alert" className="error-banner">{explainState.saveError}</div>}
                 <MarkdownMessage
                   content={explainState.answer ?? ''}
                   citations={explainState.citations}
@@ -422,12 +422,10 @@ export function SelectionCompanionBar({
               <button
                 type="button"
                 className="study-companion-btn--primary"
-                disabled={savingAnnotation}
-                onClick={() => {
-                  void onSaveExplainAsNote().then(() => setSavedExplainNotice(true))
-                }}
+                disabled={savingAnnotation || explainState.saved}
+                onClick={() => void onSaveExplainAsNote()}
               >
-                {savedExplainNotice ? '已存为批注' : '存为笔记'}
+                {explainState.saved ? '已存为批注' : '存为笔记'}
               </button>
             </div>
           ) : null}

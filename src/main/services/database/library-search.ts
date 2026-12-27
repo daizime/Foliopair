@@ -8,6 +8,7 @@ function escapeLikePattern(query: string): string {
 }
 
 function buildSearchSnippet(text: string, query: string, maxLen = 110): string {
+  maxLen = Math.max(maxLen, query.length + 20)
   const clean = text.replace(/\s+/g, ' ').trim()
   if (clean.length <= maxLen) return clean
   const idx = clean.toLowerCase().indexOf(query.toLowerCase())
@@ -66,7 +67,7 @@ export function searchLibrary(
 
   // 先按来源限定查询再截取，避免标题或另一类结果挤掉批注。
   const limit = !scope ? 15 : scope === 'content' ? 25 : 50
-  const annRows = scope === 'translation' ? [] : database
+  const annRows = scope === 'translation' || scope === 'original' ? [] : database
     .prepare(`
         SELECT a.id, a.document_id, d.display_title, d.original_filename, a.page_number, a.quote_text, a.note
         FROM annotations a
@@ -99,7 +100,7 @@ export function searchLibrary(
     })
   }
 
-  const transRows = scope === 'annotation' ? [] : database
+  const transRows = scope === 'annotation' || scope === 'original' ? [] : database
     .prepare(`
         SELECT t.document_id, d.display_title, d.original_filename, t.page_number, t.translated_text
         FROM translation_cache t
@@ -127,5 +128,38 @@ export function searchLibrary(
     })
   }
 
+  if (!scope || scope === 'content' || scope === 'original') {
+    const term = query.replace(/\s+/gu, ' ')
+    // trigram 至少需要三个 Unicode 字符。整串作为字面短语，避免把用户输入解释成 FTS 语法。
+    const canMatch = Array.from(term).length >= 3
+    const filter = canMatch
+      ? 'p.id IN (SELECT rowid FROM original_pages_fts WHERE original_pages_fts MATCH ?)'
+      : "p.text LIKE ? ESCAPE '\\'"
+    const value = canMatch ? `"${term.replaceAll('"', '""')}"` : `%${escapeLikePattern(term)}%`
+    const rows = database.prepare(`
+      SELECT p.document_id, d.display_title, d.original_filename, p.page_number, p.text
+      FROM original_pages p JOIN documents d ON d.id = p.document_id
+      WHERE d.is_temporary = 0 AND ${filter}
+      ORDER BY d.imported_at DESC, p.document_id, p.page_number
+      LIMIT ?
+    `).all(value, limit) as Array<{
+      document_id: string
+      display_title: string
+      original_filename: string
+      page_number: number
+      text: string
+    }>
+    for (const row of rows) {
+      hits.push({
+        documentId: row.document_id,
+        displayTitle: row.display_title,
+        originalFilename: row.original_filename,
+        source: 'original',
+        pageNumber: row.page_number,
+        query,
+        snippet: buildSearchSnippet(row.text, term)
+      })
+    }
+  }
   return scope ? hits : hits.slice(0, 40)
 }

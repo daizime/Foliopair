@@ -1,3 +1,4 @@
+import { annotationPageLabel } from '../../../../shared/annotation-pages'
 import { useState } from 'react'
 import type { AnnotationColor, AnnotationRecord } from '../../../../shared/contracts'
 import './study.css'
@@ -141,7 +142,7 @@ export function AnnotationsDrawer({
                 <div className="study-annotation-card__top">
                   <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                     <span className={`study-annotation-tag study-annotation-tag--${ann.color}`}>
-                      第 {ann.pageNumber} 页
+                      {annotationPageLabel(ann)}
                     </span>
                     {ann.rects.length === 0 ? (
                       <span className="study-annotation-ai-badge" title="来自 AI 对话保存的页面笔记">

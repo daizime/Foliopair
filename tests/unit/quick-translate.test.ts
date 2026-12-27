@@ -2,14 +2,18 @@ import { createServer } from 'node:http'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, test } from 'vitest'
+import { afterEach, describe, expect, test, vi } from 'vitest'
 import { LibraryDatabase } from '../../src/main/services/database'
 import { requestLiteratureResponse } from '../../src/main/services/literature-http'
 import {
   OfflineDictionary,
   matchDefinitionsInTranslatedSentence
 } from '../../src/main/services/offline-dictionary'
-import { QuickTranslateService } from '../../src/main/services/quick-translate-service'
+import {
+  QUICK_TRANSLATE_CACHE_KEY,
+  QUICK_TRANSLATE_SETTINGS_KEY,
+  QuickTranslateService
+} from '../../src/main/services/quick-translate-service'
 import {
   classifyQuickTranslateSelection,
   resolveAlignedPageTranslation
@@ -255,7 +259,12 @@ describe('划选体量自适应分流与本页已译整句复用', () => {
 })
 
 describe('QuickTranslateService 主进程四层链路、外部通道回退与本地缓存', () => {
-  test('默认开启设置可持久化关闭；词库优先于离线词典；纯离线模式阻止外部请求', async () => {
+  const sentence = { mode: 'sentence', text: 'A synthetic sentence from an unpublished draft.' } as const
+  const online = { enabled: true, onlineEnabled: true, preferredSource: 'mymemory' } as const
+  const syntheticResponse = (): Response =>
+    Response.json({ responseStatus: 200, responseData: { translatedText: '合成测试译文。' } })
+
+  test('划词默认开启但仅限本地，词库优先于离线词典，关闭后拒绝查询', async () => {
     const db = createTempDatabase()
     try {
       let externalCalls = 0
@@ -267,12 +276,13 @@ describe('QuickTranslateService 主进程四层链路、外部通道回退与本
         }
       })
 
-      // 默认开箱即用开启
       const defaults = service.getSettings()
       expect(defaults.enabled).toBe(true)
-      expect(defaults.onlineEnabled).toBe(true)
+      expect(defaults.onlineEnabled).toBe(false)
       expect(defaults.preferredSource).toBe('auto')
       expect((defaults.dictionaryEntryCount ?? 0)).toBeGreaterThan(50_000)
+      expect((await service.lookup(sentence)).offlineOnlyBlocked).toBe(true)
+      expect(externalCalls).toBe(0)
 
       // 词库命中优先于离线词典（0 外部请求）
       db.setSetting(
@@ -324,6 +334,106 @@ describe('QuickTranslateService 主进程四层链路、外部通道回退与本
       await expect(service.lookup({ text: 'contention', mode: 'word' })).rejects.toThrow('已关闭')
       expect(externalCalls).toBe(0)
     } finally {
+      db.close()
+    }
+  })
+
+  test('旧版默认联网设置不沿用，只有主动开启后才持久化联网选择', async () => {
+    const db = createTempDatabase()
+    try {
+      const httpRequest = vi.fn(async () => syntheticResponse())
+      const create = (): QuickTranslateService => new QuickTranslateService({ database: db, httpRequest })
+      db.setSetting(QUICK_TRANSLATE_SETTINGS_KEY, JSON.stringify(online))
+      const legacy = create()
+      expect(legacy.getSettings()).toMatchObject({ ...online, onlineEnabled: false })
+      expect((await legacy.lookup(sentence)).offlineOnlyBlocked).toBe(true)
+      expect(httpRequest).not.toHaveBeenCalled()
+
+      legacy.saveSettings(online)
+      const reopened = create()
+      expect(reopened.getSettings()).toMatchObject(online)
+      expect(reopened.getSettings()).not.toHaveProperty('onlineOptIn')
+      expect((await reopened.lookup(sentence)).source).toBe('mymemory')
+      reopened.saveSettings({ ...online, onlineEnabled: false })
+      expect(create().getSettings().onlineEnabled).toBe(false)
+      expect(httpRequest).toHaveBeenCalledTimes(1)
+    } finally {
+      db.close()
+    }
+  })
+
+  test('清空文献库后不再命中内存或 SQLite 中的原文与译文', async () => {
+    const db = createTempDatabase()
+    try {
+      const httpRequest = vi.fn(async () => syntheticResponse())
+      const service = new QuickTranslateService({ database: db, httpRequest })
+      service.saveSettings(online)
+      expect((await service.lookup(sentence)).source).toBe('mymemory')
+      expect((await service.lookup(sentence)).source).toBe('local-cache')
+      expect(db.getSetting(QUICK_TRANSLATE_CACHE_KEY)).toContain('合成测试译文')
+      service.clearCache()
+      db.resetLibrary()
+      expect(db.getSetting(QUICK_TRANSLATE_CACHE_KEY)).toBeNull()
+      service.saveSettings({ ...online, onlineEnabled: false })
+      expect((await service.lookup(sentence)).offlineOnlyBlocked).toBe(true)
+      const reopened = new QuickTranslateService({ database: db, httpRequest })
+      expect((await reopened.lookup(sentence)).offlineOnlyBlocked).toBe(true)
+      expect(httpRequest).toHaveBeenCalledTimes(1)
+    } finally {
+      db.close()
+    }
+  })
+
+  test.each(['cancel', 'clearCache', 'offline', 'disabled'])('%s 后丢弃不响应取消的合成请求，不回退、不写缓存', async action => {
+    const db = createTempDatabase()
+    try {
+      let respond!: (response: Response) => void
+      const httpRequest = vi.fn(() => new Promise<Response>(resolve => { respond = resolve }))
+      const service = new QuickTranslateService({ database: db, httpRequest })
+      service.saveSettings(online)
+      const pending = service.lookup({ ...sentence, requestId: 'synthetic-test' })
+      if (action === 'cancel') service.cancel('synthetic-test')
+      else if (action === 'clearCache') service.clearCache()
+      else if (action === 'offline') service.saveSettings({ ...online, onlineEnabled: false })
+      else service.saveSettings({ ...online, enabled: false })
+      await expect(pending).rejects.toThrow('已取消')
+      const late = syntheticResponse()
+      respond(late)
+      await Promise.resolve()
+      expect(late.bodyUsed).toBe(true)
+      expect(httpRequest).toHaveBeenCalledTimes(1)
+      expect(db.getSetting(QUICK_TRANSLATE_CACHE_KEY)).toBeNull()
+    } finally {
+      db.close()
+    }
+  })
+
+  test('只收到响应头时也在 6 秒内取消停滞的正文，随后切换到备用通道', async () => {
+    const db = createTempDatabase()
+    vi.useFakeTimers()
+    try {
+      const cancelBody = vi.fn()
+      const signals: AbortSignal[] = []
+      const service = new QuickTranslateService({
+        database: db,
+        httpRequest: async (_url, _headers, signal) => {
+          signals.push(signal)
+          if (signals.length === 1) return new Response(new ReadableStream({ cancel: cancelBody }))
+          return syntheticResponse()
+        }
+      })
+      service.saveSettings({ ...online, preferredSource: 'auto' })
+      const pending = service.lookup(sentence)
+      await vi.advanceTimersByTimeAsync(5999)
+      expect(cancelBody).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(signals[0].aborted).toBe(true)
+      expect(cancelBody).toHaveBeenCalledTimes(1)
+      expect((await pending).source).toBe('mymemory')
+      expect(signals).toHaveLength(2)
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
       db.close()
     }
   })
@@ -420,6 +530,7 @@ describe('QuickTranslateService 主进程四层链路、外部通道回退与本
         googleBaseUrl: `${base}/qt/google`,
         allowInsecureTestBase: base
       })
+      service.saveSettings({ enabled: true, onlineEnabled: true, preferredSource: 'auto' })
 
       // 1. 首次短句走 Bing 302 跳转 + Cookie 透传 + POST 成功
       const r1 = await service.lookup({

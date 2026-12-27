@@ -1,6 +1,8 @@
 import { beforeEach, expect, test, vi } from 'vitest'
 import type { BrowserWindow } from 'electron'
 import { registerIpc } from '../../src/main/ipc'
+import { LibraryDatabase, QUICK_TRANSLATE_CACHE_KEY } from '../../src/main/services/database'
+import { QuickTranslateService } from '../../src/main/services/quick-translate-service'
 import { CHANNELS } from '../../src/shared/contracts'
 import { TranslationPageError, unwrapTranslation } from '../../src/shared/translation-failure'
 
@@ -46,6 +48,18 @@ beforeEach(() => {
 test('所有请求通道仅注册一次，四个只读推送事件不接受调用', () => {
   const events = new Set<string>([CHANNELS.aiChatStream, CHANNELS.translationProgress, CHANNELS.protocolOpenUrl, CHANNELS.webTabEvent])
   expect([...handlers.keys()].sort()).toEqual(Object.values(CHANNELS).filter(name => !events.has(name)).sort())
+})
+
+test('原文索引不接受文件路径、越界或重复页和过大批次', async () => {
+  await expect(invoke(CHANNELS.getOriginalIndex, event, '../text.pdf')).rejects.toThrow('请求参数无效')
+  const page = { pageNumber: 1, text: '合成原文' }
+  for (const pages of [
+    [], [page, page], [{ ...page, pageNumber: 2 }], [{ ...page, path: 'x.pdf' }],
+    [{ ...page, text: 'x'.repeat(1_000_001) }], [{ ...page, text: 'a\0b' }]
+  ]) {
+    await expect(invoke(CHANNELS.indexOriginalPages, event, { documentId: id, pageCount: 1, pages }))
+      .rejects.toThrow('请求参数无效')
+  }
 })
 
 test('只允许受信窗口主框架调用，拒绝同源子框架、外部页面及其他窗口', async () => {
@@ -96,4 +110,41 @@ test('停止翻译和清除临时文献的取消范围不同', async () => {
   expect(cancel).not.toHaveBeenCalled()
   await invoke(CHANNELS.clearTemporaryDocuments, event)
   expect(cancel).toHaveBeenCalledExactlyOnceWith(id)
+})
+
+test('合成划词记录在重置时不可重建，重置后内存和 SQLite 都没有原文', async () => {
+  handlers.clear()
+  const db = new LibraryDatabase(':memory:')
+  const httpRequest = vi.fn(async () => Response.json({
+    responseStatus: 200, responseData: { translatedText: '合成译文' }
+  }))
+  const service = new QuickTranslateService({ database: db, httpRequest })
+  let resume!: () => void
+  const pending = new Promise<void>(resolve => { resume = resolve })
+  const services = [
+    () => ({ webContents: sender }), db,
+    { resetLibrary: async () => { await pending; return db.resetLibrary() } },
+    undefined, undefined, undefined, undefined, undefined, service
+  ]
+  registerIpc(...services as unknown as Parameters<typeof registerIpc>)
+  const query = { text: 'Synthetic reset sample.', mode: 'sentence' as const }
+  try {
+    service.saveSettings({ enabled: true, onlineEnabled: true, preferredSource: 'mymemory' })
+    await invoke(CHANNELS.quickTranslate, event, query)
+    expect(db.getSetting(QUICK_TRANSLATE_CACHE_KEY)).toContain('synthetic reset sample')
+    service.saveSettings({ enabled: true, onlineEnabled: false, preferredSource: 'mymemory' })
+    const reset = invoke(CHANNELS.resetLibrary, event)
+    await expect(invoke(CHANNELS.quickTranslate, event, query)).rejects.toThrow('清空文献库')
+    resume()
+    await reset
+    expect(db.getSetting(QUICK_TRANSLATE_CACHE_KEY)).toBeNull()
+    for (const instance of [service, new QuickTranslateService({ database: db, httpRequest })]) {
+      expect(instance.getSettings().preferredSource).toBe('mymemory')
+      expect((await instance.lookup(query)).offlineOnlyBlocked).toBe(true)
+    }
+    expect(httpRequest).toHaveBeenCalledTimes(1)
+  } finally {
+    resume()
+    db.close()
+  }
 })

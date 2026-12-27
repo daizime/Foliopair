@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import type {
   ApplicationStorage,
   QuickTranslateExternalProvider,
@@ -282,7 +282,7 @@ function QuickTranslateSettingsPanel({
           <input
             type="checkbox"
             data-testid="settings-quick-translate-online-toggle"
-            checked={settings?.onlineEnabled ?? true}
+            checked={settings?.onlineEnabled ?? false}
             disabled={!settings || busy || !settings.enabled}
             onChange={event =>
               void saveNext(
@@ -294,7 +294,7 @@ function QuickTranslateSettingsPanel({
             }
           />
           <span>
-            允许对未译短句和词典未收录短语请求外部免费翻译（仅通过主进程发送当前划选片段，不上传 PDF 文件，结果自动本地缓存；关闭后完全离线运行）
+            允许联网翻译（默认关闭）。开启后，本地未命中的选中文本会自动发送给 Bing、MyMemory 或 Google，失败时可能转给下一家。仅发送选中片段，结果缓存在本机。
           </span>
         </label>
         <div className="app-settings__row">
@@ -410,10 +410,16 @@ export function ApplicationSettings({
   onClose(): void
 }): React.JSX.Element {
   const closeButton = useRef<HTMLButtonElement>(null)
-  useEffect(() => {
+  useLayoutEffect(() => {
     const opener = document.activeElement
-    closeButton.current?.focus()
-    return () => { if (opener instanceof HTMLElement && opener.isConnected) opener.focus() }
+    const dialog = closeButton.current?.closest('[role="dialog"]')
+    closeButton.current?.focus({ preventScroll: true })
+    return () => {
+      // 在移除弹窗时同步归还焦点。用户已在别处操作时，不能中途抢走阅读器的焦点。
+      if (opener instanceof HTMLElement && opener.isConnected && dialog?.contains(document.activeElement)) {
+        opener.focus({ preventScroll: true })
+      }
+    }
   }, [])
 
   return (

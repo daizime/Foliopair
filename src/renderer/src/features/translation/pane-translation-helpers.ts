@@ -1,4 +1,4 @@
-import type { TranslatedBlockRecord, TranslationBlockInput } from '../../../../shared/contracts'
+import type { AnnotationPage, TranslatedBlockRecord, TranslationBlockInput } from '../../../../shared/contracts'
 import { matchesFormulaPlaceholders } from '../../../../shared/formula-placeholders'
 import {
   computeStableTranslationBlockKey,
@@ -10,7 +10,8 @@ import {
   samePageRects,
   type LeftSourceHoverEvent,
   type LeftSourceInteractEvent,
-  type PageRect
+  type PageRect,
+  type PdfSelectionRegion
 } from '../reader/pdf-geometry'
 import {
   getBlockTranslationSourceText,
@@ -26,6 +27,7 @@ export interface ActiveSentenceLink {
   sentenceIds: string[]
   blockKeys: string[]
   sourceRects: PageRect[]
+  additionalPages?: AnnotationPage[]
   sentenceRects?: PageRect[]
   selectedText?: string
   origin: 'left' | 'right'
@@ -51,6 +53,14 @@ export type SentenceLinkStep =
 
 export function sameStringList(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((v, idx) => v === b[idx])
+}
+
+function sameAdditionalPages(a: readonly AnnotationPage[] = [], b: readonly AnnotationPage[] = []): boolean {
+  return a.length === b.length && a.every((page, i) =>
+    page.pageNumber === b[i].pageNumber &&
+    sameStringList(page.sentenceIds, b[i].sentenceIds) &&
+    samePageRects(page.rects, b[i].rects)
+  )
 }
 
 export function sameHoveredSentenceLink(a: HoveredSentenceLink | null, b: HoveredSentenceLink | null): boolean {
@@ -204,6 +214,21 @@ export function computeVisibleHoveredSourceSentence(
     : null
 }
 
+/** 页面按挂载顺序上报。始终以文档顺序的首个有效页居中，即使其布局分析尚未完成。 */
+function groupSelectionRegions(regions: readonly PdfSelectionRegion[]): [number, PdfSelectionRegion[]][] {
+  const byPage = new Map<number, PdfSelectionRegion[]>()
+  for (const region of regions) {
+    const { pageNumber, rect: { x, y, width, height } } = region
+    if (!Number.isSafeInteger(pageNumber) || pageNumber < 1) continue
+    if (![x, y, width, height].every(Number.isFinite) || width <= 0 || height <= 0) continue
+    const page = byPage.get(pageNumber)
+    if (!page) byPage.set(pageNumber, [region])
+    else if (page.length <= 200) page.push(region)
+  }
+  // 第 65 页仅用于提示选区超过 64 页，避免直接截断后写入不完整的批注。
+  return [...byPage].sort(([a], [b]) => a - b).slice(0, 65)
+}
+
 export function reduceLeftSourceInteract(
   prev: ActiveSentenceLink | null,
   event: LeftSourceInteractEvent,
@@ -225,6 +250,7 @@ export function reduceLeftSourceInteract(
       prev &&
       prev.origin === 'left' &&
       !prev.suppressLeftOverlay &&
+      !prev.additionalPages?.length &&
       prev.pageNumber === event.pageNumber &&
       sameStringList(prev.sentenceIds, nextIds)
     ) {
@@ -247,19 +273,22 @@ export function reduceLeftSourceInteract(
     }
   }
   const commit = event.commit ?? true
-  const cleanedQuote = cleanSelectedQuoteText(event.selectedText) ?? undefined
-  const matched = matchSelectionRegionsToSentences(layouts, event.regions, event.selectedText)
-  const targetPageNumber = matched?.pageNumber ?? event.regions[0]?.pageNumber
-  if (targetPageNumber === undefined) return { kind: 'noop' }
-  const exactRects = event.regions
-    .filter(region => region.pageNumber === targetPageNumber)
-    .map(region => region.rect)
-    .slice(0, 200)
-  if (!matched && (!cleanedQuote || exactRects.length === 0)) return { kind: 'noop' }
-  const nextSentenceIds = matched?.sentenceIds ?? []
+  const [first, ...rest] = groupSelectionRegions(event.regions)
+  if (!first) return { kind: 'noop' }
+  const [targetPageNumber, firstRegions] = first
+  // 多取一字符，交由批注入口提示超长摘录需分段。
+  const cleanedQuote = cleanSelectedQuoteText(event.selectedText, rest.length ? 64001 : 4001) ?? undefined
+  // 跨页全文不能用作某一页内的短句消歧提示，保留精确框并逐页独立匹配。
+  const matched = matchSelectionRegionsToSentences(layouts, firstRegions, rest.length ? undefined : event.selectedText)
+  if (!matched && !cleanedQuote) return { kind: 'noop' }
+  const additionalPages = rest.map(([pageNumber, regions]) => ({
+    pageNumber,
+    rects: regions.map(region => region.rect),
+    sentenceIds: matchSelectionRegionsToSentences(layouts, regions)?.sentenceIds.slice(0, 201) ?? []
+  }))
+  const nextSentenceIds = matched?.sentenceIds.slice(0, 201) ?? []
   const nextBlockKeys = matched?.blockKeys ?? []
-  const nextRects = exactRects.length > 0 ? exactRects : (matched?.sourceRects ?? [])
-  if (nextRects.length === 0) return { kind: 'noop' }
+  const nextRects = firstRegions.map(region => region.rect)
   const nextSentenceRects = matched?.sentenceRects ?? []
   const nextSuppressLeftOverlay = nextSentenceRects.length === 0
 
@@ -271,6 +300,7 @@ export function reduceLeftSourceInteract(
       sameStringList(prev.sentenceIds, nextSentenceIds) &&
       prev.selectedText === cleanedQuote &&
       samePageRects(prev.sourceRects, nextRects) &&
+      sameAdditionalPages(prev.additionalPages, additionalPages) &&
       samePageRects(prev.sentenceRects ?? [], nextSentenceRects)
   )
   if (sameAsPrev && (!commit || prev?.committed === true)) {
@@ -283,6 +313,7 @@ export function reduceLeftSourceInteract(
       sentenceIds: nextSentenceIds,
       blockKeys: nextBlockKeys,
       sourceRects: nextRects,
+      ...(additionalPages.length ? { additionalPages } : {}),
       sentenceRects: nextSentenceRects,
       selectedText: cleanedQuote,
       origin: 'left',
@@ -307,6 +338,7 @@ export function reduceRightSentenceSelect(
     prev &&
     !prev.suppressLeftOverlay &&
     prev.pageNumber === selection.pageNumber &&
+    sameAdditionalPages(prev.additionalPages, selection.additionalPages) &&
     sameStringList(prev.sentenceIds, selection.sentenceIds)
   ) {
     return { kind: 'clear' }
@@ -320,6 +352,8 @@ export function reduceRightSentenceSelect(
       !prev.suppressLeftOverlay &&
       prev.pageNumber === selection.pageNumber &&
       prev.selectedText === selection.selectedText &&
+      sameAdditionalPages(prev.additionalPages, selection.additionalPages) &&
+      samePageRects(prev.sourceRects, selection.sourceRects) &&
       sameStringList(prev.sentenceIds, selection.sentenceIds)
   )
   if (sameAsPrev && (!commit || prev?.committed === true)) {
@@ -332,6 +366,7 @@ export function reduceRightSentenceSelect(
       sentenceIds: selection.sentenceIds,
       blockKeys: selection.blockKeys,
       sourceRects: selection.sourceRects,
+      ...(selection.additionalPages?.length ? { additionalPages: selection.additionalPages } : {}),
       sentenceRects: selection.sourceRects,
       ...(selection.selectedText ? { selectedText: selection.selectedText } : {}),
       origin: 'right',

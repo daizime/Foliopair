@@ -224,13 +224,14 @@ export function resolveAlignedPageTranslation(params: {
   }
 
   const targetSentenceSet = new Set(sentenceIds)
-  const targetBlockSet = new Set(blockKeys)
+  const pendingBlocks = new Set(blockKeys)
+  const coveredSentences = new Set<string>()
   const translatedParts: string[] = []
   const sourceParts: string[] = []
 
   for (const block of layout.blocks) {
     const key = computeStableTranslationBlockKey(block)
-    if (!targetBlockSet.has(key)) continue
+    if (!pendingBlocks.has(key)) continue
     const record = pageTranslations.get(key)
     const blockSource = getBlockTranslationSourceText(block)
     if (!blockSource) continue
@@ -241,8 +242,11 @@ export function resolveAlignedPageTranslation(params: {
     const matchedSegIndices = new Set<number>()
     for (const sentence of block.sentences) {
       if (!targetSentenceSet.has(sentence.id)) continue
+      const segments = alignment.sourceToTarget.get(sentence.id)
+      if (!segments?.length) continue
+      coveredSentences.add(sentence.id)
       sourceParts.push(sentence.text)
-      for (const segIdx of alignment.sourceToTarget.get(sentence.id) ?? []) {
+      for (const segIdx of segments) {
         matchedSegIndices.add(segIdx)
       }
     }
@@ -255,11 +259,13 @@ export function resolveAlignedPageTranslation(params: {
       .join('')
     const restored = restoreInlineFormulas(orderedSegments, block.inlineFormulas)
     if (restored) {
+      pendingBlocks.delete(key)
       translatedParts.push(restored)
     }
   }
 
-  if (translatedParts.length === 0 || sourceParts.length === 0) {
+  // 短限定句可能只占几字。缺少任一选中段落或句子的有效对齐时，回退到完整选区查询。
+  if (pendingBlocks.size > 0 || coveredSentences.size !== targetSentenceSet.size) {
     return { coverageRatio: 0 }
   }
 
@@ -269,7 +275,7 @@ export function resolveAlignedPageTranslation(params: {
   const coverageRatio = normSource.length > 0 ? normSelected.length / normSource.length : 0
 
   const reusablePageTranslation =
-    mode !== 'word' && coverageRatio >= 0.7 && coverageRatio <= 1.35
+    mode !== 'word' && coverageRatio >= 0.7 && normSource.includes(normSelected)
       ? alignedTranslatedSentence
       : undefined
 

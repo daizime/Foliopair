@@ -13,8 +13,9 @@ import {
   type LibraryFolder
 } from '../../shared/contracts'
 import {
+  additionalAnnotationPagesSchema,
   annotationColorSchema,
-  annotationRectSchema,
+  createAnnotationInputSchema,
   exportFolderBibtexInputSchema,
   glossaryEntrySchema,
   libraryFolderSchema,
@@ -58,15 +59,19 @@ const backupDocumentSchema = z.object({
 const backupAnnotationSchema = z.object({
   id: z.uuid().optional(),
   documentSha256: z.string().regex(/^[a-f0-9]{64}$/),
-  pageNumber: z.number().int().min(1),
+  pageNumber: pageNumberSchema,
   color: annotationColorSchema,
-  quoteText: z.string().min(1),
-  note: z.string().default(''),
-  rects: z.array(annotationRectSchema),
-  sentenceIds: z.array(z.string()).default([]),
+  quoteText: createAnnotationInputSchema.shape.quoteText,
+  note: createAnnotationInputSchema.shape.note.default(''),
+  rects: createAnnotationInputSchema.shape.rects,
+  sentenceIds: createAnnotationInputSchema.shape.sentenceIds.default([]),
+  additionalPages: additionalAnnotationPagesSchema.optional(),
   createdAt: z.string().optional(),
   updatedAt: z.string().optional()
-})
+}).refine(
+  ann => !ann.additionalPages?.length || (ann.rects.length > 0 && ann.additionalPages[0].pageNumber > ann.pageNumber),
+  '跨页批注的后续页必须位于首页之后。'
+).refine(ann => !!ann.additionalPages || ann.quoteText.length <= 4000, '单页摘录不能超过 4000 个字符。')
 
 const backupTranslationSchema = z.object({
   documentSha256: z.string().regex(/^[a-f0-9]{64}$/),
@@ -415,6 +420,7 @@ export class BackupService {
         note: ann.note,
         rects: ann.rects,
         sentenceIds: ann.sentenceIds,
+        additionalPages: ann.additionalPages,
         createdAt: ann.createdAt,
         updatedAt: ann.updatedAt
       })
@@ -522,6 +528,16 @@ export class BackupService {
       throw new Error('Foliopair 备份清单解析失败。')
     }
     const manifest = backupManifestSchema.parse(parsedJson)
+    // 在写库前核对跨页引用，避免无效的后续页让整条批注在逐项恢复时被跳过。
+    const owners = new Map(manifest.documents.map(doc => [doc.sha256, doc]))
+    for (const annotation of manifest.annotations) {
+      const lastPage = annotation.additionalPages?.at(-1)
+      if (!lastPage) continue
+      const owner = owners.get(annotation.documentSha256)
+      if (!owner || (owner.pageCount !== null && lastPage.pageNumber > owner.pageCount)) {
+        throw new Error('备份中的跨页批注无法匹配文献或页码超出范围。')
+      }
+    }
     // 写入任何文献或分类前先核对清单引用的全部 PDF，避免中途失败留下半恢复状态。
     for (const doc of manifest.documents) {
       const pdfEntry = entries.get(doc.pdfPath)
@@ -604,6 +620,7 @@ export class BackupService {
           note: ann.note,
           rects: ann.rects,
           sentenceIds: ann.sentenceIds,
+          additionalPages: ann.additionalPages,
           createdAt: ann.createdAt,
           updatedAt: ann.updatedAt
         })

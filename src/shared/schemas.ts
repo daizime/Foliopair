@@ -93,6 +93,7 @@ export const translationPageContextSchema = z.object({
 }).strict()
 
 export const translatePageInputSchema = z.object({
+  clientRevision: z.number().int().nonnegative().optional(),
   documentId: documentIdSchema,
   pageNumber: pageNumberSchema,
   blocks: z.array(translationBlockInputSchema).min(1).max(160),
@@ -186,18 +187,35 @@ export const annotationRectSchema = z.object({
   height: z.number().finite().positive()
 }).strict()
 
+const annotationSentenceIds = z.array(z.string().trim().min(1).max(120)).max(200)
+export const annotationPageSchema = z.object({
+  pageNumber: pageNumberSchema,
+  rects: z.array(annotationRectSchema).min(1).max(200),
+  sentenceIds: annotationSentenceIds
+}).strict()
+export const additionalAnnotationPagesSchema = z.array(annotationPageSchema).min(1).max(63)
+  .refine(pages => pages.every((page, i) => i === 0 || page.pageNumber > pages[i - 1].pageNumber),
+    '跨页选区须按页码递增且不重复。')
+
 export const createAnnotationInputSchema = z
   .object({
     documentId: documentIdSchema,
     pageNumber: pageNumberSchema,
     color: annotationColorSchema,
-    quoteText: z.string().trim().min(1).max(4000).refine(isSafeMultilineText, '摘录文本包含非法控制字符。'),
+    quoteText: z.string().trim().min(1).max(64000).refine(isSafeMultilineText, '摘录文本包含非法控制字符。'),
     note: z.string().trim().max(8000).refine(isSafeMultilineText, '笔记内容包含非法控制字符。').optional(),
     rects: z.array(annotationRectSchema).max(200),
-    sentenceIds: z.array(z.string().trim().min(1).max(120)).max(200).optional()
+    sentenceIds: annotationSentenceIds.optional(),
+    additionalPages: additionalAnnotationPagesSchema.optional()
   })
   .strict()
   .superRefine((val, ctx) => {
+    if (val.additionalPages?.length && (!val.rects.length || val.additionalPages[0].pageNumber <= val.pageNumber)) {
+      ctx.addIssue({ code: 'custom', path: ['additionalPages'], message: '跨页定位必须从选区首页开始。' })
+    }
+    if (!val.additionalPages && val.quoteText.length > 4000) {
+      ctx.addIssue({ code: 'custom', path: ['quoteText'], message: '单页摘录不能超过 4000 个字符。' })
+    }
     if (val.rects.length === 0 && !(val.note && val.note.trim().length > 0)) {
       ctx.addIssue({
         code: 'custom',
@@ -329,8 +347,23 @@ export const librarySearchQuerySchema = z
   .refine(v => !hasControlCharacters(v), '搜索关键词不能包含控制字符。')
 export const searchLibraryArgsSchema = z.union([
   z.tuple([librarySearchQuerySchema]),
-  z.tuple([librarySearchQuerySchema, z.enum(['content', 'annotation', 'translation'])])
+  z.tuple([librarySearchQuerySchema, z.enum(['content', 'annotation', 'translation', 'original'])])
 ])
+
+export const indexOriginalPagesInputSchema = z.object({
+  documentId: documentIdSchema,
+  pageCount: pageNumberSchema,
+  pages: z.array(z.object({
+    pageNumber: pageNumberSchema,
+    text: z.string().max(1_000_000).refine(text => !text.includes('\0'), '正文中包含空字符。')
+  }).strict()).min(1).max(16)
+}).strict().refine(({ pages, pageCount }) =>
+  pages.every(page => page.pageNumber <= pageCount) &&
+  new Set(pages.map(page => page.pageNumber)).size === pages.length &&
+  pages.reduce((total, page) => total + page.text.length, 0) <= 2_000_000,
+'原文索引页码或批次大小无效。')
+
+export const indexOriginalPagesArgsSchema = z.tuple([indexOriginalPagesInputSchema])
 export const copyTextArgsSchema = z.tuple([z.string().min(1).max(200_000)])
 export const copyImageDataUrlArgsSchema = z.tuple([
   z.string().startsWith('data:image/png;base64,').max(12 * 1024 * 1024)

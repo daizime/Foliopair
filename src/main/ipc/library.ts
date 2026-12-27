@@ -13,6 +13,7 @@ import {
   deleteDocumentArgsSchema,
   documentIdArgsSchema,
   importPdfBytesArgsSchema,
+  indexOriginalPagesArgsSchema,
   listReaderProgressArgsSchema,
   navigateWebTabArgsSchema,
   noArgsSchema,
@@ -31,6 +32,7 @@ import {
 } from '../../shared/schemas'
 import type { LibraryDatabase } from '../services/database'
 import type { DocumentService } from '../services/document-service'
+import type { QuickTranslateService } from '../services/quick-translate-service'
 import type { TranslationService } from '../services/translation-service'
 import type { RegisterHandler, WebPdfActions } from './types'
 
@@ -39,8 +41,9 @@ export function registerLibrary(
   database: LibraryDatabase,
   documents: DocumentService,
   translations?: TranslationService,
-  webPdf?: WebPdfActions
-): void {
+  webPdf?: WebPdfActions,
+  quickTranslate?: QuickTranslateService
+): () => void {
   let resettingLibrary = false
   let webImportCancellation = new AbortController()
   const pendingWebImports = new Set<Promise<OpenWebPdfResult>>()
@@ -99,6 +102,7 @@ export function registerLibrary(
     return (async () => {
       try {
         translations?.cancel()
+        quickTranslate?.clearCache()
         if (webPdf) {
           webImportCancellation.abort(new Error('文献库清空，已停止网页获取。'))
           await Promise.all([webPdf.closeAllWebTabs(), Promise.allSettled(pendingWebImports)])
@@ -135,6 +139,16 @@ export function registerLibrary(
   handle(CHANNELS.searchLibrary, (_window, args) => {
     const [query, scope] = searchLibraryArgsSchema.parse(args)
     return database.searchLibrary(query, scope)
+  })
+  handle(CHANNELS.getOriginalIndex, (_window, args) => {
+    const [id] = documentIdArgsSchema.parse(args)
+    ensureLibraryAvailable()
+    return database.getOriginalIndex(id)
+  })
+  handle(CHANNELS.indexOriginalPages, (_window, args) => {
+    const [batch] = indexOriginalPagesArgsSchema.parse(args)
+    ensureLibraryAvailable()
+    database.indexOriginalPages(batch)
   })
 
   handle(CHANNELS.listTemporaryDocuments, (_window, args) => {
@@ -197,4 +211,5 @@ export function registerLibrary(
       return webPdf.clearPersistedSession()
     })
   }
+  return ensureLibraryAvailable
 }

@@ -6,6 +6,7 @@ import { expect, test, type Page } from '@playwright/test'
 import { PDFDocument } from 'pdf-lib'
 import layoutManifest from '../fixtures/verification/layout-analysis/manifest.json'
 import { createTestData, importFixture, launchApp } from './helpers'
+import { traceSelection } from './selection-probe'
 
 async function waitForPageReady(page: Page, pageNumber: number): Promise<void> {
   await expect(page.locator(`.pdf-page[data-page-number="${pageNumber}"]`)).toHaveAttribute('data-rendered', 'true', {
@@ -355,6 +356,7 @@ test('1:1 双栏对照、文献库收起、原页底图覆写译文、OpenAI 兼
     if (await qtCloseBefore2b.isVisible().catch(() => false)) {
       await qtCloseBefore2b.click()
     }
+    const finishMidLine = await traceSelection(page, 'mid-line-selection')
     const dragCoords = await page.evaluate(() => {
       const spans = Array.from(document.querySelectorAll<HTMLElement>('.pdf-page[data-page-number="1"] .textLayer span'))
       const firstSpan = spans.find(el => el.textContent?.includes('As shown in'))
@@ -387,7 +389,9 @@ test('1:1 双栏对照、文献库收起、原页底图覆写译文、OpenAI 兼
     await page.mouse.down()
     await page.mouse.move(dragCoords!.endX, dragCoords!.endY, { steps: 10 })
     await page.mouse.up()
-    expect(await page.evaluate(() => window.getSelection()?.toString().trim())).toBe('As shown in')
+    const selectedPhrase = await page.evaluate(() => window.getSelection()?.toString().trim())
+    await finishMidLine()
+    expect(selectedPhrase).toBe('As shown in')
     await expect(page.locator('.pdf-page[data-page-number="1"] .pdf-highlight-layer .pdf-sentence-highlight')).toHaveCount(1)
     await expect(page.locator('.translation-page[data-page-number="1"] .translation-sentence-polygon')).toHaveCount(1)
     const activeTargetAfterMidLineDrag = page.locator(

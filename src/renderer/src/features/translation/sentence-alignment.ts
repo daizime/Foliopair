@@ -6,6 +6,7 @@ import {
   type PageLayoutResult
 } from '../reader/layout-analysis'
 import type { PagePoint, PageRect, PdfSelectionRegion } from '../reader/pdf-geometry'
+import type { AnnotationPage } from '../../../../shared/contracts'
 
 export interface TranslatedSentenceSegment {
   index: number
@@ -35,6 +36,7 @@ export interface SelectionSentenceMatch {
 }
 
 export interface TargetSentenceSelection {
+  additionalPages?: AnnotationPage[]
   pageNumber: number
   sentenceIds: string[]
   blockKeys: string[]

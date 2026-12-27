@@ -140,12 +140,13 @@ export function usePaneTranslation({
     }
   }, [documentId, clearAllBackdrops])
 
+  const { jobs } = translationActions
   useEffect(() => {
     return window.paperflow.onTranslationProgress(event => {
-      if (documentIdRef.current !== event.documentId || event.items.length === 0) return
+      if (!jobs.acceptProgress(event) || documentIdRef.current !== event.documentId || event.items.length === 0) return
       setTranslationsByPage(prev => mergePageTranslationRecords(prev, event.pageNumber, event.items))
     })
-  }, [])
+  }, [jobs])
 
   const handleVisiblePagesChange = useCallback((pages: readonly number[]): void => {
     const normalized = normalizeTranslationPages(pages, mirror.pageCount)
@@ -153,18 +154,20 @@ export function usePaneTranslation({
   }, [mirror.pageCount])
 
   const loadPageCache = useCallback(async (targetDocId: string, pageNumber: number): Promise<void> => {
+    const settingsSignal = jobs.settingsSignal
     try {
       const records = await window.paperflow.getPageTranslations(targetDocId, pageNumber)
-      if (documentIdRef.current !== targetDocId || records.length === 0) return
+      if (settingsSignal.aborted || documentIdRef.current !== targetDocId || records.length === 0) return
       setTranslationsByPage(prev => mergePageTranslationRecords(prev, pageNumber, records))
     } catch {
       // 忽略页面切换瞬间的缓存读取错误
     }
-  }, [])
+  }, [jobs])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (translationRevision <= 0) return
     queriedCachePagesRef.current.clear()
+    translationsByPageRef.current = new Map()
     setTranslationsByPage(new Map())
     setTranslationError(null)
     if (viewMode !== 'source' && mirror.pageCount > 0) {
@@ -234,6 +237,7 @@ export function usePaneTranslation({
     async (pageNumber: number, blockKey: string, sourceHash: string, translatedText: string): Promise<void> => {
       const targetDocId = documentId
       if (!targetDocId) return
+      const settingsSignal = jobs.settingsSignal
       const updated = await window.paperflow.updateBlockTranslation({
         documentId: targetDocId,
         pageNumber,
@@ -241,10 +245,10 @@ export function usePaneTranslation({
         sourceHash,
         translatedText
       })
-      if (documentIdRef.current !== targetDocId) return
+      if (settingsSignal.aborted || documentIdRef.current !== targetDocId) return
       setTranslationsByPage(prev => mergePageTranslationRecords(prev, pageNumber, [updated]))
     },
-    [documentId]
+    [documentId, jobs]
   )
 
   const highlightAnnotation = useCallback((annotation: AnnotationRecord): void => {

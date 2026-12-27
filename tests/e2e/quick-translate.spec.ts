@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { PDFDocument, StandardFonts } from 'pdf-lib'
 import { expect, test, type Page } from '@playwright/test'
 import { createTestData, launchApp } from './helpers'
+import { traceSelection } from './selection-probe'
 
 /** 生成含短句段与长段落的合成英文学术 PDF 测试素材（用于端到端划词即时翻译验证）。 */
 async function createSyntheticQuickTranslatePdf(dir: string): Promise<string> {
@@ -51,7 +52,7 @@ interface SubstringBox {
 }
 
 /** 通过真实文字层 Range 计算目标子串的起止像素坐标，再由真实鼠标拖拽划选。 */
-async function dragSelectTextInPage1(page: Page, startNeedle: string, endNeedle = startNeedle): Promise<void> {
+async function dragSelectTextInPage1(page: Page, startNeedle: string, endNeedle = startNeedle, interrupt = false): Promise<void> {
   const box = await page.evaluate(
     ({ startNeedle: sNeedle, endNeedle: eNeedle }): SubstringBox | null => {
       const layer = document.querySelector<HTMLElement>('.pdf-page[data-page-number="1"] .textLayer')
@@ -102,6 +103,18 @@ async function dragSelectTextInPage1(page: Page, startNeedle: string, endNeedle 
 
   await page.mouse.move(box.startX, box.startY)
   await page.mouse.down()
+  if (interrupt) {
+    await page.mouse.move(box.startX + (box.endX - box.startX) * 0.4, box.endY, { steps: 4 })
+    const partial = await page.evaluate(() => window.getSelection()?.toString())
+    expect(partial).toContain('throughput')
+    // 只模拟取消事件，实际临时选区仍由鼠标在 PDF.js 文字层上拖出。
+    await page.locator('.pdf-scroll').dispatchEvent('pointercancel', { pointerType: 'mouse' })
+    // 取消事件由脚本注入，移出原点击目标再释放 Playwright 的真实鼠标按键。
+    await page.mouse.move(10, 90)
+    await page.mouse.up()
+    expect(await page.evaluate(() => window.getSelection()?.toString())).toBe('')
+    return
+  }
   await page.mouse.move(box.endX, box.endY, { steps: 10 })
   await page.mouse.up()
 }
@@ -229,10 +242,28 @@ test('划选免 Token 即时翻译：离线词典、本页译作反查、整句�
     await page.getByTestId('quick-translate-close').click()
     await expect(popover).toHaveCount(0)
 
-    // 3. 拖拽划选未译短句 -> 自动弹出外部免费翻译（Bing 合成服务）
+    // 3. 未授权时仅提示离线未命中，手动启用后才允许请求本机合成服务。
     await dragSelectTextInPage1(page, 'The throughput', 'contention.')
+    await expect(popover).toContainText('当前已关闭')
+    expect(bingPostQueries).toHaveLength(0)
+    await page.getByTestId('quick-translate-close').click()
+    await page.getByRole('button', { name: '应用设置', exact: true }).click()
+    const settingsDialog = page.getByRole('dialog', { name: '应用设置', exact: true })
+    await settingsDialog.getByRole('button', { name: '划词翻译', exact: true }).click()
+    const onlineToggle = settingsDialog.getByTestId('settings-quick-translate-online-toggle')
+    await expect(onlineToggle).not.toBeChecked()
+    await onlineToggle.check()
+    await expect(onlineToggle).toBeChecked()
+    await settingsDialog.getByRole('button', { name: '关闭应用设置', exact: true }).click()
+    await page.keyboard.press('Escape')
+    const finishSentence = await traceSelection(page, 'quick-translate-selection')
+    await dragSelectTextInPage1(page, 'The throughput', 'contention.')
+    const selectedSentence = await page.evaluate(() => window.getSelection()?.toString())
+    await finishSentence()
+    expect(selectedSentence).toBe('The throughput degrades under contention.')
     await expect(popover).toBeVisible({ timeout: 5000 })
     await expect(page.getByTestId('quick-translate-source-badge')).toHaveText('Bing 翻译')
+    expect(bingPostQueries).toEqual(['The throughput degrades under contention.'])
     await expect(page.getByTestId('quick-translate-text')).toContainText('必应译文：The throughput degrades under contention.')
     expect(bingPostQueries.length).toBe(1)
 
@@ -244,6 +275,14 @@ test('划选免 Token 即时翻译：离线词典、本页译作反查、整句�
     await expect(page.getByTestId('quick-translate-source-badge')).toHaveText('本地缓存')
     expect(bingPostQueries.length).toBe(1)
     await page.getByTestId('quick-translate-close').click()
+
+    // 手势中断时不得把半句话作为已提交的选区发给翻译服务。
+    await dragSelectTextInPage1(page, 'The throughput', 'contention.', true)
+    // 覆盖 140ms 延迟提交窗口，不能靠 Escape 提前取消来满足断言。
+    await page.waitForTimeout(350)
+    await expect(popover).toHaveCount(0)
+    expect(bingPostQueries).toHaveLength(1)
+    await page.keyboard.press('Escape')
 
     // 4. 拖拽划选大段长文本（4 句 > 180 字符）-> 仅出迷你「译」浮标，且零外网请求
     await dragSelectTextInPage1(page, 'First sentence introduces', 'diverse workloads.')
@@ -315,7 +354,6 @@ test('划选免 Token 即时翻译：离线词典、本页译作反查、整句�
 
     // 6. 在「应用设置 -> 划词翻译」中关闭总开关 -> 划词不再自动弹出
     await page.getByRole('button', { name: '应用设置', exact: true }).click()
-    const settingsDialog = page.getByRole('dialog', { name: '应用设置', exact: true })
     await settingsDialog.getByRole('button', { name: '划词翻译', exact: true }).click()
     await expect(settingsDialog.getByTestId('settings-quick-translate-dict-stats')).toContainText('80,030')
     if (process.env.FOLIOPAIR_QT_SCREENSHOT_DIR) {

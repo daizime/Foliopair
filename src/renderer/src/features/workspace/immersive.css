@@ -1,0 +1,61 @@
+.app-shell[data-immersive="true"] > :is(.app-header, .workspace-tabs) {
+  display: none;
+}
+
+.immersive-bar {
+  flex: 0 0 40px;
+  padding: 0 max(12px, calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 10px))
+    0 calc(env(titlebar-area-x, 0px) + 12px);
+  display: grid;
+  grid-template-columns: minmax(165px, 1fr) minmax(0, 2fr) minmax(165px, 1fr);
+  align-items: center;
+  color: var(--pf-text-muted);
+  background: var(--pf-bg-canvas);
+  user-select: none;
+  -webkit-app-region: drag;
+}
+
+.immersive-bar span {
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: center;
+}
+
+.immersive-bar button {
+  justify-self: start;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  color: var(--pf-text-secondary);
+  border-radius: 7px;
+  font-size: 12px;
+  -webkit-app-region: no-drag;
+}
+
+.immersive-bar button:is(:hover, :focus-visible) {
+  background: var(--pf-bg-chrome);
+  color: var(--pf-text);
+}
+
+.immersive-bar kbd {
+  padding: 0 4px;
+  border-radius: 4px;
+  font-size: 11px;
+  line-height: 16px;
+  border: 1px solid var(--pf-border);
+}
+
+/* 点击按钮后的鼠标焦点不锁住工具栏，Tab 导航和正在编辑的页码保持可见。 */
+.immersive-bar:not([data-show-controls]) ~ .workspace .reader-floating-pill:not(:has(input:focus, :focus-visible)) {
+  opacity: 0;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .immersive-bar ~ .workspace .reader-floating-pill {
+    transition: opacity 140ms ease-out;
+  }
+}

@@ -362,6 +362,10 @@ test('F03: 本地混合 SQLite RAG、译文直引/蓝箭头↖悬浮原文与点
     await lockBtn.click()
     await expect(lockBtn).toHaveAttribute('aria-pressed', 'true')
 
+    // 高倍率的屏外页可能未预绘。先滚至实际页面，再在已绘制的文字层内定位句子。
+    const tailPage = page.locator('.pdf-page[data-page-number="2"]')
+    await tailPage.scrollIntoViewIfNeeded()
+    await expect(tailPage).toHaveAttribute('data-rendered', 'true')
     const tailSpan = page
       .locator('.pdf-page[data-page-number="2"] .textLayer span')
       .filter({ hasText: 'notification RPC' })
@@ -393,14 +397,22 @@ test('F03: 本地混合 SQLite RAG、译文直引/蓝箭头↖悬浮原文与点
     await expect(popover).toHaveCount(0)
 
     // 重启应用，验证持久化 citations_json 下译文直引悬停原文预览与点击居中放大依然可用
+    await expect(page.getByRole('spinbutton', { name: '当前页码' })).toHaveValue('2')
     await app.close()
     running = await launchApp(dataDir, { deviceScaleFactor: 1 })
     ;({ app, page } = running)
     page.on('pageerror', err => failures.push(err.message))
 
+    // 恢复第 2 页后先手动翻回第 1 页，不能依赖预绘屏外页。随后再验证引用跨页跳转。
+    const restoredPage = page.getByRole('spinbutton', { name: '当前页码' })
+    await expect(restoredPage).toHaveValue('2', { timeout: 30000 })
+    await expect(page.locator('.pdf-page[data-page-number="2"]')).toHaveAttribute('data-rendered', 'true')
+    await page.getByRole('button', { name: '上一页', exact: true }).click()
+    await expect(restoredPage).toHaveValue('1')
     await expect(page.locator('.pdf-page[data-page-number="1"]')).toHaveAttribute('data-rendered', 'true', {
       timeout: 30000
     })
+    await expect(page.locator('.pdf-page[data-page-number="1"]')).toBeInViewport()
     await page.getByTestId('ai-chat-toggle').click()
     const persistedQuote = page.getByTestId('ai-chat-msg-assistant').first().locator('[data-testid="ai-citation-quote"]').first()
     await expect(persistedQuote).toBeVisible({ timeout: 10000 })
@@ -412,6 +424,7 @@ test('F03: 本地混合 SQLite RAG、译文直引/蓝箭头↖悬浮原文与点
     await expect(page.locator('.pdf-page[data-page-number="2"] .pdf-sentence-highlight').first()).toBeVisible({
       timeout: 15000
     })
+    await expect(restoredPage).toHaveValue('2')
 
     expect(failures).toEqual([])
   } finally {

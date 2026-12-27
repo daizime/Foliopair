@@ -478,9 +478,10 @@ html[data-theme='dark'] .translation-overlay-block.is-translated ::selection {
   gap: 3px;
   opacity: 0;
   visibility: hidden;
-  pointer-events: none;
   user-select: none;
-  transition: opacity 110ms ease;
+  /* 按钮在段落外。鼠标斜向移过页边空白时，保留短暂的可见和可点击窗口。
+     隐藏后 visibility 自行退出命中测试，避免透明按钮挡住文字选择。 */
+  transition: opacity 80ms ease 180ms, visibility 0s linear 260ms;
 }
 
 .translation-overlay-block.is-top-edge .translation-block-actions {
@@ -495,7 +496,7 @@ html[data-theme='dark'] .translation-overlay-block.is-translated ::selection {
 .translation-overlay-block.is-translated.is-retranslating .translation-block-actions {
   opacity: 1;
   visibility: visible;
-  pointer-events: auto;
+  transition: opacity 90ms ease;
 }
 
 .translation-block-retranslate-btn,

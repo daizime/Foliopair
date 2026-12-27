@@ -12,6 +12,7 @@ export type ShortcutActionId =
   | 'toggleTheme'
   | 'cycleViewMode'
   | 'toggleLibrary'
+  | 'toggleImmersive'
   | 'toggleAiChat'
   | 'toggleOutline'
   | 'toggleAnnotations'
@@ -62,6 +63,7 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroupDefinition[] = [
       { id: 'toggleTheme', description: '循环切换阅读主题（明亮 / 护眼 / 深色）', defaultCombo: 't' },
       { id: 'cycleViewMode', description: '切换视图模式（双栏 / 译文 / 原文）', defaultCombo: 'v' },
       { id: 'toggleLibrary', description: '展开 / 收起左侧文献库', defaultCombo: 'b' },
+      { id: 'toggleImmersive', description: '进入 / 退出沉浸阅读', defaultCombo: 'F8' },
       { id: 'toggleAiChat', description: '打开 / 收起 AI 对话助手', defaultCombo: 'i' },
       { id: 'toggleOutline', description: '打开 / 关闭文档目录', defaultCombo: 'o' },
       { id: 'toggleAnnotations', description: '打开 / 关闭批注与笔记面板', defaultCombo: 'a' },
@@ -319,7 +321,7 @@ export function matchesShortcutEvent(event: KeyLikeEvent, combo: string): boolea
 
   const checkShift = parsed.hasExplicitShift || /^[a-z]$/.test(parsed.key) || parsed.ctrl || parsed.alt
   if (checkShift && shift !== parsed.shift) return false
-  if (!checkShift && shift && CANONICAL_NAMED_KEYS[parsed.key]) return false
+  if (!checkShift && shift && (CANONICAL_NAMED_KEYS[parsed.key] || /^F\d+$/.test(parsed.key))) return false
 
   return true
 }
@@ -424,6 +426,12 @@ export function loadStoredShortcuts(
       if (seenCombos.has(value)) continue
       seenCombos.add(value)
       overrides[actionId] = value
+    }
+    // 升级前用户可能已将 F8 分配给其他功能，保留原绑定，为新动作挑选空闲键。
+    if (!overrides.toggleImmersive && seenCombos.has(DEFAULT_SHORTCUTS.toggleImmersive)) {
+      const free = ['Shift+F8', 'Alt+F8', 'Ctrl+Shift+F8', ...'abcdefghijklmnopqrstuvwxyz'.split('').map(k => 'Alt+' + k)]
+        .find(key => !seenCombos.has(key))
+      if (free) overrides.toggleImmersive = free
     }
     return overrides
   } catch {

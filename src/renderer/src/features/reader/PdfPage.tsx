@@ -6,7 +6,7 @@ import { TextLayer, type PDFDocumentProxy, type PDFPageProxy, type RenderTask } 
 import { computeCanvasRenderRatio, fitCanvasSize, pdfRectToViewport, type PageGeometry, type PageRect, type PageTextContent } from './pdf-geometry'
 import { extractPageGraphicHints, type PageGraphicHints, type PdfOperatorListLike } from './pdf-graphics'
 import { buildPageTextIndex, findTextRangesForMatch, type SearchMatch, type TextSpan } from './pdf-search'
-import { observePageVisibility } from './page-visibility'
+import { observePageVisibility, setPagePixelCost } from './page-visibility'
 import { attachSelectionHighlight } from './selection-highlight'
 import { alignSingleCharacterAdvances } from './text-layer-layout'
 import { attachTextSelection } from './text-selection'
@@ -189,6 +189,18 @@ export function PdfPage({
     if (!element || !scrollRoot) return
     return observePageVisibility(scrollRoot, element, isFallbackActive, setNearViewport)
   }, [scrollRoot, isFallbackActive])
+
+  // 白边裁剪不缩小实际画布，用完整视口和渲染时相同的采样倍率计算预算。
+  useEffect(() => {
+    const element = elementRef.current
+    if (!element || !scrollRoot) return
+    const width = size.width * scale
+    const height = size.height * scale
+    if (!(width > 0 && height > 0) || !Number.isFinite(width + height)) return
+    const ratio = computeCanvasRenderRatio(width, height, scale, devicePixelRatio ?? (window.devicePixelRatio || 1))
+    const pixels = fitCanvasSize(width, height, ratio)
+    setPagePixelCost(scrollRoot, element, pixels.width * pixels.height)
+  }, [scrollRoot, isFallbackActive, size, scale, devicePixelRatio])
 
   useEffect(() => {
     const committed = committedSurfaceRef.current

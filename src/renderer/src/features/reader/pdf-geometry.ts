@@ -83,7 +83,7 @@ const LIGATURE_MAP: Record<string, string> = {
 }
 
 /** 清理原生选区文本的控制字符与断词连字符，返回用于批注与划词浮条的精确摘录。 */
-export function cleanSelectedQuoteText(raw: string | undefined): string | null {
+export function cleanSelectedQuoteText(raw: string | undefined, maxLength = 4000): string | null {
   if (!raw) return null
   let filtered = ''
   for (let i = 0; i < raw.length; i += 1) {
@@ -99,7 +99,7 @@ export function cleanSelectedQuoteText(raw: string | undefined): string | null {
     .replace(/\s+/g, ' ')
     .trim()
   if (!normalized) return null
-  return normalized.slice(0, 4000)
+  return normalized.slice(0, maxLength)
 }
 
 export function samePageRects(a: readonly PageRect[], b: readonly PageRect[]): boolean {
@@ -247,7 +247,8 @@ export function selectionToPdfRects(selection: Selection | null, pageElement: HT
     if (!seen.has(key)) {
       regions.push({ pageNumber: geometry.pageNumber, rect: pdfRect })
       seen.add(key)
-      if (regions.length >= 200) break
+      // 多保留一个定位框，供批注入口识别超限，避免保存不完整的高亮。
+      if (regions.length > 200) break
     }
   }
   return regions

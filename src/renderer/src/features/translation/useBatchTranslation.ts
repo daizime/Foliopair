@@ -7,6 +7,7 @@ import { buildPageTranslationInputs, isUsableTranslation, mergePageTranslationRe
 import type { PageLayoutResult } from '../reader/layout-analysis'
 import { createBackgroundPdf } from './background-pdf'
 import type { useTranslationJobs } from './useTranslationJobs'
+import type { TaskRun } from './task-scheduler'
 
 type Cache = Map<number, Map<string, TranslatedBlockRecord>>
 type JobControls = Pick<ReturnType<typeof useTranslationJobs>,
@@ -30,6 +31,7 @@ interface Options extends JobControls {
 }
 
 interface BatchOptions {
+  task?: TaskRun
   rangeText?: string
   skipReferences?: boolean
   retry?: FailedPages
@@ -45,29 +47,37 @@ export function useBatchTranslation({
 }: Options) {
   return useCallback(
     async (startPage: number, options?: BatchOptions): Promise<void> => {
-      const targetDocumentId = selectedDocumentId
+      const task = options?.task
+      const targetDocumentId = task?.documentId ?? selectedDocumentId
       const preview = options?.preview
-      if (!targetDocumentId || totalPageCount <= 0) return
+      if (!targetDocumentId || (!task && totalPageCount <= 0)) return
 
       const retry = options?.retry
-      const pagePlan = retry
+      const pagePlan = task?.pages ?? (retry
         ? Object.keys(retry).map(Number).filter(page => page >= 1 && page <= totalPageCount)
         : preview ? (totalPageCount >= 2 ? [1, 2] : [1])
-          : parseBatchPageRange(options?.rangeText ?? '', totalPageCount, startPage)
+          : parseBatchPageRange(options?.rangeText ?? '', totalPageCount, startPage))
       if (pagePlan.length === 0) {
         reportError(`页码范围无效，请输入 1-${totalPageCount} 之间的页码（如 1-5, 8）。`)
         return
       }
 
       const token = jobs.begin(targetDocumentId)
-      if (!token) return
+      if (!token) {
+        task?.stop('该文献正在翻译，请稍后继续。')
+        return
+      }
+      task?.bind(token)
+      const clientRevision = jobs.revision
       const stopped = () => token.aborted || Boolean(preview && !preview.stillRequested())
 
       let failures = 0
       let firstError = ''
       const totalPages = pagePlan.length
-      setBatchOptionsOpen(false)
-      setTranslationError(null)
+      if (!task || selectedDocumentIdRef.current === targetDocumentId) {
+        setBatchOptionsOpen(false)
+        setTranslationError(null)
+      }
       setDocBatchQueue(targetDocumentId, {
         currentPage: pagePlan[0],
         completedPages: 0,
@@ -96,6 +106,18 @@ export function useBatchTranslation({
           const pageNumber = pagePlan[idx]
           const skipReferences = retry?.[pageNumber]?.skipReferences ?? Boolean(options?.skipReferences)
           if (stopped()) break
+          if (task) {
+            if (idx > 0) await task.wait(token)
+            if (stopped()) break
+            task.begin(pageNumber)
+            // 语境只用首页与前一页。长任务无需保留已经处理过的整本文献。
+            for (const key of loopLayouts.keys()) {
+              if (key !== 1 && key !== pageNumber - 1) loopLayouts.delete(key)
+            }
+            for (const key of loopTranslations.keys()) {
+              if (key !== pageNumber - 1) loopTranslations.delete(key)
+            }
+          }
           setDocBatchQueue(targetDocumentId, {
             currentPage: pageNumber,
             completedPages: idx - failures,
@@ -132,6 +154,7 @@ export function useBatchTranslation({
             }
           }
           if (allBlocks.length === 0) {
+            task?.settle(pageNumber, 'skipped', skippedFromPage !== null)
             if (skippedFromPage !== null) break
             if (retry) {
               failures++
@@ -142,7 +165,7 @@ export function useBatchTranslation({
 
           let pageMap =
             selectedDocumentIdRef.current === targetDocumentId ? translationsByPageRef.current.get(pageNumber) : undefined
-          if (!pageMap || pageMap.size < allBlocks.length) {
+          if (!task && (!pageMap || pageMap.size < allBlocks.length)) {
             const cachedRows = await window.paperflow
               .getPageTranslations(targetDocumentId, pageNumber)
               .catch(() => [] as TranslatedBlockRecord[])
@@ -159,7 +182,8 @@ export function useBatchTranslation({
           if (stopped()) break
           if (pageMap) loopTranslations.set(pageNumber, pageMap)
 
-          const allCached = allBlocks.every(block =>
+          // 任务可能跨引擎或词库版本。由主进程按签名和公式校验缓存，命中不发网络请求。
+          const allCached = !task && !retry && allBlocks.every(block =>
             isUsableTranslation(pageMap?.get(block.blockId), block.sourceHash, block.sourceText)
           )
           if (!allCached) {
@@ -169,6 +193,7 @@ export function useBatchTranslation({
             try {
               result = await requestPageTranslation({
                 documentId: targetDocumentId,
+                clientRevision,
                 pageNumber,
                 blocks: allBlocks,
                 force: false,
@@ -179,9 +204,11 @@ export function useBatchTranslation({
               if (stopped() || isCancelledTranslation(err)) return
               if (preview) throw err
               recordPageResult(targetDocumentId, pageNumber, { skipReferences, message })
+              task?.settle(pageNumber, 'failed', skippedFromPage !== null, message)
               failures++
               firstError ||= message
               if (!canContinueAfterPageFailure(err)) {
+                task?.stop(message, true)
                 handleTranslationErrorToast(message)
                 firstError = message
                 break
@@ -208,6 +235,7 @@ export function useBatchTranslation({
           }
 
           if (!preview) recordPageResult(targetDocumentId, pageNumber, null)
+          task?.settle(pageNumber, 'done', skippedFromPage !== null)
           if (skippedFromPage !== null) {
             break
           }
@@ -242,6 +270,7 @@ export function useBatchTranslation({
       } catch (err: unknown) {
         if (stopped() || isCancelledTranslation(err)) return
         const message = formatTranslationErrorMessage(err)
+        task?.stop(message)
         handleTranslationErrorToast(message)
         if (selectedDocumentIdRef.current === targetDocumentId) {
           setTranslationError(message)

@@ -1,3 +1,4 @@
+import { DATABASE_VERSION } from '../../src/main/services/database/migrations'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createHash, randomUUID } from 'node:crypto'
 import { copyFile, mkdtemp, mkdir, readFile, readdir, rm, symlink, truncate, writeFile } from 'node:fs/promises'
@@ -128,7 +129,7 @@ describe('文献库持久化与原子导入', () => {
 })
 
 describe('数据库、进度和参数边界', () => {
-  it('首次初始化与重复启动创建核心业务与本地 RAG 表，版本为 9', async () => {
+  it('首次初始化与重复启动创建核心业务、原文检索和本地 RAG 表', async () => {
     database.close()
     database = new LibraryDatabase(filename)
     database.close()
@@ -137,11 +138,11 @@ describe('数据库、进度和参数边界', () => {
     const { default: Database } = await import('better-sqlite3')
     const inspection = new Database(filename, { readonly: true })
     try {
-      expect(inspection.pragma('user_version', { simple: true })).toBe(9)
+      expect(inspection.pragma('user_version', { simple: true })).toBe(DATABASE_VERSION)
       expect(
         inspection
           .prepare(
-            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'document_rag_fts_%' ORDER BY name"
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'document_rag_fts_%' AND name NOT LIKE 'original_pages_fts_%' ORDER BY name"
           )
           .all()
       ).toEqual([
@@ -153,6 +154,8 @@ describe('数据库、进度和参数边界', () => {
         { name: 'document_rag_fts' },
         { name: 'documents' },
         { name: 'folders' },
+        { name: 'original_pages' },
+        { name: 'original_pages_fts' },
         { name: 'reader_state' },
         { name: 'translation_cache' }
       ])

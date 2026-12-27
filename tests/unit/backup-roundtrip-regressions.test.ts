@@ -97,10 +97,10 @@ describe('合成文献的备份往返、旧包兼容和恢复幂等', () => {
     return (await PDFDocument.load(bytes, { throwOnInvalidObject: true, updateMetadata: false })).getPageCount()
   }
 
-  async function addDocument(name: string): Promise<string> {
+  async function addDocument(name: string, pages = 1): Promise<string> {
     const pdf = await PDFDocument.create()
     pdf.setTitle('PaperFlow 原创合成测试 ' + name)
-    pdf.addPage([612, 792])
+    for (let i = 0; i < pages; i++) pdf.addPage([612, 792])
     return (await sourceDocuments.importBuffer(name + '.pdf', await pdf.save())).document.id
   }
 
@@ -173,6 +173,60 @@ describe('合成文献的备份往返、旧包兼容和恢复幂等', () => {
     expect((await targetBackup.importBackupArchive(archive.zipBuffer)).restoredAnnotations).toBe(0)
     expect(target.listAllAnnotations()).toHaveLength(3)
     expect(target.listAllAnnotations().find(annotation => annotation.id === existingId)?.note).toBe('保留目标库本地修改')
+  })
+
+  it('跨页批注保留所有页的定位、整段摘录与 UUID，重建后可整条改色、更新和删除', async () => {
+    const documentId = await addDocument('cross-page', 3)
+    const rect = { x: 12, y: 10, width: 100, height: 12 }
+    const annotation = source.createAnnotation({
+      documentId, pageNumber: 1, quoteText: '合成跨页摘录'.repeat(800), note: '合成跨页笔记',
+      rects: [rect], color: 'yellow', sentenceIds: ['p1'],
+      additionalPages: [2, 3].map(pageNumber => ({
+        pageNumber, sentenceIds: ['p' + pageNumber], rects: [{ ...rect, y: 100 * pageNumber }]
+      }))
+    })
+    const archive = await sourceBackup.exportBackupArchive()
+    expect(archive.annotationCount).toBe(1)
+    expect((await targetBackup.importBackupArchive(archive.zipBuffer)).restoredAnnotations).toBe(1)
+    target.close()
+    target = new LibraryDatabase(join(root, 'target.sqlite'))
+    const doc = target.listDocuments()[0]
+    expect(target.listAnnotations(doc.id)).toEqual([{ ...annotation, documentId: doc.id }])
+    const updated = target.updateAnnotation({ id: annotation.id, note: '统一笔记', color: 'green' })
+    expect(updated).toMatchObject({ additionalPages: annotation.additionalPages, note: '统一笔记', color: 'green' })
+    target.deleteAnnotation(annotation.id)
+    expect(target.listAllAnnotations()).toEqual([])
+  })
+
+  it('无 UUID 的跨页批注按完整定位去重，拒绝越界且不写入部分数据', async () => {
+    const documentId = await addDocument('segments', 2)
+    const rect = { x: 10, y: 20, width: 100, height: 12 }
+    const first = {
+      documentId, pageNumber: 1, quoteText: '合成同文摘录', note: '', rects: [rect],
+      color: 'yellow' as const, sentenceIds: ['p1']
+    }
+    const part = { pageNumber: 2, rects: [rect], sentenceIds: ['p2'] }
+    expect(() => source.createAnnotation({ ...first, additionalPages: [{ ...part, pageNumber: 3 }] })).toThrow('超出')
+    expect(source.listAnnotations(documentId)).toEqual([])
+    expect(source.importAnnotationIfMissing(first)).toBe(true)
+    expect(source.importAnnotationIfMissing({ ...first, additionalPages: [part] })).toBe(true)
+    expect(source.importAnnotationIfMissing({ ...first, additionalPages: [part] })).toBe(false)
+    expect(source.importAnnotationIfMissing({ ...first, additionalPages: [{ ...part, sentenceIds: ['other'] }] })).toBe(true)
+    const archive = await sourceBackup.exportBackupArchive()
+    const entries = readZipBuffer(archive.zipBuffer)
+    const manifest = JSON.parse(entries.get('foliopair-backup.json')!.toString('utf8')) as BackupManifest
+    const multi = manifest.annotations.find(a => a.additionalPages?.length)!
+    function alteredArchive() {
+      entries.set('foliopair-backup.json', Buffer.from(JSON.stringify(manifest)))
+      return createZipBuffer([...entries].map(([name, data]) => ({ name, data })))
+    }
+    multi.additionalPages![0].pageNumber = 3
+    await expect(targetBackup.importBackupArchive(alteredArchive())).rejects.toThrow('页码超出')
+    multi.additionalPages = []
+    await expect(targetBackup.importBackupArchive(alteredArchive())).rejects.toMatchObject({ name: 'ZodError' })
+    expect(target.listDocuments()).toEqual([])
+    source.deleteDocument(documentId)
+    expect(source.listAllAnnotations()).toEqual([])
   })
 
   it('旧包无批注 UUID 时，同页同词的不同定位仍分别还原并可幂等恢复', async () => {

@@ -59,10 +59,21 @@ export interface UpdateFolderInput {
   glossary?: GlossaryEntry[]
   inheritGlobalGlossary?: boolean
 }
-export type LibrarySearchHitSource = 'document' | 'annotation' | 'translation'
-export type LibrarySearchScope = 'content' | 'annotation' | 'translation'
+export interface OriginalIndexState {
+  pageCount: number | null
+  indexedPages: number[]
+  emptyPages: number
+}
+export interface IndexOriginalPagesInput {
+  documentId: string
+  pageCount: number
+  pages: Array<{ pageNumber: number; text: string }>
+}
+export type LibrarySearchHitSource = 'document' | 'annotation' | 'translation' | 'original'
+export type LibrarySearchScope = 'content' | 'annotation' | 'translation' | 'original'
 export interface LibrarySearchHit {
   documentId: string
+  query?: string
   annotationId?: string
   displayTitle: string
   originalFilename: string
@@ -157,6 +168,8 @@ export interface TranslationPageContext {
 }
 
 export interface TranslatePageInput {
+  /** 发起翻译时的设置版本，仅用于识别过期的进度消息。 */
+  clientRevision?: number
   documentId: string
   pageNumber: number
   blocks: TranslationBlockInput[]
@@ -226,6 +239,7 @@ export interface TranslatePageResult {
 }
 
 export interface TranslationProgressEvent {
+  clientRevision?: number
   documentId: string
   pageNumber: number
   items: TranslatedBlockRecord[]
@@ -308,6 +322,13 @@ export interface AnnotationRect {
   height: number
 }
 
+/** 主记录保存首页定位，后续页共用同一批注、颜色和笔记。 */
+export interface AnnotationPage {
+  pageNumber: number
+  rects: AnnotationRect[]
+  sentenceIds: string[]
+}
+
 export interface AnnotationRecord {
   id: string
   documentId: string
@@ -317,6 +338,7 @@ export interface AnnotationRecord {
   note: string
   rects: AnnotationRect[]
   sentenceIds: string[]
+  additionalPages?: AnnotationPage[]
   createdAt: string
   updatedAt: string
 }
@@ -329,6 +351,7 @@ export interface CreateAnnotationInput {
   note?: string
   rects: AnnotationRect[]
   sentenceIds?: string[]
+  additionalPages?: AnnotationPage[]
 }
 
 export interface UpdateAnnotationInput {
@@ -951,6 +974,8 @@ export interface PaperFlowAPI {
   saveReaderState(state: ReaderState): Promise<void>
   listReaderProgress(): Promise<Record<string, number>>
   searchLibrary(query: string, scope?: LibrarySearchScope): Promise<LibrarySearchHit[]>
+  getOriginalIndex(documentId: string): Promise<OriginalIndexState>
+  indexOriginalPages(input: IndexOriginalPagesInput): Promise<void>
   getTranslationSettings(): Promise<TranslationSettings>
   saveTranslationSettings(input: SaveTranslationSettingsInput): Promise<TranslationSettings>
   getDocumentTranslationScope(documentId: string): Promise<DocumentTranslationScope>
@@ -1060,6 +1085,8 @@ export const CHANNELS = {
   importFolder: 'folder:import-dir',
   getReaderState: 'reader:get', saveReaderState: 'reader:save', listReaderProgress: 'reader:list-progress',
   searchLibrary: 'library:search',
+  getOriginalIndex: 'library:original-index',
+  indexOriginalPages: 'library:index-pages',
   getTranslationSettings: 'translation:get-settings',
   saveTranslationSettings: 'translation:save-settings',
   getDocumentTranslationScope: 'translation:get-scope',

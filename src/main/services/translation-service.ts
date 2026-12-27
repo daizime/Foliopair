@@ -223,6 +223,7 @@ export class TranslationService {
     string,
     {
       documentId?: string
+      sessionKey?: string
       requestId?: string
       kind?: 'translate' | 'chat' | 'test'
       abort: () => void
@@ -335,6 +336,7 @@ export class TranslationService {
       this.credentials.write(config.openai.baseUrl, validated.openai.apiKey)
     }
     this.database.setSetting(SETTINGS_KEY, JSON.stringify(config))
+    this.cancelPageTranslations()
     return this.getSettings()
   }
 
@@ -406,7 +408,7 @@ export class TranslationService {
   private cancelDocumentTasks(documentId: string | undefined, scope: 'translate' | 'all'): void {
     for (const [taskId, task] of this.activeTasks.entries()) {
       if (scope === 'translate' && task.kind !== 'translate') continue
-      if (!documentId || task.documentId === documentId) {
+      if (!documentId || task.documentId === documentId || task.sessionKey === `doc:${documentId}`) {
         this.activeTasks.delete(taskId)
         task.abort()
       }
@@ -541,7 +543,11 @@ export class TranslationService {
         throw new Error(`翻译接口返回异常（HTTP ${response.status}）${hint}`)
       }
 
-      const { text, usage } = await readOpenAiStreamOrJsonWithUsage(response, onDelta)
+      controller.signal.throwIfAborted()
+      const { text, usage } = await readOpenAiStreamOrJsonWithUsage(response, onDelta && ((...args) => {
+        if (!controller.signal.aborted) onDelta(...args)
+      }))
+      controller.signal.throwIfAborted()
       return { output: text, usage }
     } catch (error: unknown) {
       if (signal.aborted) {
@@ -703,6 +709,7 @@ export class TranslationService {
     const controller = new AbortController()
     this.activeTasks.set(taskId, {
       documentId: primaryContext?.documentId,
+      sessionKey: validated.sessionKey,
       requestId: taskId,
       kind: 'chat',
       abort: () => controller.abort()
@@ -823,6 +830,7 @@ export class TranslationService {
         answerText = res.output
       }
 
+      controller.signal.throwIfAborted()
       if (chatUsage || config.provider === 'openai-compatible') {
         this.usageService.recordUsage({
           usage: chatUsage,
@@ -946,6 +954,7 @@ export class TranslationService {
     const controller = new AbortController()
     this.activeTasks.set(taskId, {
       documentId: primaryContext?.documentId,
+      sessionKey: validated.sessionKey,
       requestId: taskId,
       kind: 'chat',
       abort: () => controller.abort()
@@ -1022,6 +1031,7 @@ export class TranslationService {
         promptSpec.systemPrompt,
         streamCb
       )
+      controller.signal.throwIfAborted()
       if (usage || config.provider === 'openai-compatible') {
         this.usageService.recordUsage({
           usage,
@@ -1067,6 +1077,7 @@ export class TranslationService {
         assistantText = formatRelatedPapersMessage(relatedPapers)
       }
 
+      controller.signal.throwIfAborted()
       const verifiedRelatedCount = relatedPapers
         ? relatedPapers.papers.filter(item => item.verificationStatus !== 'unverified').length
         : 0
@@ -1452,6 +1463,7 @@ export class TranslationService {
           if (onProgress) {
             const updatedAt = new Date().toISOString()
             onProgress({
+              ...(validated.clientRevision !== undefined ? { clientRevision: validated.clientRevision } : {}),
               documentId: validated.documentId,
               pageNumber: validated.pageNumber,
               items: completedBatch.map(entry => ({

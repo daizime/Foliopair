@@ -1,3 +1,4 @@
+import { DATABASE_VERSION } from '../../src/main/services/database/migrations'
 import { createHash, randomUUID } from 'node:crypto'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -195,7 +196,7 @@ describe('F03: SQLite v9 混合 RAG、引用可核验解析与三态聚焦导航
     try {
       const inspect = new Database(dbPath, { readonly: true })
       try {
-        expect(inspect.pragma('user_version', { simple: true })).toBe(9)
+        expect(inspect.pragma('user_version', { simple: true })).toBe(DATABASE_VERSION)
       } finally {
         inspect.close()
       }

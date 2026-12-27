@@ -37,8 +37,9 @@ export function useManualTranslation({
     if (!blocks.length) return
     const context = buildPageTranslationContext(layoutsRef.current, pageNumber, translationsByPageRef.current, blockKey)
     setTranslationError(null)
+    const settingsSignal = actions.jobs.settingsSignal
     const outcome = await actions.run({ documentId, pageNumber, blocks, force, ...(context ? { context } : {}) }, blockKey)
-    if (documentIdRef.current !== documentId || outcome.status === 'busy') return
+    if (settingsSignal.aborted || documentIdRef.current !== documentId || outcome.status === 'busy') return
     if (outcome.status === 'completed') {
       setTranslationsByPage(prev => mergePageTranslationRecords(prev, pageNumber, outcome.result.items))
     } else if (outcome.status === 'failed') {

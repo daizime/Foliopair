@@ -8,7 +8,7 @@ import type {
   SaveQuickTranslateSettingsInput
 } from '../../shared/contracts'
 import { quickTranslateRequestSchema, saveQuickTranslateSettingsInputSchema } from '../../shared/schemas'
-import type { LibraryDatabase } from './database'
+import { QUICK_TRANSLATE_CACHE_KEY, type LibraryDatabase } from './database'
 import {
   requestLiteratureResponse,
   validateExternalHttpsUrl,
@@ -23,11 +23,11 @@ import {
 import { resolveEffectiveTranslationScope } from './research-profile'
 
 export const QUICK_TRANSLATE_SETTINGS_KEY = 'quickTranslate.settings.v1'
-export const QUICK_TRANSLATE_CACHE_KEY = 'quickTranslate.cache.v1'
+export { QUICK_TRANSLATE_CACHE_KEY }
 
 const DEFAULT_SETTINGS: SaveQuickTranslateSettingsInput = {
   enabled: true,
-  onlineEnabled: true,
+  onlineEnabled: false,
   preferredSource: 'auto'
 }
 
@@ -185,7 +185,8 @@ function isAllowedBingRedirect(target: URL, allowInsecureTestBase?: string): boo
   return target.protocol === 'https:' && (host === 'bing.com' || host.endsWith('.bing.com'))
 }
 
-async function readBoundedText(response: Response, maxBytes: number): Promise<string> {
+async function readBoundedText(response: Response, maxBytes: number, signal: AbortSignal): Promise<string> {
+  signal.throwIfAborted()
   const reader = response.body?.getReader()
   if (!reader) {
     const text = await response.text()
@@ -196,19 +197,25 @@ async function readBoundedText(response: Response, maxBytes: number): Promise<st
   }
   const chunks: Uint8Array[] = []
   let total = 0
+  const stopReading = (): void => {
+    void reader.cancel().catch(() => {})
+  }
+  signal.addEventListener('abort', stopReading, { once: true })
   try {
     while (true) {
       const { done, value } = await reader.read()
+      signal.throwIfAborted()
       if (done) break
       if (!value) continue
       total += value.byteLength
       if (total > maxBytes) {
-        await reader.cancel().catch(() => {})
+        stopReading()
         throw new Error('外部翻译响应体积超出安全上限。')
       }
       chunks.push(value)
     }
   } finally {
+    signal.removeEventListener('abort', stopReading)
     reader.releaseLock()
   }
   return Buffer.concat(chunks).toString('utf8')
@@ -269,10 +276,11 @@ export class QuickTranslateService {
     const raw = this.database.getSetting(QUICK_TRANSLATE_SETTINGS_KEY)
     if (!raw) return { ...DEFAULT_SETTINGS }
     try {
-      const parsed = JSON.parse(raw) as Partial<SaveQuickTranslateSettingsInput>
+      const parsed = JSON.parse(raw) as Partial<SaveQuickTranslateSettingsInput> & { onlineOptIn?: boolean }
       return {
         enabled: typeof parsed.enabled === 'boolean' ? parsed.enabled : DEFAULT_SETTINGS.enabled,
-        onlineEnabled: typeof parsed.onlineEnabled === 'boolean' ? parsed.onlineEnabled : DEFAULT_SETTINGS.onlineEnabled,
+        // 旧版本默认联网，单独一个 true 不能证明用户主动开启过该选项。
+        onlineEnabled: parsed.onlineOptIn === true && parsed.onlineEnabled === true,
         preferredSource:
           parsed.preferredSource === 'auto' ||
           parsed.preferredSource === 'bing' ||
@@ -298,7 +306,11 @@ export class QuickTranslateService {
 
   saveSettings(input: SaveQuickTranslateSettingsInput): QuickTranslateSettings {
     const validated = saveQuickTranslateSettingsInputSchema.parse(input)
-    this.database.setSetting(QUICK_TRANSLATE_SETTINGS_KEY, JSON.stringify(validated))
+    this.database.setSetting(QUICK_TRANSLATE_SETTINGS_KEY, JSON.stringify({
+      ...validated,
+      onlineOptIn: validated.onlineEnabled
+    }))
+    if (!validated.enabled || !validated.onlineEnabled) this.cancelAll()
     const stats = this.dictionary.getStats()
     return {
       ...validated,
@@ -324,6 +336,13 @@ export class QuickTranslateService {
       controller.abort()
     }
     this.activeControllers.clear()
+  }
+
+  /** 重置文献库时，持久缓存由数据库在同一事务中删除。 */
+  clearCache(): void {
+    this.cancelAll()
+    this.cacheEntries = []
+    this.bingSession = null
   }
 
   private readGlobalTranslationContext(): { targetLanguage: string; glossary: GlossaryEntry[] } {
@@ -452,20 +471,19 @@ export class QuickTranslateService {
     this.saveCache(entries)
   }
 
-  private async fetchWithTimeout(
+  private async request(
     url: URL,
     headers: Record<string, string>,
-    parentSignal: AbortSignal,
+    signal: AbortSignal,
     options?: LiteratureRequestOptions
   ): Promise<Response> {
-    const timeoutController = new AbortController()
-    const timer = setTimeout(() => timeoutController.abort(), PROVIDER_TIMEOUT_MS)
-    const combined = AbortSignal.any([parentSignal, timeoutController.signal])
-    try {
-      return await this.httpRequest(url, headers, combined, this.allowInsecureTestBase, options)
-    } finally {
-      clearTimeout(timer)
+    signal.throwIfAborted()
+    const response = await this.httpRequest(url, headers, signal, this.allowInsecureTestBase, options)
+    if (signal.aborted) {
+      void response.body?.cancel().catch(() => {})
+      signal.throwIfAborted()
     }
+    return response
   }
 
   private async ensureBingSession(signal: AbortSignal, forceRefresh = false): Promise<BingSession> {
@@ -479,7 +497,7 @@ export class QuickTranslateService {
       const cookieHeader = Array.from(cookieJar.entries())
         .map(([k, v]) => `${k}=${v}`)
         .join('; ')
-      const res = await this.fetchWithTimeout(
+      const res = await this.request(
         currentUrl,
         {
           'User-Agent': BROWSER_USER_AGENT,
@@ -507,7 +525,8 @@ export class QuickTranslateService {
         await res.body?.cancel().catch(() => {})
         throw new Error(`Bing 翻译页面初始化失败（HTTP ${res.status}）。`)
       }
-      const html = await readBoundedText(res, MAX_BING_HTML_BYTES)
+      const html = await readBoundedText(res, MAX_BING_HTML_BYTES, signal)
+      signal.throwIfAborted()
       const finalCookie = Array.from(cookieJar.entries())
         .map(([k, v]) => `${k}=${v}`)
         .join('; ')
@@ -539,7 +558,7 @@ export class QuickTranslateService {
         key: session.key,
         tryFetchingGenderDebiasedTranslations: 'true'
       }).toString()
-      const res = await this.fetchWithTimeout(
+      const res = await this.request(
         url,
         {
           'User-Agent': BROWSER_USER_AGENT,
@@ -554,7 +573,7 @@ export class QuickTranslateService {
         await res.body?.cancel().catch(() => {})
         throw new Error(`Bing 翻译接口返回 HTTP ${res.status}。`)
       }
-      const payload = JSON.parse(await readBoundedText(res, MAX_JSON_RESPONSE_BYTES)) as unknown
+      const payload = JSON.parse(await readBoundedText(res, MAX_JSON_RESPONSE_BYTES, signal)) as unknown
       if (Array.isArray(payload)) {
         const first = payload[0] as
           | {
@@ -594,7 +613,7 @@ export class QuickTranslateService {
       const url = new URL(
         `${this.myMemoryBaseUrl}/get?q=${encodeURIComponent(chunk)}&langpair=${encodeURIComponent(`${sourceLang}|${targetLanguage}`)}`
       )
-      const res = await this.fetchWithTimeout(
+      const res = await this.request(
         url,
         {
           'User-Agent': BROWSER_USER_AGENT,
@@ -606,7 +625,7 @@ export class QuickTranslateService {
         await res.body?.cancel().catch(() => {})
         throw new Error(`MyMemory 翻译接口返回 HTTP ${res.status}。`)
       }
-      const data = JSON.parse(await readBoundedText(res, MAX_JSON_RESPONSE_BYTES)) as {
+      const data = JSON.parse(await readBoundedText(res, MAX_JSON_RESPONSE_BYTES, signal)) as {
         responseStatus?: number | string
         responseData?: { translatedText?: string }
       }
@@ -631,7 +650,7 @@ export class QuickTranslateService {
     const url = new URL(
       `${this.googleBaseUrl}/translate_a/single?client=gtx&sl=auto&tl=${encodeURIComponent(targetLanguage)}&dt=t&q=${encodeURIComponent(text)}`
     )
-    const res = await this.fetchWithTimeout(
+    const res = await this.request(
       url,
       {
         'User-Agent': BROWSER_USER_AGENT,
@@ -643,7 +662,7 @@ export class QuickTranslateService {
       await res.body?.cancel().catch(() => {})
       throw new Error(`Google 翻译接口返回 HTTP ${res.status}。`)
     }
-    const data = JSON.parse(await readBoundedText(res, MAX_JSON_RESPONSE_BYTES)) as unknown
+    const data = JSON.parse(await readBoundedText(res, MAX_JSON_RESPONSE_BYTES, signal)) as unknown
     if (!Array.isArray(data) || !Array.isArray(data[0])) {
       throw new Error('Google 翻译返回格式异常。')
     }
@@ -665,11 +684,30 @@ export class QuickTranslateService {
     provider: ConcreteExternalProvider,
     text: string,
     targetLanguage: string,
-    signal: AbortSignal
+    parentSignal: AbortSignal
   ): Promise<{ translatedText: string; detectedLanguage?: string }> {
-    if (provider === 'bing') return this.translateViaBing(text, targetLanguage, signal)
-    if (provider === 'mymemory') return this.translateViaMyMemory(text, targetLanguage, signal)
-    return this.translateViaGoogle(text, targetLanguage, signal)
+    // 整个通道共享一次时限，涵盖会话初始化、重定向、分片和响应体读取。
+    parentSignal.throwIfAborted()
+    const deadline = new AbortController()
+    const timer = setTimeout(() => deadline.abort(), PROVIDER_TIMEOUT_MS)
+    const signal = AbortSignal.any([parentSignal, deadline.signal])
+    let onAbort!: () => void
+    const interrupted = new Promise<never>((_, reject) => {
+      onAbort = () => reject(signal.reason)
+      signal.addEventListener('abort', onAbort, { once: true })
+    })
+    try {
+      const translate = provider === 'bing'
+        ? this.translateViaBing(text, targetLanguage, signal)
+        : provider === 'mymemory'
+          ? this.translateViaMyMemory(text, targetLanguage, signal)
+          : this.translateViaGoogle(text, targetLanguage, signal)
+      // 对不响应 AbortSignal 的传输同样及时结束等待。
+      return await Promise.race([translate, interrupted])
+    } finally {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', onAbort)
+    }
   }
 
   async lookup(input: QuickTranslateRequest): Promise<QuickTranslateResult> {
@@ -757,6 +795,7 @@ export class QuickTranslateService {
         }
         try {
           const response = await this.translateViaProvider(provider, cleanQuery, targetLanguage, controller.signal)
+          controller.signal.throwIfAborted()
           this.writeCacheHit(cacheKey, response.translatedText, provider, response.detectedLanguage)
           const contextMatch =
             validated.mode === 'word'

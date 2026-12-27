@@ -58,6 +58,14 @@ export function useTranslationJobs(
     setFailedByDocument(prev => removeKey(prev, id))
   }, [stop])
 
+  const resetTranslationJobs = useCallback(() => {
+    jobs.resetSettings()
+    setTranslatingPagesByDocId({})
+    setBatchQueuesByDocId({})
+    setPendingBlocks({})
+    setFailedByDocument({})
+  }, [jobs])
+
   useEffect(() => {
     if (!documents) return
     const ids = new Set(documents.map(doc => doc.id))
@@ -67,11 +75,13 @@ export function useTranslationJobs(
   }, [documents, jobs, cancel])
 
   const actions = useMemo<TranslationActions>(() => ({
-    cancel, pendingBlocks,
+    jobs, cancel, pendingBlocks,
     async run(input, blockKey) {
+      const settingsSignal = jobs.settingsSignal
       const outcome = await jobs.runManual(
         input, blockKey, requestPageTranslation, setDocTranslatingPage, setBlockPending
       )
+      if (settingsSignal.aborted) return { status: 'cancelled' }
       const { documentId, pageNumber, force } = input
       if (outcome.status === 'completed') {
         if (blockKey === undefined) recordPageResult(documentId, pageNumber, null)
@@ -87,7 +97,7 @@ export function useTranslationJobs(
   }), [jobs, cancel, pendingBlocks, recordPageResult, setDocTranslatingPage, setBlockPending, onCompleted, onError])
 
   return {
-    jobs, actions, forget, translatingPagesByDocId, batchQueuesByDocId, failedByDocument,
+    jobs, actions, forget, resetTranslationJobs, translatingPagesByDocId, batchQueuesByDocId, failedByDocument,
     setDocTranslatingPage, setDocBatchQueue, recordPageResult
   }
 }

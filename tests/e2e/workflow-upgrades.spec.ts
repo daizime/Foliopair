@@ -231,7 +231,22 @@ test('全量三大工作流优化：后台连续译与分片跳过、手工改�
     const p1Block = page.locator('.translation-page[data-page-number="1"] .translation-overlay-block.is-translated').first()
     await p1Block.scrollIntoViewIfNeeded()
     await p1Block.hover()
-    await p1Block.getByTestId('translation-block-edit-btn').click()
+    const editButton = p1Block.getByTestId('translation-block-edit-btn')
+    await expect(editButton).toBeVisible()
+    // 模拟鼠标从正文斜向移出。首帧按钮仍能接收点击，随后隐藏并让出文字选区。
+    await p1Block.evaluate(block => {
+      const button = block.querySelector<HTMLButtonElement>('.translation-block-edit-btn')!
+      block.addEventListener('pointerleave', () => requestAnimationFrame(() => {
+        const box = button.getBoundingClientRect()
+        const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+        block.setAttribute('data-test-edit-hit', String(button.contains(hit)))
+      }), { once: true })
+    })
+    await page.mouse.move(4, 350)
+    await expect(p1Block).toHaveAttribute('data-test-edit-hit', 'true')
+    await expect(editButton).toBeHidden()
+    await p1Block.hover()
+    await editButton.click()
     await expect(page.getByTestId('translation-block-editor')).toBeVisible()
     await page.getByTestId('translation-block-edit-input').fill('人工精修译文：ScaleStore 分布式存储引擎')
     await page.getByTestId('translation-block-edit-save').click()

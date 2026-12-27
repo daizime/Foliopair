@@ -48,9 +48,14 @@ export function registerIpc(
   }
 
   registerApplication(handle, database, application)
-  registerLibrary(handle, database, documents, translations, webPdf)
-  registerTranslation(handle, getWindow, database, translations, literatureSearch)
+  const ensureLibraryAvailable = registerLibrary(handle, database, documents, translations, webPdf, quickTranslate)
+  // 清空文献库还会等待网页导入和磁盘操作，期间不得重新启动会写回历史或缓存的请求。
+  const handleTranslation: RegisterHandler = (channel, run) => handle(channel, (window, args) => {
+    ensureLibraryAvailable()
+    return run(window, args)
+  })
+  registerTranslation(handleTranslation, getWindow, database, translations, literatureSearch)
   registerLiterature(handle, literatureSearch)
   registerExports(handle, database, backups)
-  registerQuickTranslate(handle, quickTranslate)
+  registerQuickTranslate(handleTranslation, quickTranslate)
 }

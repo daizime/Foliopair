@@ -48,11 +48,11 @@ function makeTarget(overrides: Partial<ViewportBox> = {}): ViewportBox {
   }
 }
 
-function makeSyntheticLayout(): PageLayoutResult {
+function makeSyntheticLayout(pageNumber = 1): PageLayoutResult {
   const s1Rect = { x: 54, y: 650, width: 180, height: 14 }
   const s2Rect = { x: 54, y: 620, width: 190, height: 14 }
   return {
-    pageNumber: 1,
+    pageNumber,
     naturalWidth: 612,
     naturalHeight: 792,
     columnCount: 2,
@@ -61,8 +61,8 @@ function makeSyntheticLayout(): PageLayoutResult {
     filteredItems: [],
     sentences: [
       {
-        id: 'p1-s1',
-        pageNumber: 1,
+        id: `p${pageNumber}-s1`,
+        pageNumber,
         order: 1,
         blockId: 'b1',
         blockKind: 'paragraph',
@@ -76,8 +76,8 @@ function makeSyntheticLayout(): PageLayoutResult {
         crossColumn: false
       },
       {
-        id: 'p1-s2',
-        pageNumber: 1,
+        id: `p${pageNumber}-s2`,
+        pageNumber,
         order: 2,
         blockId: 'b1',
         blockKind: 'paragraph',
@@ -94,7 +94,7 @@ function makeSyntheticLayout(): PageLayoutResult {
     blocks: [
       {
         id: 'b1',
-        pageNumber: 1,
+        pageNumber,
         order: 1,
         kind: 'paragraph',
         columnIndex: 1,
@@ -104,8 +104,8 @@ function makeSyntheticLayout(): PageLayoutResult {
         displayBounds: { x: 54, y: 128, width: 190, height: 44 },
         sentences: [
           {
-            id: 'p1-s1',
-            pageNumber: 1,
+            id: `p${pageNumber}-s1`,
+            pageNumber,
             order: 1,
             blockId: 'b1',
             blockKind: 'paragraph',
@@ -119,8 +119,8 @@ function makeSyntheticLayout(): PageLayoutResult {
             crossColumn: false
           },
           {
-            id: 'p1-s2',
-            pageNumber: 1,
+            id: `p${pageNumber}-s2`,
+            pageNumber,
             order: 2,
             blockId: 'b1',
             blockKind: 'paragraph',
@@ -505,6 +505,98 @@ describe('sentence-centering: pure geometry and pane coordination', () => {
     expect(f1.scale).toBeCloseTo(1, 6)
     expect(f1.tx).toBeCloseTo(0, 6)
     expect(f1.ty).toBeCloseTo(0, 6)
+  })
+})
+
+describe('跨页选区（合成布局）', () => {
+  const first = { pageNumber: 1, rect: { x: 60, y: 622, width: 80, height: 10 } }
+  const last = { pageNumber: 2, rect: { x: 60, y: 652, width: 85, height: 10 } }
+  const layouts = new Map([[1, makeSyntheticLayout()], [2, makeSyntheticLayout(2)]])
+  const secondPage = { pageNumber: 2, sentenceIds: ['p2-s1'], rects: [last.rect] }
+  const selectedText = 'Second synthetic sentence.\nFirst synthetic sentence.'
+
+  test.each([false, true])('原文按页码选定首页与保留精确框，逆序上报=%s', reverse => {
+    const regions = reverse ? [last, first] : [first, last]
+    const event = { type: 'selection' as const, regions, selectedText }
+    const drag = reduceLeftSourceInteract(null, { ...event, commit: false }, layouts, () => 1)
+    if (drag.kind !== 'set') throw new Error('expected drag selection')
+    expect(drag.link.focusToken).toBeUndefined()
+    const release = reduceLeftSourceInteract(drag.link, event, layouts, () => 2)
+    if (release.kind !== 'set') throw new Error('expected committed selection')
+    expect(release.link).toMatchObject({
+      pageNumber: 1,
+      sentenceIds: ['p1-s2'],
+      sourceRects: [first.rect],
+      additionalPages: [secondPage],
+      selectedText: 'Second synthetic sentence. First synthetic sentence.',
+      focusToken: 2
+    })
+    expect(reduceLeftSourceInteract(release.link, event, layouts).kind).toBe('unchanged')
+    const extended = { ...last, rect: { ...last.rect, width: 95 } }
+    expect(reduceLeftSourceInteract(release.link, { ...event, regions: [first, extended] }, layouts).kind).toBe('set')
+  })
+
+  test('首尾页暂未分析时仍保留完整摘录和矩形，忽略空框', () => {
+    const third = { ...last, pageNumber: 3 }
+    const empty = { pageNumber: 4, rect: { ...last.rect, width: 0 } }
+    const longText = 'a'.repeat(5000) + '\n尾段'
+    const selection = reduceLeftSourceInteract(null, {
+      type: 'selection', regions: [third, first, empty, last], selectedText: longText
+    }, new Map([[2, makeSyntheticLayout(2)]]))
+    if (selection.kind !== 'set') throw new Error('expected multi-page selection')
+    expect(selection.link.pageNumber).toBe(1)
+    expect(selection.link.sourceRects).toEqual([first.rect])
+    expect(selection.link.sentenceIds).toEqual([])
+    expect(selection.link.additionalPages).toEqual([secondPage, { pageNumber: 3, rects: [third.rect], sentenceIds: [] }])
+    expect(selection.link.selectedText).toBe('a'.repeat(5000) + ' 尾段')
+    const single = reduceLeftSourceInteract(selection.link, {
+      type: 'selection', regions: [first], selectedText: longText
+    }, layouts)
+    if (single.kind !== 'set') throw new Error('expected single-page selection')
+    expect(single.link.selectedText).toHaveLength(4001)
+    expect(single.link).not.toHaveProperty('additionalPages')
+  })
+
+  test('超过页数上限时保留第 65 页，供批注入口提示分段', () => {
+    const regions = Array.from({ length: 80 }, (_, index) => ({ ...first, pageNumber: 80 - index }))
+    const selection = reduceLeftSourceInteract(null, { type: 'selection', regions, selectedText }, layouts)
+    if (selection.kind !== 'set') throw new Error('expected multi-page selection')
+    expect(selection.link.pageNumber).toBe(1)
+    expect(selection.link.additionalPages).toHaveLength(64)
+    expect(selection.link.additionalPages?.at(-1)?.pageNumber).toBe(65)
+  })
+
+  test('密集公式超过 200 框时保留溢出标志，避免存入只覆盖部分字符的批注', () => {
+    const dense = Array.from({ length: 205 }, (_, x) => ({ pageNumber: 2, rect: { ...last.rect, x } }))
+    const result = reduceLeftSourceInteract(null, {
+      type: 'selection', regions: [first, ...dense], selectedText
+    }, new Map())
+    if (result.kind !== 'set') throw new Error('expected selection')
+    expect(result.link.additionalPages?.[0].rects).toHaveLength(201)
+  })
+
+  test('跨页超长内容保留一位溢出标志，供批注入口提示分段', () => {
+    const selection = reduceLeftSourceInteract(null, {
+      type: 'selection', regions: [first, last], selectedText: '字'.repeat(65000)
+    }, layouts)
+    if (selection.kind !== 'set') throw new Error('expected multi-page selection')
+    expect(selection.link.selectedText).toHaveLength(64001)
+  })
+
+  test('译文保留附加页，只有次页的句 ID 或框改变时也更新选区', () => {
+    const input = {
+      pageNumber: 1, sourceRects: [first.rect], sentenceIds: ['p1-s2'], blockKeys: ['b1'],
+      selectedText, additionalPages: [secondPage]
+    }
+    const selection = reduceRightSentenceSelect(null, input)
+    if (selection.kind !== 'set') throw new Error('expected translated selection')
+    expect(selection.link.additionalPages).toBe(input.additionalPages)
+    expect(reduceRightSentenceSelect(selection.link, input).kind).toBe('unchanged')
+    for (const change of [{ sentenceIds: ['p2-s2'] }, { rects: [first.rect] }]) {
+      expect(reduceRightSentenceSelect(selection.link, {
+        ...input, additionalPages: [{ ...secondPage, ...change }]
+      }).kind).toBe('set')
+    }
   })
 })
 

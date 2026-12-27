@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { createTestData, importFixture, launchApp } from './helpers'
 import layoutManifest from '../fixtures/verification/layout-analysis/manifest.json'
 
@@ -259,7 +260,21 @@ test('方案三固定顶栏防抖动、连续译、单段重译、术语表、�
 
     await page.getByRole('button', { name: 'AI 解释选中内容', exact: true }).click()
     await expect(page.locator('.study-explain-card__answer')).toContainText('确定性版面流水线对齐', { timeout: 10000 })
-    await page.getByRole('button', { name: '存为笔记', exact: true }).click()
+    // 只在本用例独立的合成库中注入一次写失败，验证跨 IPC 的真实返回和重试。
+    const saveNote = page.getByRole('button', { name: '存为笔记', exact: true })
+    const isolatedDb = new DatabaseSync(join(dataDir, 'foliopair.sqlite'))
+    try {
+      isolatedDb.exec("CREATE TRIGGER synthetic_write_error BEFORE INSERT ON annotations BEGIN SELECT RAISE(ABORT, 'synthetic write failure'); END")
+      await saveNote.click()
+      await expect(page.locator('.study-explain-card').getByRole('alert')).toContainText('保存批注失败')
+      await expect(page.getByRole('button', { name: '已存为批注' })).toHaveCount(0)
+      isolatedDb.exec('DROP TRIGGER synthetic_write_error')
+    } finally {
+      isolatedDb.close()
+    }
+    await saveNote.click()
+    await expect(page.getByRole('button', { name: '已存为批注', exact: true })).toBeVisible()
+    await expect(page.locator('.study-explain-card').getByRole('alert')).toHaveCount(0)
     await expect(page.getByRole('button', { name: '批注与笔记', exact: true })).toContainText('批注 (1)')
     await expect(page.locator('.pdf-page[data-page-number="1"] .pdf-annotation-highlight--blue').first()).toBeVisible()
 

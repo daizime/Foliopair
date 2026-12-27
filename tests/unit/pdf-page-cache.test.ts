@@ -1,10 +1,15 @@
 import { expect, test, vi } from 'vitest'
-import { buildPageTextIndex, PdfSearchService } from '../../src/renderer/src/features/reader/pdf-search'
+import { buildPageTextIndex, findMatchesInText, PdfSearchService } from '../../src/renderer/src/features/reader/pdf-search'
 import { analyzePdfPage } from '../../src/renderer/src/features/reader/page-analysis'
 import type { PDFDocumentProxy } from '../../src/renderer/src/features/reader/pdf-engine'
 
 // 合成文字与 PDF 页代理，覆盖缓存、并发、失败清理。真实 PDF 渲染由 Electron 测试验证。
 const options = { caseSensitive: true }
+test('合成含空字符的索引命中映射回文字层原始范围', () => {
+  const text = 'xx Syn\0thetic \0\n sample.'
+  const [match] = findMatchesInText(text, 'Synthetic sample', 1, options)
+  expect(text.slice(match.startOffset, match.endOffset)).toBe(text.slice(3, -1))
+})
 test('已渲染页复用 UTF-16 索引，跨行命中保留原始偏移，空白页也不重复提取', async () => {
   const getPage = vi.fn()
   const search = new PdfSearchService({ numPages: 2, getPage })
@@ -61,4 +66,18 @@ test('版面分析按 PDF 实例和页码合并在途请求，失败后释放页
   await Promise.all([b, c])
   expect(page.getTextContent).toHaveBeenCalledTimes(3)
   expect(cleanup).toHaveBeenCalledTimes(3)
+})
+test('合成库内跳转优先呈现目标页，完整搜索顺序不变，目标页只提取一次', async () => {
+  const getPage = vi.fn(async (number: number) => ({
+    getTextContent: async () => ({ items: [{ str: 'Sample ' + number }] })
+  }))
+  const search = new PdfSearchService({ numPages: 3, getPage }, 1)
+  const updates: number[][] = []
+  const results = await search.search('sample', { caseSensitive: false }, {
+    previewPage: 3, yieldEvery: 1,
+    onProgress: matches => updates.push(matches.map(item => item.pageNumber))
+  })
+  expect(updates).toEqual([[3], [1, 2, 3]])
+  expect(results.map(item => item.pageNumber)).toEqual([1, 2, 3])
+  expect(getPage.mock.calls.flat()).toEqual([3, 1, 2])
 })

@@ -1,3 +1,4 @@
+import { DATABASE_VERSION } from '../../src/main/services/database/migrations'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -176,7 +177,7 @@ describe('科研画像本地持久化、术语合并、提示词注入与备份�
 
     const rawInspect = new Database(dbPath, { readonly: true })
     try {
-      expect(rawInspect.pragma('user_version', { simple: true })).toBe(9)
+      expect(rawInspect.pragma('user_version', { simple: true })).toBe(DATABASE_VERSION)
     } finally {
       rawInspect.close()
     }

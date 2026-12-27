@@ -1,3 +1,7 @@
+import { useStudyContexts } from './features/study/useStudyContexts'
+import { annotationsByPage } from '../../shared/annotation-pages'
+import { useShortcuts } from './features/study/useShortcuts'
+import { selectContextPanes } from './features/study/context-panes'
 import { useWorkspacePanes, PRIMARY_PANE_ID, hasDraggedFiles } from './features/workspace/useWorkspacePanes'
 import { useLibraryWidth, MIN_LIBRARY_WIDTH_PX, MAX_LIBRARY_WIDTH_PX, DEFAULT_LIBRARY_WIDTH_PX } from './features/workspace/useLibraryWidth'
 import {
@@ -13,15 +17,12 @@ import {
 } from 'react'
 import { isLikelyMessyAcademicFilename, type FirstPageCitationSource } from '../../shared/citation'
 import type {
-  AiChatContextDocument,
   AiChatScope,
   AiMessageCitation,
   AnnotationColor,
   AnnotationRecord,
-  DetectedLocalAiClient,
   DocumentRecord,
   DocumentTranslationScope,
-  EmbeddedWebTabState,
   ExplainMode,
   ExportFolderPdfsInput,
   ExportTranslationPage,
@@ -42,11 +43,6 @@ import { ResearchOnboardingModal } from './features/onboarding/ResearchOnboardin
 import { AiChatWidget, type AiChatDockMetrics, type AiChatDockMode } from './features/study/AiChatWidget'
 import { executeCitationFocus } from './features/study/citation-focus'
 import { createDocumentRagIndexer } from './features/study/rag-indexer'
-import {
-  assembleSkillExcerpt,
-  selectBalancedSkillPages,
-  type SkillSamplingOptions
-} from './features/study/skill-context'
 import {
   PaneExpandIcon,
   PaneOutlineIcon,
@@ -70,11 +66,13 @@ import {
   formatHeaderEnginePill,
   type UsageToastState
 } from './features/translation/usage-format'
+import { useTranslationPreview } from './features/translation/useTranslationPreview'
 import { useBatchTranslation } from './features/translation/useBatchTranslation'
+import { useTranslationTasks } from './features/translation/useTranslationTasks'
+import { TranslationTaskCenter } from './features/translation/TranslationTaskCenter'
 import {
   SelectionCompanionBar,
   type ExplainCardState,
-  type ReferencePeekState,
   type SelectionCompanionState
 } from './features/study/SelectionCompanionBar'
 import { QuickTranslatePopover, type QuickTranslateContainerBounds } from './features/study/QuickTranslatePopover'
@@ -83,30 +81,16 @@ import { AnnotationsDrawer } from './features/study/AnnotationsDrawer'
 import { CitationModal } from './features/study/CitationModal'
 import { ShortcutSettings } from './features/study/ShortcutSettings'
 import {
-  CUSTOM_SHORTCUTS_STORAGE_KEY,
-  findShortcutConflict,
-  loadStoredShortcuts,
-  matchesShortcutEvent,
-  mergeShortcuts,
-  resetShortcut,
-  saveStoredShortcuts,
-  type ShortcutActionId,
-  type ShortcutOverrides
+  matchesShortcutEvent
 } from './features/study/shortcuts'
-import {
-  extractReferenceTargets,
-  findReferenceMatchInPages,
-  type ReferencePeekMatch,
-  type ReferencePageSource,
-  type ReferenceTarget
-} from './features/study/reference-peek'
+import { getBlockPlainText, useReferencePeek, useReferencePeekState } from './features/study/useReferencePeek'
 import './assets/themes.css'
 import {
   hitTestPageSentence,
   matchSelectionRegionsToSentences
 } from './features/translation/sentence-alignment'
-import { buildPageTranslationContext } from './features/translation/translation-context'
 import { formatTranslationErrorMessage } from './features/translation/translation-error'
+import { buildExplanationNote, captureExplanation } from './features/study/explanation-note'
 import {
   buildPageTranslationInputs,
   buildSingleBlockTranslationInput,
@@ -127,6 +111,7 @@ import {
   scheduleFocusAndCenterActiveSentence
 } from './features/translation/sentence-centering'
 import { WorkspaceHeader, type ReadingTheme } from './features/workspace/WorkspaceHeader'
+import { ImmersiveBar } from './features/workspace/ImmersiveBar'
 import { ApplicationSettings, type ApplicationSettingsSection } from './features/workspace/ApplicationSettings'
 import { ApplicationUpdateSettings, useApplicationUpdate } from './features/workspace/ApplicationUpdate'
 import { EmptyReaderStage } from './features/workspace/EmptyReaderStage'
@@ -134,7 +119,6 @@ import { EmbeddedWebPane } from './features/workspace/EmbeddedWebPane'
 import { WorkspaceTabsBar, type ReaderViewMode } from './features/workspace/WorkspaceTabsBar'
 import { UsageToastLayer } from './features/workspace/UsageToastLayer'
 import {
-  classifyPdfLanguageFromText,
   isTranslationEngineConfigured,
   loadStoredDocViewModes,
   resolveDocumentViewMode,
@@ -143,20 +127,11 @@ import {
 import { useDualScrollSync } from './features/translation/useDualScrollSync'
 import { matchesFormulaPlaceholders } from '../../shared/formula-placeholders'
 import { LibraryPanel } from './features/library/LibraryPanel'
-import {
-  derivePendingItemTitle,
-  findMatchingPendingWebImport,
-  loadPersistedPendingWebImports,
-  savePersistedPendingWebImports,
-  type PendingWebImportItem
-} from './features/library/pending-web-imports'
-import { WebPdfModal, type WebPdfOpenOutcome } from './features/library/WebPdfModal'
-import {
-  extractAcademicUrlFromText,
-  extractDroppedWebUrl,
-  hasDraggedWebUrl
-} from './features/library/web-url-detect'
+import { WebPdfModal } from './features/library/WebPdfModal'
+import { extractDroppedWebUrl, hasDraggedWebUrl } from './features/library/web-url-detect'
+import { useWebImports, useWebTabs } from './features/library/useWebImports'
 import { useLibrary } from './features/library/useLibrary'
+import { useOriginalIndex } from './features/library/useOriginalIndex'
 import { ReaderToolbar } from './features/reader/ReaderToolbar'
 import {
   computeStableTranslationBlockKey,
@@ -168,17 +143,18 @@ import { createBackgroundPdf } from './features/translation/background-pdf'
 import { useTranslationJobs } from './features/translation/useTranslationJobs'
 import { useManualTranslation } from './features/translation/useManualTranslation'
 import { scoreOutlineHeadingMatch, type PdfOutlineItem } from './features/reader/pdf-outline'
-import {
-  PdfViewer,
-  type LeftSourceHoverEvent,
-  type LeftSourceInteractEvent,
-  type PageBackdropSnapshot,
-  type ReaderMirrorState,
-  type ReaderToolbarActions
+import { LazyPdfViewer as PdfViewer } from './features/reader/LazyPdfViewer'
+// 标签、内嵌网页和分栏容器在打开首篇 PDF 前也需要布局，文字层样式仍按需加载。
+import './features/reader/reader.css'
+import type {
+  LeftSourceHoverEvent,
+  LeftSourceInteractEvent,
+  PageBackdropSnapshot,
+  ReaderMirrorState,
+  ReaderToolbarActions
 } from './features/reader/PdfViewer'
 
 const THEME_STORAGE_KEY = 'paperflow:theme'
-const PREFETCH_NEXT_PAGE_STORAGE_KEY = 'paperflow:prefetch-next-page'
 const DOC_VIEW_MODES_STORAGE_KEY = 'paperflow:doc-view-modes'
 const EMPTY_ANNOTATIONS_BY_PAGE: ReadonlyMap<number, readonly AnnotationRecord[]> = new Map()
 const EMPTY_STRING_SET: ReadonlySet<string> = new Set()
@@ -206,19 +182,11 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return target instanceof HTMLElement && target.isContentEditable
 }
 
-/** 提取版面块的原始可读纯文本（不含翻译阶段专用的 ⟪M1⟫ 公式占位符），用于题注速览、复制、目录匹配与 AI 上下文。 */
-function getBlockPlainText(block: PageLayoutResult['blocks'][number]): string {
-  return block.sentences
-    .map(sentence => sentence.text)
-    .join(' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-}
-
 export default function App(): React.JSX.Element {
   const [ragIndexer] = useState(createDocumentRagIndexer)
   const library = useLibrary(ragIndexer.forgetDocument)
   const { writes } = library
+  const originalIndex = useOriginalIndex(library.documents, writes)
   const { loading: libraryLoading, loadError: libraryLoadError, reportNotice: reportLibraryNotice } = library
   const confirmedLibraryLoad = useRef(false)
   useEffect(() => {
@@ -230,7 +198,8 @@ export default function App(): React.JSX.Element {
   }, [libraryLoading, libraryLoadError, reportLibraryNotice])
   const [dropKind, setDropKind] = useState<'files' | 'url' | null>(null)
   const dropActive = dropKind !== null
-  const [libraryCollapsed, setLibraryCollapsed] = useState(false)
+  const [libraryHidden, setLibraryCollapsed] = useState(false)
+  const [immersiveDocument, setImmersiveDocument] = useState<string | null>(null)
   const {
     libraryWidthPx, setLibraryWidthPx, handleLibraryResizerPointerDown, handleLibraryResizerPointerMove, handleLibraryResizerPointerUp
   } = useLibraryWidth()
@@ -252,13 +221,6 @@ export default function App(): React.JSX.Element {
   const [batchSkipReferences, setBatchSkipReferences] = useState(true)
   const [translationExportOpen, setTranslationExportOpen] = useState(false)
   const [exportingTranslation, setExportingTranslation] = useState(false)
-  const [prefetchNextPage, setPrefetchNextPage] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem(PREFETCH_NEXT_PAGE_STORAGE_KEY) === 'true'
-    } catch {
-      return false
-    }
-  })
   const [translationError, setTranslationError] = useState<string | null>(null)
   const [translationSettings, setTranslationSettings] = useState<TranslationSettings | null>(null)
   const [providerBalance, setProviderBalance] = useState<ProviderBalanceSnapshot | null>(null)
@@ -269,51 +231,9 @@ export default function App(): React.JSX.Element {
   const [exportIncludeNotes, setExportIncludeNotes] = useState(true)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [settingsFocusSection, setSettingsFocusSection] = useState<'default' | 'usage'>('default')
-  const [webPdfModal, setWebPdfModal] = useState<{
-    open: boolean
-    initialUrl?: string
-  }>({ open: false })
   const [appSettingsSection, setAppSettingsSection] = useState<ApplicationSettingsSection | null>(null)
   const appUpdate = useApplicationUpdate()
-  const [shortcutOverrides, setShortcutOverrides] = useState<ShortcutOverrides>(() =>
-    loadStoredShortcuts(typeof localStorage !== 'undefined' ? localStorage : null, CUSTOM_SHORTCUTS_STORAGE_KEY)
-  )
-  const shortcuts = useMemo(() => mergeShortcuts(shortcutOverrides), [shortcutOverrides])
-  const handleUpdateShortcut = useCallback((actionId: ShortcutActionId, combo: string): void => {
-    setShortcutOverrides(prev => {
-      if (findShortcutConflict(mergeShortcuts(prev), actionId, combo)) return prev
-      const next: ShortcutOverrides = { ...prev, [actionId]: combo }
-      saveStoredShortcuts(typeof localStorage !== 'undefined' ? localStorage : null, next, CUSTOM_SHORTCUTS_STORAGE_KEY)
-      return next
-    })
-  }, [])
-  const handleSwapShortcuts = useCallback(
-    (actionA: ShortcutActionId, actionB: ShortcutActionId): void => {
-      setShortcutOverrides(prev => {
-        const currentMap = mergeShortcuts(prev)
-        const next: ShortcutOverrides = {
-          ...prev,
-          [actionA]: currentMap[actionB],
-          [actionB]: currentMap[actionA]
-        }
-        saveStoredShortcuts(typeof localStorage !== 'undefined' ? localStorage : null, next, CUSTOM_SHORTCUTS_STORAGE_KEY)
-        return next
-      })
-    },
-    []
-  )
-  const handleResetShortcut = useCallback((actionId: ShortcutActionId): void => {
-    setShortcutOverrides(prev => {
-      if (!(actionId in prev)) return prev
-      const next = resetShortcut(prev, actionId)
-      saveStoredShortcuts(typeof localStorage !== 'undefined' ? localStorage : null, next, CUSTOM_SHORTCUTS_STORAGE_KEY)
-      return next
-    })
-  }, [])
-  const handleResetAllShortcuts = useCallback((): void => {
-    setShortcutOverrides({})
-    saveStoredShortcuts(typeof localStorage !== 'undefined' ? localStorage : null, {}, CUSTOM_SHORTCUTS_STORAGE_KEY)
-  }, [])
+  const { shortcuts, handleUpdateShortcut, handleSwapShortcuts, handleResetShortcut, handleResetAllShortcuts } = useShortcuts()
   const [citationOpen, setCitationOpen] = useState(false)
   const [researchProfile, setResearchProfile] = useState<ResearchProfile | null>(null)
   const [onboardingReady, setOnboardingReady] = useState(false)
@@ -338,7 +258,7 @@ export default function App(): React.JSX.Element {
   const expectEditingSyncPaneRef = useRef<string | null>(null)
   const [dualSplitRatio, setDualSplitRatio] = useState<number | null>(null)
   const [translationRevision, setTranslationRevision] = useState(0)
-  const [aiChatOpen, setAiChatOpen] = useState(false)
+  const [chatRequested, setAiChatOpen] = useState(false)
   const [aiChatDockMode, setAiChatDockMode] = useState<AiChatDockMode>('floating')
   const [aiDockMetrics, setAiDockMetrics] = useState<AiChatDockMetrics>({
     open: false,
@@ -348,54 +268,17 @@ export default function App(): React.JSX.Element {
     hasModalOverlay: false
   })
   const autoDockedForWebTabRef = useRef(false)
-  const [webTabs, setWebTabs] = useState<EmbeddedWebTabState[]>([])
-  const [activeWebTabId, setActiveWebTabId] = useState<string | null>(null)
-  const [pendingWebImports, setPendingWebImports] = useState<PendingWebImportItem[]>(() =>
-    loadPersistedPendingWebImports(typeof localStorage !== 'undefined' ? localStorage : null)
-  )
-  const [recentlyImportedDocId, setRecentlyImportedDocId] = useState<string | null>(null)
-  const [libraryNoticeAction, setLibraryNoticeAction] = useState<{ label: string; onClick(): void } | null>(null)
-  const recentImportTimerRef = useRef<number | null>(null)
-  const pendingWebImportsRef = useRef(pendingWebImports)
-  pendingWebImportsRef.current = pendingWebImports
-  const webTabsRef = useRef(webTabs)
-  webTabsRef.current = webTabs
-
-  const markRecentlyImported = useCallback((docId: string): void => {
-    setRecentlyImportedDocId(docId)
-    if (recentImportTimerRef.current !== null) {
-      window.clearTimeout(recentImportTimerRef.current)
-    }
-    recentImportTimerRef.current = window.setTimeout(() => {
-      recentImportTimerRef.current = null
-      setRecentlyImportedDocId(curr => (curr === docId ? null : curr))
-    }, 8000)
-  }, [])
-
-  useEffect(() => {
-    return () => {
-      if (recentImportTimerRef.current !== null) {
-        window.clearTimeout(recentImportTimerRef.current)
-      }
-    }
-  }, [])
-
-  useEffect(() => {
-    savePersistedPendingWebImports(
-      typeof localStorage !== 'undefined' ? localStorage : null,
-      pendingWebImports
-    )
-  }, [pendingWebImports])
+  const tabs = useWebTabs()
+  const { webTabs, activeWebTabId, setActiveWebTabId, pendingWebImports, leaveWebTab, closeWebTabs } = tabs
   const [aiChatDrawerExpanded, setAiChatDrawerExpanded] = useState(true)
   const [aiChatPendingQuote, setAiChatPendingQuote] = useState<string | null>(null)
   const [annotationsByDocId, setAnnotationsByDocId] = useState<Map<string, AnnotationRecord[]>>(() => new Map())
   const [secondarySelection, setSecondarySelection] = useState<PaneSelectionSnapshot | null>(null)
-  const [annotationsOpen, setAnnotationsOpen] = useState(false)
+  const [annotationsRequested, setAnnotationsOpen] = useState(false)
   const [savingAnnotation, setSavingAnnotation] = useState(false)
   const [explainState, setExplainState] = useState<ExplainCardState | null>(null)
-  const [peekState, setPeekState] = useState<ReferencePeekState | null>(null)
-  const [peekPinned, setPeekPinned] = useState(false)
-  const [returnTarget, setReturnTarget] = useState<{ paneId: string; pageNumber: number } | null>(null)
+  const referencePeek = useReferencePeekState()
+  const { peekState, peekPinned, setPeekPinned, returnTarget, peekPaneIdRef, dismissPeek, closePeek, resetPeek } = referencePeek
   const [theme, setTheme] = useState<ReadingTheme>(() => {
     const saved = localStorage.getItem(THEME_STORAGE_KEY)
     return saved === 'sepia' || saved === 'dark' ? saved : 'light'
@@ -445,18 +328,9 @@ export default function App(): React.JSX.Element {
   const paneExtractTextRefs = useRef<Map<string, MutableRefObject<((pageNumber: number) => Promise<string | null>) | null>>>(new Map())
   const paneStudyHandlesRef = useRef<Map<string, PaneStudyHandle>>(new Map())
   const loadedAnnotationDocsRef = useRef<Set<string>>(new Set())
-  const peekPaneIdRef = useRef<string | null>(null)
   const prefetchedPagesRef = useRef<Set<string>>(new Set())
   const explainRequestIdRef = useRef(0)
-  const peekRequestIdRef = useRef(0)
   const [pendingHit, setPendingHit] = useState<LibrarySearchHit | null>(null)
-  const explainAnchorRef = useRef<{
-    paneId: string
-    documentId: string
-    pageNumber: number
-    rects: PageRect[]
-    sentenceIds: string[]
-  } | null>(null)
   const readerPanelRef = useRef<HTMLElement | null>(null)
   const workspaceRef = useRef<HTMLElement | null>(null)
   const backdropMapRef = useRef<Map<number, PageBackdropSnapshot>>(new Map())
@@ -471,6 +345,14 @@ export default function App(): React.JSX.Element {
   translationsByPageRef.current = translationsByPage
 
   const selectedDocumentId = library.selected?.id ?? null
+  // 临时隐藏面板，不改动用户的宽度、收起状态、分栏布局和阅读视图。
+  const immersive = Boolean(immersiveDocument && immersiveDocument === selectedDocumentId && !activeWebTabId)
+  const libraryCollapsed = immersive || libraryHidden
+  const aiChatOpen = !immersive && chatRequested
+  const annotationsOpen = !immersive && annotationsRequested
+  useEffect(() => {
+    if (!immersive && immersiveDocument) setImmersiveDocument(null)
+  }, [immersive, immersiveDocument])
   const selectedDocumentIdRef = useRef<string | null>(selectedDocumentId)
   selectedDocumentIdRef.current = selectedDocumentId
   const viewMode: ReaderViewMode = resolveDocumentViewMode(docViewModes, selectedDocumentId)
@@ -506,15 +388,6 @@ export default function App(): React.JSX.Element {
     },
     [persistDocViewMode]
   )
-
-  const handlePrefetchNextPageChange = useCallback((enabled: boolean): void => {
-    setPrefetchNextPage(enabled)
-    try {
-      localStorage.setItem(PREFETCH_NEXT_PAGE_STORAGE_KEY, enabled ? 'true' : 'false')
-    } catch {
-      // 忽略存储配额限制
-    }
-  }, [])
 
   useEffect(() => {
     if (!batchOptionsOpen && !translationExportOpen) return
@@ -607,15 +480,11 @@ export default function App(): React.JSX.Element {
 
   const {
     jobs, actions: translationActions, forget: forgetTranslation, translatingPagesByDocId, batchQueuesByDocId,
-    failedByDocument, setDocTranslatingPage, setDocBatchQueue, recordPageResult
+    failedByDocument, setDocTranslatingPage, setDocBatchQueue, recordPageResult, resetTranslationJobs
   } = useTranslationJobs(
     library.loading || library.loadError ? null : library.allDocuments,
     handleTranslationCompleted, handleTranslationErrorToast
   )
-  const translatingPagesByDocIdRef = useRef(translatingPagesByDocId)
-  translatingPagesByDocIdRef.current = translatingPagesByDocId
-  const batchQueuesByDocIdRef = useRef(batchQueuesByDocId)
-  batchQueuesByDocIdRef.current = batchQueuesByDocId
   const translatingPage = selectedDocumentId ? (translatingPagesByDocId[selectedDocumentId] ?? null) : null
   const batchQueue = selectedDocumentId ? (batchQueuesByDocId[selectedDocumentId] ?? null) : null
   const failedPages = selectedDocumentId ? failedByDocument[selectedDocumentId] : undefined
@@ -635,34 +504,18 @@ export default function App(): React.JSX.Element {
     clearOtherSecondarySelections()
     setEditingAnnotation(null)
     setExplainState(null)
-    setPeekState(null)
-    setPeekPinned(false)
-    setReturnTarget(null)
+    resetPeek()
     setBatchOptionsOpen(false)
     setTranslationExportOpen(false)
     setAnnotationsOpen(false)
     setCitationOpen(false)
     setUnconfiguredPrompt(null)
-  }, [clearOtherSecondarySelections])
+  }, [clearOtherSecondarySelections, resetPeek])
 
-  const leaveWebTab = useCallback(() => setActiveWebTabId(null), [])
   const beforeOpenDocument = useCallback(() => {
     setPendingHit(null)
     leaveWebTab()
   }, [leaveWebTab])
-  const closeWebTabs = useCallback(() => {
-    for (const tab of webTabsRef.current) {
-      void window.paperflow.closeWebTab(tab.id).catch(() => {})
-    }
-    setWebTabs([])
-    setActiveWebTabId(null)
-    setPendingWebImports(prev =>
-      prev.map(item =>
-        item.status === 'verifying' ? { ...item, status: 'needs-auth', webTabId: undefined } : item
-      )
-    )
-  }, [])
-
   const {
     openTabs, openTabIds, setOpenTabIds, resolvedPanes, setSplitPanes,
     primaryPane, primaryPaneId, isCompareMode, isCompareModeRef,
@@ -776,7 +629,6 @@ export default function App(): React.JSX.Element {
     if (autoTranslateRequestedDocumentRef.current !== selectedDocumentId) autoTranslateRequestedDocumentRef.current = null
     queriedCachePagesRef.current.clear()
     explainRequestIdRef.current += 1
-    peekRequestIdRef.current += 1
     setRawLayouts(new Map())
     clearAllBackdrops()
     setTranslationsByPage(new Map())
@@ -789,9 +641,7 @@ export default function App(): React.JSX.Element {
     lastCenteredTokenRef.current = null
     setEditingAnnotation(null)
     setExplainState(null)
-    setPeekState(null)
-    setPeekPinned(false)
-    setReturnTarget(null)
+    resetPeek()
     setCitationOpen(false)
     outlineRequestIdRef.current += 1
     citationFocusReqIdRef.current += 1
@@ -800,7 +650,7 @@ export default function App(): React.JSX.Element {
       // 切换 PDF 时保留正在后台执行的连续翻译队列，仅清理当前页渲染底图
       clearAllBackdrops()
     }
-  }, [selectedDocumentId, clearAllBackdrops])
+  }, [selectedDocumentId, clearAllBackdrops, resetPeek])
 
   const openAnnotationDocIds = useMemo(() => {
     const ids = new Set<string>()
@@ -924,10 +774,10 @@ export default function App(): React.JSX.Element {
 
   useEffect(() => {
     return window.paperflow.onTranslationProgress(event => {
-      if (selectedDocumentIdRef.current !== event.documentId || event.items.length === 0) return
+      if (!jobs.acceptProgress(event) || selectedDocumentIdRef.current !== event.documentId || event.items.length === 0) return
       setTranslationsByPage(prev => mergePageTranslationRecords(prev, event.pageNumber, event.items))
     })
-  }, [])
+  }, [jobs])
 
   const layouts = useMemo(() => refineDocumentHeadersFooters(rawLayouts), [rawLayouts])
   layoutsRef.current = layouts
@@ -962,14 +812,25 @@ export default function App(): React.JSX.Element {
   }, [])
 
   const loadPageCache = useCallback(async (documentId: string, pageNumber: number): Promise<void> => {
+    const settingsSignal = jobs.settingsSignal
     try {
       const records = await window.paperflow.getPageTranslations(documentId, pageNumber)
-      if (selectedDocumentIdRef.current !== documentId || records.length === 0) return
+      if (settingsSignal.aborted || selectedDocumentIdRef.current !== documentId || records.length === 0) return
       setTranslationsByPage(prev => mergePageTranslationRecords(prev, pageNumber, records))
     } catch {
       // 忽略页面切换瞬间的缓存读取错误
     }
-  }, [])
+  }, [jobs])
+
+  const invalidateTranslationSession = useCallback(() => {
+    resetTranslationJobs()
+    prefetchedPagesRef.current.clear()
+    queriedCachePagesRef.current.clear()
+    autoTranslateInFlightRef.current.clear()
+    translationsByPageRef.current = new Map()
+    setTranslationsByPage(translationsByPageRef.current)
+    setTranslationRevision(r => r + 1)
+  }, [resetTranslationJobs])
 
   const handleTranslationVisiblePages = useCallback((pages: readonly number[]): void => {
     if (!selectedDocumentId || selectedDocumentIdRef.current !== selectedDocumentId) return
@@ -990,7 +851,7 @@ export default function App(): React.JSX.Element {
       queriedCachePagesRef.current.add(pageNumber)
       void loadPageCache(selectedDocumentId, pageNumber)
     }
-  }, [selectedDocumentId, visibleTranslationPages, effectivePrimaryViewMode, loadPageCache])
+  }, [selectedDocumentId, visibleTranslationPages, effectivePrimaryViewMode, loadPageCache, translationRevision])
 
   // 预读邻近页 SQLite 缓存
   useEffect(() => {
@@ -1003,7 +864,7 @@ export default function App(): React.JSX.Element {
         void loadPageCache(selectedDocumentId, p)
       }
     }
-  }, [selectedDocumentId, mirrorState.currentPage, mirrorState.pageCount, loadPageCache])
+  }, [selectedDocumentId, mirrorState.currentPage, mirrorState.pageCount, loadPageCache, translationRevision])
 
   const { handleTranslatePage, handleRetranslateBlock, retranslatingBlockKeys } = useManualTranslation({
     actions: translationActions, documentId: selectedDocumentId, documentIdRef: selectedDocumentIdRef,
@@ -1021,6 +882,7 @@ export default function App(): React.JSX.Element {
       if (source?.sourceHash === sourceHash && !matchesFormulaPlaceholders(source.sourceText, translatedText)) {
         throw new Error('请保留译文中的所有公式占位符。')
       }
+      const settingsSignal = jobs.settingsSignal
       const updated = await window.paperflow.updateBlockTranslation({
         documentId: targetDocumentId,
         pageNumber,
@@ -1028,10 +890,10 @@ export default function App(): React.JSX.Element {
         sourceHash,
         translatedText
       })
-      if (selectedDocumentIdRef.current !== targetDocumentId) return
+      if (settingsSignal.aborted || selectedDocumentIdRef.current !== targetDocumentId) return
       setTranslationsByPage(prev => mergePageTranslationRecords(prev, pageNumber, [updated]))
     },
-    []
+    [jobs]
   )
 
   const handleTranslateBatch = useBatchTranslation({
@@ -1041,6 +903,10 @@ export default function App(): React.JSX.Element {
     reportNotice: library.reportNotice, reportError: library.reportError,
     jobs, setDocBatchQueue, setDocTranslatingPage, recordPageResult
   })
+  const center = useTranslationTasks(
+    library.loading || library.loadError ? null : library.documents, translationSettings, translationActions, handleTranslateBatch
+  )
+  const taskOwnsSelection = selectedDocumentId !== null && center.outstanding.has(selectedDocumentId)
 
   const handleExportTranslationDocument = useCallback(
     async (format: TranslationExportFormat): Promise<void> => {
@@ -1123,241 +989,15 @@ export default function App(): React.JSX.Element {
     [library, exportingTranslation]
   )
 
-  useEffect(() => {
-    if (
-      !prefetchNextPage ||
-      viewMode === 'source' ||
-      !selectedDocumentId ||
-      mirrorState.pageCount <= 1 ||
-      translatingPage !== null ||
-      batchQueue !== null
-    ) {
-      return
-    }
-    const nextPage = mirrorState.currentPage + 1
-    if (nextPage > mirrorState.pageCount || failedPages) return
-    const currentLayout = layouts.get(mirrorState.currentPage)
-    const currentProgress = countTranslatedBlocks(currentLayout, translationsByPage.get(mirrorState.currentPage))
-    if (currentProgress.total === 0 || currentProgress.translated < currentProgress.total) {
-      return
-    }
-    const prefetchKey = `${selectedDocumentId}:${nextPage}`
-    if (prefetchedPagesRef.current.has(prefetchKey)) {
-      return
-    }
-
-    let cancelled = false
-    const timer = window.setTimeout(() => {
-      if (cancelled || selectedDocumentIdRef.current !== selectedDocumentId) return
-      const key = 'prefetch:' + nextPage
-      const signal = jobs.begin(selectedDocumentId, key)
-      if (!signal) return
-      prefetchedPagesRef.current.add(prefetchKey)
-      void (async () => {
-        let nextLayout = layoutsRef.current.get(nextPage)
-        if (!nextLayout && analyzePageRef.current) {
-          const analyzed = await analyzePageRef.current(nextPage).catch(() => null)
-          if (analyzed && !cancelled && selectedDocumentIdRef.current === selectedDocumentId) {
-            handlePageLayout(nextPage, analyzed)
-            nextLayout = analyzed
-          }
-        }
-        if (signal.aborted || cancelled || selectedDocumentIdRef.current !== selectedDocumentId || !nextLayout) return
-        const blocks = buildPageTranslationInputs(nextLayout)
-        if (blocks.length === 0) return
-
-        const cachedRows = await window.paperflow
-          .getPageTranslations(selectedDocumentId, nextPage)
-          .catch(() => [] as TranslatedBlockRecord[])
-        const cachedById = new Map(cachedRows.map(r => [r.blockId, r]))
-        const allCached = blocks.every(block =>
-          isUsableTranslation(cachedById.get(block.blockId), block.sourceHash, block.sourceText)
-        )
-        if (signal.aborted || allCached || cancelled || selectedDocumentIdRef.current !== selectedDocumentId) return
-
-        const context = buildPageTranslationContext(
-          layoutsRef.current,
-          nextPage,
-          translationsByPageRef.current
-        )
-        const result = await window.paperflow
-          .translatePage({
-            documentId: selectedDocumentId,
-            pageNumber: nextPage,
-            blocks,
-            force: false,
-            ...(context ? { context } : {})
-          })
-          .catch(() => null)
-        if (signal.aborted || !result || cancelled || selectedDocumentIdRef.current !== selectedDocumentId) return
-        setTranslationsByPage(prev => mergePageTranslationRecords(prev, nextPage, result.items))
-        void handleTranslationCompleted(selectedDocumentId, result, { suppressToast: true })
-      })().finally(() => jobs.finish(selectedDocumentId, signal, key))
-    }, 900)
-
-    return () => {
-      cancelled = true
-      window.clearTimeout(timer)
-    }
-  }, [
-    prefetchNextPage,
-    viewMode,
-    selectedDocumentId,
-    mirrorState.currentPage,
-    mirrorState.pageCount,
-    translatingPage,
-    batchQueue,
-    failedPages,
-    layouts,
-    translationsByPage,
-    handlePageLayout,
-    handleTranslationCompleted,
-    jobs
-  ])
-
-  // 用户主动打开原译双栏后，为尚无译文的非中文文献预译前两页。
-  useEffect(() => {
-    if (
-      !selectedDocumentId ||
-      autoTranslateRequestedDocumentRef.current !== selectedDocumentId ||
-      failedPages ||
-      viewMode !== 'dual' ||
-      isCompareMode ||
-      mirrorState.pageCount <= 0 ||
-      mirrorState.toolbarDisabled ||
-      !translationSettings
-    ) {
-      return
-    }
-    if (
-      autoTranslateEvaluatedRef.current.has(selectedDocumentId) ||
-      autoTranslateInFlightRef.current.has(selectedDocumentId)
-    ) {
-      return
-    }
-    if (
-      translatingPagesByDocIdRef.current[selectedDocumentId] !== undefined ||
-      batchQueuesByDocIdRef.current[selectedDocumentId] !== undefined
-    ) {
-      return
-    }
-
-    const targetDocId = selectedDocumentId
-    const totalPageCount = mirrorState.pageCount
-    const currentSettings = translationSettings
-    const doc = docByIdRef.current.get(targetDocId)
-    const docTitle = doc?.displayTitle || doc?.originalFilename || ''
-    const stillRequested = (): boolean => selectedDocumentIdRef.current === targetDocId &&
-      autoTranslateRequestedDocumentRef.current === targetDocId && viewModeRef.current === 'dual' && !isCompareModeRef.current
-
-    autoTranslateEvaluatedRef.current.add(targetDocId)
-    autoTranslateInFlightRef.current.add(targetDocId)
-
-    void (async () => {
-      try {
-        const existingPages = await window.paperflow.listDocumentTranslations(targetDocId)
-        const hasAnyTranslated = existingPages.some(page =>
-          page.items.some(item => item.translatedText.trim().length > 0)
-        )
-        if (hasAnyTranslated) {
-          return
-        }
-        if (!stillRequested()) {
-          autoTranslateEvaluatedRef.current.delete(targetDocId)
-          return
-        }
-
-        const page1Layout =
-          layoutsRef.current.get(1) ?? (await analyzePageRef.current?.(1).catch(() => null)) ?? null
-        if (!page1Layout || !stillRequested()) {
-          autoTranslateEvaluatedRef.current.delete(targetDocId)
-          return
-        }
-        handlePageLayout(1, page1Layout)
-
-        const page1Blocks = buildPageTranslationInputs(page1Layout)
-        let sampleText = page1Blocks.map(block => block.sourceText).join('\n')
-        let lang = classifyPdfLanguageFromText(sampleText)
-        let page2Layout: PageLayoutResult | null = null
-
-        if (lang === 'insufficient' && totalPageCount >= 2) {
-          page2Layout =
-            layoutsRef.current.get(2) ?? (await analyzePageRef.current?.(2).catch(() => null)) ?? null
-          if (!stillRequested()) {
-            autoTranslateEvaluatedRef.current.delete(targetDocId)
-            return
-          }
-          if (page2Layout) {
-            handlePageLayout(2, page2Layout)
-            const page2Blocks = buildPageTranslationInputs(page2Layout)
-            sampleText = `${sampleText}\n${page2Blocks.map(block => block.sourceText).join('\n')}`
-            lang = classifyPdfLanguageFromText(sampleText)
-          }
-        }
-
-        if (lang !== 'non-chinese') {
-          return
-        }
-
-        let detectedClients: DetectedLocalAiClient[] | null = null
-        if (
-          currentSettings.provider === 'cli' &&
-          (currentSettings.cli.preset === 'codex' || currentSettings.cli.preset === 'gemini') &&
-          currentSettings.cli.command.trim().toLowerCase() === currentSettings.cli.preset
-        ) {
-          detectedClients = await window.paperflow.detectLocalAiClients().catch(() => null)
-          if (!stillRequested()) {
-            autoTranslateEvaluatedRef.current.delete(targetDocId)
-            return
-          }
-        }
-
-        if (!isTranslationEngineConfigured(currentSettings, detectedClients)) {
-          if (stillRequested()) {
-            setUnconfiguredPrompt({ documentId: targetDocId, documentTitle: docTitle })
-          }
-          return
-        }
-
-        if (
-          !stillRequested() ||
-          translatingPagesByDocIdRef.current[targetDocId] !== undefined ||
-          batchQueuesByDocIdRef.current[targetDocId] !== undefined
-        ) {
-          return
-        }
-
-        setUnconfiguredPrompt(curr => (curr?.documentId === targetDocId ? null : curr))
-        const previewLayouts = new Map([[1, page1Layout]])
-        if (page2Layout) previewLayouts.set(2, page2Layout)
-        await handleTranslateBatch(1, { preview: { layouts: previewLayouts, stillRequested } })
-      } catch (err: unknown) {
-        if (!stillRequested()) return
-        const message = formatTranslationErrorMessage(err)
-        if (!/已取消/.test(message)) {
-          handleTranslationErrorToast(message)
-          if (selectedDocumentIdRef.current === targetDocId) {
-            setTranslationError(message)
-          }
-        }
-      } finally {
-        autoTranslateInFlightRef.current.delete(targetDocId)
-      }
-    })()
-  }, [
-    selectedDocumentId,
-    isCompareMode,
-    viewMode,
-    mirrorState.pageCount,
-    mirrorState.toolbarDisabled,
-    translationSettings,
-    autoTranslateRetryTick,
-    failedPages,
-    handlePageLayout,
-    handleTranslateBatch,
-    handleTranslationErrorToast,
-    isCompareModeRef
-  ])
+  const { prefetchNextPage, handlePrefetchNextPageChange } = useTranslationPreview({
+    taskOwnsSelection,
+    selectedDocumentId, selectedDocumentIdRef, docByIdRef, mirrorState, viewMode, viewModeRef,
+    isCompareMode, isCompareModeRef, layouts, layoutsRef, analyzePageRef, translationsByPage,
+    translationsByPageRef, translationSettings, translatingPagesByDocId, batchQueuesByDocId, failedPages,
+    prefetchedPagesRef, autoTranslateRequestedDocumentRef, autoTranslateEvaluatedRef, autoTranslateInFlightRef,
+    autoTranslateRetryTick, setUnconfiguredPrompt, jobs, handlePageLayout, handleTranslateBatch,
+    setTranslationsByPage, setTranslationError, handleTranslationCompleted, handleTranslationErrorToast
+  })
 
   const handleLeftSourceInteract = useCallback(
     (event: LeftSourceInteractEvent): void => {
@@ -1459,13 +1099,7 @@ export default function App(): React.JSX.Element {
   const annotationsByPageByDocId = useMemo(() => {
     const docMap = new Map<string, Map<number, AnnotationRecord[]>>()
     for (const [docId, items] of annotationsByDocId.entries()) {
-      const pageMap = new Map<number, AnnotationRecord[]>()
-      for (const item of items) {
-        const list = pageMap.get(item.pageNumber)
-        if (list) list.push(item)
-        else pageMap.set(item.pageNumber, [item])
-      }
-      docMap.set(docId, pageMap)
+      docMap.set(docId, annotationsByPage(items))
     }
     return docMap
   }, [annotationsByDocId])
@@ -1707,6 +1341,7 @@ export default function App(): React.JSX.Element {
       interaction: activeLink.interaction,
       committed: activeLink.committed,
       origin: activeLink.origin,
+      additionalPages: activeLink.additionalPages,
       sentenceIds: activeLink.sentenceIds,
       blockKeys: activeLink.blockKeys,
       sourceRects: activeLink.sourceRects
@@ -1881,6 +1516,16 @@ export default function App(): React.JSX.Element {
       setSavingAnnotation(true)
       try {
         const exactRects = effectiveSelection.sourceRects.map(({ x, y, width, height }) => ({ x, y, width, height }))
+        if ((effectiveSelection.additionalPages?.length ?? 0) > 63 || selectionCompanion.quoteText.length > 64000) {
+          throw new Error('单条批注最多包含 64 页、64000 个字符，请分段选择。')
+        }
+        if (!effectiveSelection.additionalPages?.length && selectionCompanion.quoteText.length > 4000) {
+          throw new Error('单页批注最多包含 4000 个字符，请分段选择。')
+        }
+        if (exactRects.length > 200 || resolvedSentenceIds.length > 200 ||
+            effectiveSelection.additionalPages?.some(page => page.rects.length > 200 || page.sentenceIds.length > 200)) {
+          throw new Error('单页高亮超过 200 个定位框或句子，请分段选择。')
+        }
         const created = await window.paperflow.createAnnotation({
           documentId: targetDocumentId,
           pageNumber: effectiveSelection.pageNumber,
@@ -1888,6 +1533,7 @@ export default function App(): React.JSX.Element {
           quoteText: selectionCompanion.quoteText,
           note: note?.trim() ? note.trim() : undefined,
           rects: exactRects,
+          additionalPages: effectiveSelection.additionalPages,
           sentenceIds: resolvedSentenceIds
         })
         loadedAnnotationDocsRef.current.add(targetDocumentId)
@@ -1930,19 +1576,20 @@ export default function App(): React.JSX.Element {
       const requestId = explainRequestIdRef.current + 1
       explainRequestIdRef.current = requestId
       const snapshot = selectionCompanion
-      explainAnchorRef.current = {
-        paneId: targetPaneId,
-        documentId: targetDocumentId,
-        pageNumber: effectiveSelection.pageNumber,
-        rects: effectiveSelection.sourceRects.map(({ x, y, width, height }) => ({ x, y, width, height })),
-        sentenceIds: [...effectiveSelection.sentenceIds]
+      const anchor = captureExplanation(effectiveSelection,
+        editingAnnotation?.paneId === targetPaneId ? activeEditingAnnotation : null)
+      if (snapshot.quoteText.length > 4000) {
+        setExplainState({
+          ...anchor, mode, loading: false, answer: null,
+          error: 'AI 解读一次最多支持 4000 个字符，请缩小选区。跨页高亮和笔记可直接保存。'
+        })
+        return
       }
 
       setExplainState({
+        ...anchor,
         loading: true,
         mode,
-        quoteText: snapshot.quoteText,
-        pageNumber: snapshot.pageNumber,
         answer: null,
         error: null
       })
@@ -1971,10 +1618,9 @@ export default function App(): React.JSX.Element {
           void refreshUsageAndBalance({ refreshBalance: false })
           if (explainRequestIdRef.current !== requestId) return
           setExplainState({
+            ...anchor,
             loading: false,
             mode: res.mode,
-            quoteText: snapshot.quoteText,
-            pageNumber: snapshot.pageNumber,
             answer: res.answer,
             citations: res.citations,
             error: null
@@ -1982,79 +1628,26 @@ export default function App(): React.JSX.Element {
         } catch (err: unknown) {
           if (explainRequestIdRef.current !== requestId) return
           setExplainState({
+            ...anchor,
             loading: false,
             mode,
-            quoteText: snapshot.quoteText,
-            pageNumber: snapshot.pageNumber,
             answer: null,
             error: formatTranslationErrorMessage(err)
           })
         }
       })()
     },
-    [selectionCompanion, effectiveSelection, resolvePaneHandle, refreshUsageAndBalance, ragIndexer, writes]
+    [selectionCompanion, effectiveSelection, editingAnnotation, activeEditingAnnotation, resolvePaneHandle, refreshUsageAndBalance, ragIndexer, writes]
   )
 
   const handleSaveExplainAsNote = useCallback(async (): Promise<void> => {
-    if (!explainState?.answer) return
-    const fallbackAnchor =
-      explainAnchorRef.current && explainAnchorRef.current.pageNumber === explainState.pageNumber
-        ? explainAnchorRef.current
-        : null
-    const targetDocumentId = fallbackAnchor?.documentId ?? effectiveSelection?.documentId ?? activeDocumentId
-    if (!targetDocumentId) return
+    if (!explainState?.answer || explainState.saved || savingAnnotation) return
+    const targetDocumentId = explainState.documentId
     setSavingAnnotation(true)
     try {
-      const rects =
-        effectiveSelection &&
-        effectiveSelection.documentId === targetDocumentId &&
-        effectiveSelection.pageNumber === explainState.pageNumber &&
-        effectiveSelection.sourceRects.length > 0
-          ? effectiveSelection.sourceRects.map(({ x, y, width, height }) => ({ x, y, width, height }))
-          : fallbackAnchor && fallbackAnchor.rects.length > 0
-            ? fallbackAnchor.rects
-            : [{ x: 0, y: 0, width: 1, height: 1 }]
-      let sentenceIds =
-        effectiveSelection &&
-        effectiveSelection.documentId === targetDocumentId &&
-        effectiveSelection.pageNumber === explainState.pageNumber
-          ? [...effectiveSelection.sentenceIds]
-          : [...(fallbackAnchor?.sentenceIds ?? [])]
-      if (sentenceIds.length === 0 && rects.length > 0) {
-        const targetPaneId =
-          effectiveSelection && effectiveSelection.documentId === targetDocumentId
-            ? effectiveSelection.paneId
-            : fallbackAnchor?.paneId ?? effectiveActivePaneId
-        const paneLayouts = resolvePaneHandle(targetPaneId)?.getLayouts()
-        const pageLayout = paneLayouts?.get(explainState.pageNumber)
-        if (paneLayouts) {
-          const recovered = matchSelectionRegionsToSentences(
-            paneLayouts,
-            rects.map(rect => ({ pageNumber: explainState.pageNumber, rect })),
-            explainState.quoteText
-          )
-          if (recovered && recovered.sentenceIds.length > 0) {
-            sentenceIds = [...recovered.sentenceIds]
-          } else if (pageLayout) {
-            const firstRect = rects[0]
-            const hit = hitTestPageSentence(
-              pageLayout,
-              { x: firstRect.x + firstRect.width / 2, y: firstRect.y + firstRect.height / 2 },
-              18
-            )
-            if (hit) sentenceIds = [hit.sentence.id]
-          }
-        }
-      }
-      const created = await window.paperflow.createAnnotation({
-        documentId: targetDocumentId,
-        pageNumber: explainState.pageNumber,
-        color: 'blue',
-        quoteText: explainState.quoteText,
-        note: explainState.answer,
-        rects,
-        sentenceIds
-      })
+      const input = buildExplanationNote(explainState, explainState.answer, resolvePaneHandle(explainState.paneId))
+      const created = await window.paperflow.createAnnotation(input)
+      setExplainState(current => current === explainState ? { ...current, saved: true, saveError: undefined } : current)
       loadedAnnotationDocsRef.current.add(targetDocumentId)
       setAnnotationsByDocId(prev => {
         const next = new Map(prev)
@@ -2062,11 +1655,12 @@ export default function App(): React.JSX.Element {
         return next
       })
     } catch (err: unknown) {
-      setTranslationError(formatTranslationErrorMessage(err))
+      const saveError = '保存批注失败，请重试。' + formatTranslationErrorMessage(err)
+      setExplainState(current => current === explainState ? { ...current, saveError } : current)
     } finally {
       setSavingAnnotation(false)
     }
-  }, [explainState, effectiveSelection, activeDocumentId, effectiveActivePaneId, resolvePaneHandle])
+  }, [explainState, savingAnnotation, resolvePaneHandle])
 
   const handleUpdateAnnotation = useCallback(
     async (id: string, patch: { color?: AnnotationColor; note?: string }): Promise<void> => {
@@ -2168,201 +1762,11 @@ export default function App(): React.JSX.Element {
     [effectiveActivePaneId, mirrorState.currentPage, resolvePaneHandle, library, activeDocumentIdRef]
   )
 
-  const referenceTargets = useMemo(
-    () => (selectionCompanion ? extractReferenceTargets(selectionCompanion.quoteText) : []),
-    [selectionCompanion]
-  )
-
-  const handlePeekReference = useCallback(
-    (target: ReferenceTarget): void => {
-      const targetPaneId = effectiveSelection?.paneId ?? effectiveActivePaneId
-      const handle = resolvePaneHandle(targetPaneId)
-      if (!handle) return
-      const targetDocId = handle.documentId
-      peekPaneIdRef.current = targetPaneId
-      const reqId = peekRequestIdRef.current + 1
-      peekRequestIdRef.current = reqId
-      const currentPage = handle.getPageNumber()
-      const totalPages = handle.getPageCount()
-
-      const isTargetStillAlive = (): boolean => {
-        if (peekRequestIdRef.current !== reqId) return false
-        const liveHandle = resolvePaneHandle(targetPaneId)
-        return Boolean(liveHandle && liveHandle.documentId === targetDocId)
-      }
-
-      const attachFigureThumbnail = async (baseMatch: ReferencePeekMatch): Promise<void> => {
-        if (target.kind !== 'figure' && target.kind !== 'table') return
-        const liveHandle = resolvePaneHandle(targetPaneId)
-        if (!liveHandle) return
-        let captionBounds = baseMatch.captionBounds
-        let targetLayout = liveHandle.getLayouts().get(baseMatch.pageNumber) ?? null
-        if (!targetLayout) {
-          const analyzed = await liveHandle.analyzePage(baseMatch.pageNumber).catch(() => null)
-          if (!isTargetStillAlive()) return
-          if (analyzed) {
-            liveHandle.applyAnalyzedLayout(baseMatch.pageNumber, analyzed)
-            targetLayout = analyzed
-          }
-        }
-        if (!captionBounds && targetLayout) {
-          const refined = findReferenceMatchInPages(
-            target,
-            new Map<number, ReferencePageSource>([
-              [
-                baseMatch.pageNumber,
-                {
-                  text: targetLayout.blocks.map(block => getBlockPlainText(block)).join('\n'),
-                  blocks: targetLayout.blocks.map(block => ({
-                    kind: block.kind,
-                    text: getBlockPlainText(block),
-                    bounds: block.bounds
-                  }))
-                }
-              ]
-            ]),
-            currentPage
-          )
-          if (refined?.captionBounds) captionBounds = refined.captionBounds
-        }
-        // 提取同页正文段落与章节标题作为硬边界障碍，防止紧密排版下把上方/下方正文误裁进速览图
-        const obstacleBounds = targetLayout
-          ? targetLayout.blocks
-              .filter(block => {
-                if (block.kind === 'heading') return true
-                if (block.kind !== 'paragraph') return false
-                const textLen = getBlockPlainText(block).length
-                const widthRatio = targetLayout!.naturalWidth > 0 ? block.displayBounds.width / targetLayout!.naturalWidth : 0
-                return textLen >= 55 && widthRatio >= 0.28
-              })
-              .map(block => block.bounds)
-          : undefined
-        const imageDataUrl = await liveHandle
-          .renderRegionPreview(baseMatch.pageNumber, target.kind, captionBounds, obstacleBounds)
-          .catch(() => null)
-        if (!imageDataUrl || !isTargetStillAlive()) return
-        setPeekState(prev =>
-          prev && prev.match
-            ? {
-                ...prev,
-                match: { ...prev.match, captionBounds, imageDataUrl }
-              }
-            : prev
-        )
-      }
-
-      const pageMap = new Map<number, ReferencePageSource>()
-      for (const [pNum, layout] of handle.getLayouts().entries()) {
-        pageMap.set(pNum, {
-          text: layout.blocks.map(block => getBlockPlainText(block)).join('\n'),
-          blocks: layout.blocks.map(block => ({
-            kind: block.kind,
-            text: getBlockPlainText(block),
-            bounds: block.bounds
-          }))
-        })
-      }
-
-      const immediate = findReferenceMatchInPages(target, pageMap, currentPage)
-      if (immediate) {
-        setPeekState({ loading: false, target, match: immediate })
-        void attachFigureThumbnail(immediate)
-        return
-      }
-
-      setPeekState({ loading: true, target, match: null })
-      void (async () => {
-        if (totalPages > 0) {
-          const order =
-            target.kind === 'citation'
-              ? Array.from({ length: totalPages }, (_, i) => totalPages - i)
-              : Array.from({ length: totalPages }, (_, i) => i + 1)
-
-          for (const pNum of order) {
-            if (!isTargetStillAlive()) return
-            if (pageMap.has(pNum)) continue
-            const text = await handle.extractPageText(pNum)
-            if (!isTargetStillAlive()) return
-            if (!text) continue
-            const singleMap = new Map<number, ReferencePageSource>([[pNum, { text }]])
-            const found = findReferenceMatchInPages(target, singleMap, currentPage)
-            if (found) {
-              setPeekState({ loading: false, target, match: found })
-              void attachFigureThumbnail(found)
-              return
-            }
-          }
-        }
-        if (isTargetStillAlive()) {
-          setPeekState({ loading: false, target, match: null })
-        }
-      })()
-    },
-    [effectiveSelection?.paneId, effectiveActivePaneId, resolvePaneHandle]
-  )
-
-  const handleJumpToPage = useCallback(
-    (targetPage: number, fromPage?: number): void => {
-      const targetPaneId = peekPaneIdRef.current ?? effectiveSelection?.paneId ?? effectiveActivePaneId
-      const handle = resolvePaneHandle(targetPaneId)
-      if (fromPage && fromPage !== targetPage) {
-        setReturnTarget({ paneId: targetPaneId, pageNumber: fromPage })
-      }
-      handle?.navigateToPage(targetPage)
-      setPeekState(null)
-      setPeekPinned(false)
-    },
-    [effectiveSelection?.paneId, effectiveActivePaneId, resolvePaneHandle]
-  )
-
-  // 未固定速览卡片：点击阅读正文区域或滚动超过 120px 时自动收起，省去每次手动点 ×
-  useEffect(() => {
-    if (!peekState || peekPinned) return
-    const targetPaneId = peekPaneIdRef.current ?? effectiveSelection?.paneId ?? effectiveActivePaneId
-    const scrolls = resolvePaneHandle(targetPaneId)?.getScrollElements() ?? {
-      pdf: pdfScrollEl,
-      translation: translationScrollEl
-    }
-    const targetPdfEl = scrolls.pdf
-    const targetTransEl = scrolls.translation
-    const startPdfTop = targetPdfEl?.scrollTop ?? 0
-    const startTransTop = targetTransEl?.scrollTop ?? 0
-
-    const dismiss = (): void => {
-      peekRequestIdRef.current += 1
-      setPeekState(null)
-    }
-
-    const onPointerDown = (event: PointerEvent): void => {
-      const target = event.target instanceof Element ? event.target : null
-      if (!target) return
-      if (target.closest('.study-companion-dock')) return
-      if (target.closest('.reader-panel') || target.closest('.translation-panel')) {
-        dismiss()
-      }
-    }
-
-    const onPdfScroll = (): void => {
-      if (targetPdfEl && Math.abs(targetPdfEl.scrollTop - startPdfTop) > 120) {
-        dismiss()
-      }
-    }
-
-    const onTransScroll = (): void => {
-      if (targetTransEl && Math.abs(targetTransEl.scrollTop - startTransTop) > 120) {
-        dismiss()
-      }
-    }
-
-    window.addEventListener('pointerdown', onPointerDown, true)
-    targetPdfEl?.addEventListener('scroll', onPdfScroll, { passive: true })
-    targetTransEl?.addEventListener('scroll', onTransScroll, { passive: true })
-    return () => {
-      window.removeEventListener('pointerdown', onPointerDown, true)
-      targetPdfEl?.removeEventListener('scroll', onPdfScroll)
-      targetTransEl?.removeEventListener('scroll', onTransScroll)
-    }
-  }, [peekState, peekPinned, effectiveSelection?.paneId, effectiveActivePaneId, resolvePaneHandle, pdfScrollEl, translationScrollEl])
+  const { referenceTargets, handlePeekReference, handleJumpToPage, handleReturnToPage } = useReferencePeek({
+    state: referencePeek, quoteText: selectionCompanion?.quoteText,
+    paneId: effectiveSelection?.paneId ?? effectiveActivePaneId,
+    resolvePaneHandle, pdfScrollEl, translationScrollEl
+  })
 
   // 点击目录标题：跳转目标页并同步在原文 / 双栏 / 译文中高亮定位该章节标题
   const handleOutlineNavigate = useCallback(
@@ -2467,12 +1871,6 @@ export default function App(): React.JSX.Element {
     [handlePageLayout, pdfScrollEl, translationScrollEl, effectivePrimaryViewMode, scrollSyncLocked]
   )
 
-  const handleReturnToPage = useCallback((): void => {
-    if (!returnTarget) return
-    resolvePaneHandle(returnTarget.paneId)?.navigateToPage(returnTarget.pageNumber)
-    setReturnTarget(null)
-  }, [returnTarget, resolvePaneHandle])
-
   const handleJumpToSearchHit = useCallback(
     (hit: LibrarySearchHit): void => {
       if (!docByIdRef.current.has(hit.documentId)) return
@@ -2480,7 +1878,8 @@ export default function App(): React.JSX.Element {
       handleOpenDocument(hit.documentId)
       const pane = resolvedPanes.find(item => item.document.id === hit.documentId)?.pane ?? activePaneItem?.pane
       const mode = isCompareMode && pane ? getPaneViewMode(pane) : resolveDocumentViewMode(docViewModes, hit.documentId)
-      if ((hit.source === 'translation' && mode === 'source') || (hit.source === 'annotation' && mode === 'translation')) {
+      if ((hit.source === 'translation' && mode === 'source') ||
+          ((hit.source === 'annotation' || hit.source === 'original') && mode === 'translation')) {
         if (isCompareMode && pane) handleChangePaneViewMode(pane.id, 'dual')
         else persistDocViewMode(hit.documentId, 'dual')
       }
@@ -2500,6 +1899,12 @@ export default function App(): React.JSX.Element {
       const handle = resolvePaneHandle(effectiveActivePaneId)
       if (handle?.documentId !== documentId) return
       handle.navigateToPage(target)
+      if (pendingHit.source === 'original' && pendingHit.query) {
+        const toolbar = effectiveActivePaneId === primaryPaneId
+          ? toolbarActionsRef.current
+          : paneToolbarRefs.current.get(effectiveActivePaneId)?.current
+        toolbar?.findOnPage(pendingHit.query, target)
+      }
       if (pendingHit.source === 'translation' && handle.getViewMode() === 'dual' && !handle.getScrollSyncLocked()) {
         const { translation } = handle.getScrollElements()
         translation?.querySelector<HTMLElement>(`.translation-page[data-page-number="${target}"]`)
@@ -2510,7 +1915,7 @@ export default function App(): React.JSX.Element {
       setPendingHit(null)
     })
     return () => cancelAnimationFrame(frame)
-  }, [activeWebTabId, activeDocumentId, updateLocalProgress, pendingHit, resolvePaneHandle, effectiveActivePaneId, annotationsByDocId])
+  }, [activeWebTabId, activeDocumentId, updateLocalProgress, pendingHit, resolvePaneHandle, effectiveActivePaneId, primaryPaneId, annotationsByDocId])
 
   const searchRevision = useMemo(
     () => ({ documents: library.documents, annotationsByDocId, translationsByPage, translationRevision }),
@@ -2604,356 +2009,20 @@ export default function App(): React.JSX.Element {
   }, [activeFolderId, library.folders])
 
   const importPdf = useCallback((): void => {
+    // 与系统选框、文件校验并行读取本地组件，取消导入也不创建 Worker 或读取正文。
+    void import('./features/reader/PdfViewer').catch(() => {})
     void library.importPdf(targetImportFolderId)
   }, [library, targetImportFolderId])
   const retryLibrary = (): void => { void library.refresh() }
 
-  const handleCloseWebTab = useCallback((tabId: string): void => {
-    void window.paperflow.closeWebTab(tabId).catch(() => {})
-    setWebTabs(prev => {
-      const next = prev.filter(item => item.id !== tabId)
-      setActiveWebTabId(curr => (curr === tabId ? (next[next.length - 1]?.id ?? null) : curr))
-      return next
-    })
-    setPendingWebImports(prev =>
-      prev.map(item =>
-        item.webTabId === tabId
-          ? { ...item, status: 'needs-auth', webTabId: undefined }
-          : item
-      )
-    )
-  }, [])
-
-  const handleVerifyPendingImport = useCallback(
-    async (pendingId: string): Promise<void> => {
-      const target = pendingWebImportsRef.current.find(item => item.id === pendingId)
-      if (!target) return
-      if (target.webTabId && webTabsRef.current.some(tab => tab.id === target.webTabId)) {
-        setActiveWebTabId(target.webTabId)
-        return
-      }
-      try {
-        const openedTab = await window.paperflow.openWebTab({
-          url: target.landingUrl || target.url,
-          title: target.title,
-          temporary: false,
-          ...(target.folderId !== undefined ? { folderId: target.folderId } : {}),
-          ...(target.tags && target.tags.length > 0 ? { tags: target.tags } : {}),
-          pendingItemId: target.id
-        })
-        setWebTabs(prev => {
-          const exists = prev.some(tab => tab.id === openedTab.id)
-          return exists ? prev.map(tab => (tab.id === openedTab.id ? openedTab : tab)) : [...prev, openedTab]
-        })
-        setActiveWebTabId(openedTab.id)
-        setPendingWebImports(prev =>
-          prev.map(item =>
-            item.id === target.id
-              ? { ...item, status: 'verifying', webTabId: openedTab.id }
-              : item
-          )
-        )
-      } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : String(err)
-        const cleaned = message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '').trim()
-        setLibraryNoticeAction(null)
-        library.reportError(cleaned || '无法在主窗口打开内嵌验证标签页。')
-      }
-    },
-    [library]
-  )
-
-  const handleRemovePendingImport = useCallback(
-    (pendingId: string): void => {
-      const target = pendingWebImportsRef.current.find(item => item.id === pendingId)
-      if (target?.webTabId) {
-        handleCloseWebTab(target.webTabId)
-      }
-      setPendingWebImports(prev => prev.filter(item => item.id !== pendingId))
-    },
-    [handleCloseWebTab]
-  )
-
-  const openWebPdfWithAutoFallback = useCallback(
-    async (input: {
-      url: string
-      title?: string
-      temporary: boolean
-      folderId?: string | null
-      tags?: string[]
-      meta?: string
-      existingPendingId?: string
-      onStatus?: (message: string) => void
-    }): Promise<WebPdfOpenOutcome> => {
-      const targetUrl = input.url.trim()
-      if (!targetUrl) {
-        return { ok: false, status: 'error', error: '请提供有效的网页链接、DOI 或 arXiv 编号。' }
-      }
-      const temporary = input.temporary
-      const targetFolder = temporary ? null : (input.folderId === undefined ? targetImportFolderId : input.folderId)
-      const derivedTitle = derivePendingItemTitle(input.title, targetUrl)
-
-      let pendingId: string | null = null
-      if (!temporary) {
-        const matchedExisting =
-          (input.existingPendingId
-            ? pendingWebImportsRef.current.find(item => item.id === input.existingPendingId)
-            : null) ??
-          findMatchingPendingWebImport(pendingWebImportsRef.current, {
-            url: targetUrl,
-            title: input.title
-          })
-        pendingId = matchedExisting?.id ?? `pending-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
-        const downloadingItem: PendingWebImportItem = {
-          id: pendingId,
-          url: targetUrl,
-          landingUrl: matchedExisting?.landingUrl,
-          title: matchedExisting?.title || derivedTitle,
-          meta: input.meta ?? matchedExisting?.meta,
-          folderId: targetFolder,
-          tags: input.tags ?? matchedExisting?.tags,
-          status: 'downloading',
-          createdAt: matchedExisting?.createdAt ?? Date.now()
-        }
-        setPendingWebImports(prev => [downloadingItem, ...prev.filter(item => item.id !== pendingId)])
-      }
-
-      try {
-        input.onStatus?.(
-          temporary
-            ? '正在尝试开放获取与登录态直连…'
-            : '正在后台静默下载并写入左侧文献库…'
-        )
-        const result = await window.paperflow.openWebPdf({
-          url: targetUrl,
-          ...(input.title ? { title: input.title } : {}),
-          temporary,
-          folderId: targetFolder,
-          ...(input.tags && input.tags.length > 0 ? { tags: input.tags } : {})
-        })
-
-        if (result.status !== 'requires-web-login') {
-          if (pendingId) {
-            setPendingWebImports(prev => prev.filter(item => item.id !== pendingId))
-          }
-          library.upsertDocumentRecord(result.document)
-          void library.refresh()
-          const label = result.document.displayTitle || result.document.originalFilename
-          if (temporary) {
-            handleOpenDocument(result.document.id)
-            setLibraryNoticeAction(null)
-            library.reportNotice(`已在临时阅览打开：${label}`)
-          } else {
-            // 直接入库：后台落盘并在左侧栏高亮展示，绝不强行切走当前正在看的 PDF
-            markRecentlyImported(result.document.id)
-            const importedDocId = result.document.id
-            setLibraryNoticeAction({
-              label: '打开',
-              onClick: () => handleOpenDocument(importedDocId)
-            })
-            library.reportNotice(
-              result.status === 'existing'
-                ? `该 PDF 已在左侧文献库：${label}`
-                : `已直接入库到左侧文献库：${label}`
-            )
-          }
-          return {
-            ok: true,
-            status: result.status,
-            document: result.document,
-            viaAuthWindow: false
-          }
-        }
-
-        const landingUrl = result.landingUrl || targetUrl
-        const resolvedTitle = result.suggestedTitle || derivedTitle
-
-        if (!temporary && pendingId) {
-          // 方案一：直接入库遇到 403/登录墙时不弹窗打断当前阅读，在左侧栏保留「待验证获取」条目
-          const queuedId = pendingId
-          setPendingWebImports(prev =>
-            prev.map(item =>
-              item.id === queuedId
-                ? {
-                    ...item,
-                    landingUrl,
-                    title: resolvedTitle,
-                    status: 'needs-auth',
-                    reason: result.reason
-                  }
-                : item
-            )
-          )
-          setLibraryNoticeAction({
-            label: '去验证',
-            onClick: () => {
-              void handleVerifyPendingImport(queuedId)
-            }
-          })
-          library.reportNotice(`遇登录墙或 403，已加入左侧「待验证获取」：${resolvedTitle}`)
-          return {
-            ok: true,
-            status: 'queued-auth',
-            viaAuthWindow: true,
-            pendingId: queuedId
-          }
-        }
-
-        // 临时阅览遇到 403/登录墙：直接在主窗口内嵌打开网页验证标签页（零独立系统弹窗）
-        const transitionMsg = `直连受限（${result.reason}），已在主窗口内嵌标签页打开验证…`
-        input.onStatus?.(transitionMsg)
-        const openedTab = await window.paperflow.openWebTab({
-          url: landingUrl,
-          title: resolvedTitle,
-          temporary: true,
-          ...(input.tags && input.tags.length > 0 ? { tags: input.tags } : {})
-        })
-        setWebTabs(prev => {
-          const exists = prev.some(tab => tab.id === openedTab.id)
-          return exists ? prev.map(tab => (tab.id === openedTab.id ? openedTab : tab)) : [...prev, openedTab]
-        })
-        setActiveWebTabId(openedTab.id)
-        setLibraryNoticeAction(null)
-        library.reportNotice('已在主窗口标签页打开内嵌验证，获取 PDF 后将自动切换为双栏阅读。')
-        return {
-          ok: true,
-          status: 'web-tab-opened',
-          viaAuthWindow: true
-        }
-      } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : String(err)
-        const cleaned = message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '').trim()
-        const finalError = cleaned || '网页 PDF 加载失败，请检查链接。'
-        if (pendingId) {
-          if (input.existingPendingId) {
-            setPendingWebImports(prev =>
-              prev.map(item =>
-                item.id === pendingId ? { ...item, status: 'error', reason: finalError } : item
-              )
-            )
-          } else {
-            setPendingWebImports(prev => prev.filter(item => item.id !== pendingId))
-          }
-        }
-        setLibraryNoticeAction(null)
-        library.reportError(finalError)
-        return { ok: false, status: 'error', error: finalError }
-      }
-    },
-    [handleOpenDocument, handleVerifyPendingImport, library, markRecentlyImported, targetImportFolderId]
-  )
-
-  const handleRetryPendingImport = useCallback(
-    (pendingId: string): void => {
-      const target = pendingWebImportsRef.current.find(item => item.id === pendingId)
-      if (!target) return
-      void openWebPdfWithAutoFallback({
-        url: target.url,
-        title: target.title,
-        temporary: false,
-        folderId: target.folderId,
-        tags: target.tags,
-        meta: target.meta,
-        existingPendingId: target.id
-      })
-    },
-    [openWebPdfWithAutoFallback]
-  )
-
-  useEffect(() => {
-    return window.paperflow.onWebTabEvent(event => {
-      if (event.type === 'state') {
-        setWebTabs(prev => {
-          const exists = prev.some(tab => tab.id === event.tab.id)
-          return exists ? prev.map(tab => (tab.id === event.tab.id ? event.tab : tab)) : [...prev, event.tab]
-        })
-        return
-      }
-      if (event.type === 'captured') {
-        setWebTabs(prev => prev.filter(tab => tab.id !== event.tabId))
-        setActiveWebTabId(curr => (curr === event.tabId ? null : curr))
-        setPendingWebImports(prev =>
-          prev.filter(
-            item =>
-              item.id !== event.pendingItemId && item.webTabId !== event.tabId
-          )
-        )
-        library.upsertDocumentRecord(event.document)
-        void library.refresh()
-        const label = event.document.displayTitle || event.document.originalFilename
-        if (event.temporary) {
-          handleOpenDocument(event.document.id)
-          setLibraryNoticeAction(null)
-          library.reportNotice(`已通过内嵌网页打开临时阅览：${label}`)
-        } else {
-          markRecentlyImported(event.document.id)
-          const capturedId = event.document.id
-          setLibraryNoticeAction({
-            label: '打开',
-            onClick: () => handleOpenDocument(capturedId)
-          })
-          library.reportNotice(`已验证并直接入库到左侧文献库：${label}`)
-        }
-        return
-      }
-      if (event.type === 'closed') {
-        setWebTabs(prev => {
-          const next = prev.filter(tab => tab.id !== event.tabId)
-          setActiveWebTabId(curr => (curr === event.tabId ? (next[next.length - 1]?.id ?? null) : curr))
-          return next
-        })
-        if (event.reason !== 'captured') {
-          setPendingWebImports(prev =>
-            prev.map(item =>
-              item.webTabId === event.tabId
-                ? { ...item, status: 'needs-auth', webTabId: undefined }
-                : item
-            )
-          )
-        }
-      }
-    })
-  }, [handleOpenDocument, library, markRecentlyImported])
-
-  const openWebPdfRef = useRef(openWebPdfWithAutoFallback)
-  openWebPdfRef.current = openWebPdfWithAutoFallback
-
-  useEffect(() => {
-    if (libraryLoading || libraryLoadError) return
-    void window.paperflow
-      .consumePendingProtocolOpen()
-      .then(ev => {
-        if (ev) {
-          void openWebPdfRef.current({
-            url: ev.url,
-            title: ev.title,
-            temporary: ev.temporary
-          })
-        }
-      })
-      .catch(() => {})
-    return window.paperflow.onProtocolOpenUrl(ev => {
-      void openWebPdfRef.current({
-        url: ev.url,
-        title: ev.title,
-        temporary: ev.temporary
-      })
-    })
-  }, [libraryLoading, libraryLoadError])
-
-  useEffect(() => {
-    const onGlobalPaste = (event: ClipboardEvent): void => {
-      if (onboardingOpen || settingsOpen || appSettingsSection || webPdfModal.open || citationOpen) return
-      if (isEditableTarget(event.target) || isEditableTarget(document.activeElement)) return
-      const pasted = event.clipboardData?.getData('text/plain') ?? ''
-      const detectedUrl = extractAcademicUrlFromText(pasted)
-      if (!detectedUrl) return
-      event.preventDefault()
-      setWebPdfModal({ open: true, initialUrl: detectedUrl })
-    }
-    window.addEventListener('paste', onGlobalPaste)
-    return () => window.removeEventListener('paste', onGlobalPaste)
-  }, [onboardingOpen, settingsOpen, appSettingsSection, webPdfModal.open, citationOpen])
+  const {
+    webPdfModal, setWebPdfModal, recentlyImportedDocId, libraryNoticeAction, clearImportNotice,
+    resetWebImports, handleCloseWebTab, handleVerifyPendingImport, handleRemovePendingImport,
+    handleRetryPendingImport, openWebPdfWithAutoFallback
+  } = useWebImports({
+    tabs, library, handleOpenDocument, targetImportFolderId, isEditableTarget,
+    pasteBlocked: Boolean(onboardingOpen || settingsOpen || appSettingsSection || citationOpen)
+  })
 
   const handlePromoteTemporaryDocument = useCallback(
     async (documentId: string, folderId?: string | null): Promise<void> => {
@@ -3074,6 +2143,7 @@ export default function App(): React.JSX.Element {
       if (!source || !target) return false
 
       const targetFolderId = documentScope?.folderId ?? null
+      center.scheduler.pauseAll()
       if (targetFolderId) {
         const folder = library.folders.find(f => f.id === targetFolderId)
         if (!folder) return false
@@ -3102,6 +2172,7 @@ export default function App(): React.JSX.Element {
           },
           cli: current.cli
         })
+        invalidateTranslationSession()
         setTranslationSettings(savedSettings)
       }
 
@@ -3117,7 +2188,7 @@ export default function App(): React.JSX.Element {
       }
       return true
     },
-    [documentScope?.folderId, library, refreshDocumentScope, effectiveSelection, resolvePaneHandle, activeDocumentIdRef]
+    [documentScope?.folderId, library, refreshDocumentScope, effectiveSelection, resolvePaneHandle, activeDocumentIdRef, invalidateTranslationSession, center.scheduler]
   )
 
   const handleExportBackup = useCallback(async (): Promise<void> => {
@@ -3261,11 +2332,13 @@ export default function App(): React.JSX.Element {
           setCitationOpen(false)
         } else if (!settingsOpen) {
           if (peekState) {
-            peekRequestIdRef.current += 1
-            setPeekState(null)
+            dismissPeek()
           } else if (explainState) {
             explainRequestIdRef.current += 1
             setExplainState(null)
+          } else if (immersive && !editingAnnotation && !selectionCompanion && !webPdfModal.open && !editingFolderId &&
+              !isEditableTarget(event.target)) {
+            setImmersiveDocument(null)
           } else {
             setActiveLink(null)
             setEditingAnnotation(null)
@@ -3289,6 +2362,18 @@ export default function App(): React.JSX.Element {
 
       if (appSettingsSection || citationOpen) return
 
+      if (matchesShortcutEvent(event, shortcuts.toggleImmersive)) {
+        if (!event.repeat && selectedDocumentId && !activeWebTabId && !webPdfModal.open && !editingFolderId &&
+            !aiDockMetrics.hasModalOverlay) {
+          event.preventDefault()
+          setThemeMenuOpen(false)
+          setBatchOptionsOpen(false)
+          setTranslationExportOpen(false)
+          setImmersiveDocument(immersive ? null : selectedDocumentId)
+        }
+        return
+      }
+
       if (matchesShortcutEvent(event, shortcuts.toggleTheme)) {
         event.preventDefault()
         setTheme(curr => (curr === 'light' ? 'sepia' : curr === 'sepia' ? 'dark' : 'light'))
@@ -3296,12 +2381,14 @@ export default function App(): React.JSX.Element {
       }
       if (matchesShortcutEvent(event, shortcuts.toggleLibrary)) {
         event.preventDefault()
-        setLibraryCollapsed(c => !c)
+        setImmersiveDocument(null)
+        setLibraryCollapsed(immersive ? false : !libraryCollapsed)
         return
       }
       if (matchesShortcutEvent(event, shortcuts.toggleAiChat)) {
         event.preventDefault()
-        setAiChatOpen(open => !open)
+        setImmersiveDocument(null)
+        setAiChatOpen(immersive ? true : !aiChatOpen)
         setAiChatDrawerExpanded(true)
         return
       }
@@ -3344,11 +2431,12 @@ export default function App(): React.JSX.Element {
         }
       } else if (matchesShortcutEvent(event, shortcuts.toggleAnnotations)) {
         event.preventDefault()
-        setAnnotationsOpen(open => !open)
+        setImmersiveDocument(null)
+        setAnnotationsOpen(immersive ? true : !annotationsOpen)
       } else if (matchesShortcutEvent(event, shortcuts.openCitation)) {
         event.preventDefault()
         setCitationOpen(true)
-      } else if (matchesShortcutEvent(event, shortcuts.quickHighlight) && selectionCompanion && !savingAnnotation) {
+      } else if (matchesShortcutEvent(event, shortcuts.quickHighlight) && selectionCompanion && !savingAnnotation && !editingAnnotation) {
         event.preventDefault()
         void handleCreateHighlight('yellow')
       }
@@ -3358,10 +2446,13 @@ export default function App(): React.JSX.Element {
   }, [
     onboardingOpen,
     settingsOpen,
+    immersive, activeWebTabId, webPdfModal.open, editingFolderId, aiDockMetrics.hasModalOverlay,
+    libraryCollapsed, aiChatOpen, annotationsOpen,
     appSettingsSection,
     citationOpen,
     shortcuts,
     peekState,
+    dismissPeek,
     explainState,
     selectedDocumentId,
     isCompareMode,
@@ -3373,6 +2464,7 @@ export default function App(): React.JSX.Element {
     getPaneToolbarRef,
     selectionCompanion,
     savingAnnotation,
+    editingAnnotation,
     handleCreateHighlight,
     clearOtherSecondarySelections,
     setSplitPanes
@@ -3552,52 +2644,13 @@ export default function App(): React.JSX.Element {
     }))
   }, [resolvedPanes])
 
-  const collectChatContexts = useCallback(
-    async (scope: AiChatScope): Promise<AiChatContextDocument[]> => {
-      if (scope === 'free' || resolvedPanes.length === 0) return []
-      const targets =
-        scope === 'all-open'
-          ? resolvedPanes
-          : [resolvedPanes.find(r => r.pane.id === effectiveActivePaneId) ?? resolvedPanes[0]]
-      const out: AiChatContextDocument[] = []
-      for (const item of targets) {
-        const index = resolvedPanes.indexOf(item)
-        const paneLabel =
-          resolvedPanes.length >= 2 ? formatPaneSlotLabel(index, resolvedPanes.length) : undefined
-        let pageNumber = mirrorState.currentPage
-        let rawText: string | null = null
-        if (index === 0) {
-          pageNumber = mirrorState.currentPage
-          rawText = extractPageTextRef.current ? await extractPageTextRef.current(pageNumber) : null
-        } else {
-          const reader = paneStudyHandlesRef.current.get(item.pane.id)
-          if (reader) {
-            pageNumber = reader.getPageNumber()
-            rawText = await reader.extractCurrentPageText()
-          }
-        }
-        const cleaned = rawText ? rawText.replace(/\s+/g, ' ').trim().slice(0, 2600) : undefined
-        out.push({
-          documentId: item.document.id,
-          title: (item.document.displayTitle || item.document.originalFilename).slice(0, 200),
-          ...(paneLabel ? { paneLabel } : {}),
-          pageNumber,
-          ...(cleaned ? { excerpt: cleaned } : {})
-        })
-      }
-      return out
-    },
-    [resolvedPanes, effectiveActivePaneId, mirrorState.currentPage]
-  )
+  const { collectChatContexts, collectSkillContexts } = useStudyContexts({
+    resolvedPanes, effectiveActivePaneId, mirrorState, paneStudyHandlesRef, extractPageTextRef, annotationsByDocId
+  })
 
   const handlePrepareRagIndex = useCallback(
     async (scope: AiChatScope): Promise<void> => {
-      if (scope === 'free' || resolvedPanesRef.current.length === 0) return
-      const panes = resolvedPanesRef.current
-      const targets =
-        scope === 'all-open'
-          ? panes
-          : [panes.find(r => r.pane.id === effectiveActivePaneId) ?? panes[0]]
+      const targets = selectContextPanes(resolvedPanesRef.current, effectiveActivePaneId, scope)
       for (const item of targets) {
         if (!item) continue
         const handle = resolvePaneHandle(item.pane.id)
@@ -3620,65 +2673,10 @@ export default function App(): React.JSX.Element {
       const handle = resolvePaneHandle(targetPaneId)
       if (!handle || handle.documentId !== citation.documentId) return
       setActivePaneId(targetPaneId)
-      setPeekState(null)
-      setPeekPinned(false)
+      closePeek()
       void handle.focusCitation(citation, matchedQuoteText)
     },
-    [effectiveActivePaneId, resolvePaneHandle, setActivePaneId]
-  )
-
-  const collectSkillContexts = useCallback(
-    async (scope: AiChatScope, sampling?: SkillSamplingOptions): Promise<AiChatContextDocument[]> => {
-      if (scope === 'free' || resolvedPanes.length === 0) return []
-      const targets =
-        scope === 'all-open'
-          ? resolvedPanes
-          : [resolvedPanes.find(r => r.pane.id === effectiveActivePaneId) ?? resolvedPanes[0]]
-      const out: AiChatContextDocument[] = []
-
-      for (const item of targets) {
-        const index = resolvedPanes.indexOf(item)
-        const paneLabel =
-          resolvedPanes.length >= 2 ? formatPaneSlotLabel(index, resolvedPanes.length) : undefined
-        const reader = paneStudyHandlesRef.current.get(item.pane.id)
-        const currentPage = index === 0 ? mirrorState.currentPage : (reader?.getPageNumber() ?? 1)
-        const pageCount = Math.max(1, index === 0 ? mirrorState.pageCount : (reader?.getPageCount() ?? 1))
-        const extractor = index === 0 ? extractPageTextRef.current : (reader ? reader.extractPageText : null)
-
-        const candidatePages = selectBalancedSkillPages({
-          pageCount,
-          currentPage,
-          mode: sampling?.mode,
-          customRange: sampling?.customRange
-        })
-
-        const pageTexts: Array<{ pageNumber: number; text: string }> = []
-        for (const p of candidatePages) {
-          if (!extractor) break
-          const rawText = await extractor(p).catch(() => null)
-          if (rawText && rawText.trim()) {
-            pageTexts.push({ pageNumber: p, text: rawText })
-          }
-        }
-
-        const docAnnotations = annotationsByDocId.get(item.document.id) ?? []
-        const { excerpt: fullExcerpt } = assembleSkillExcerpt({
-          pageTexts,
-          annotations: docAnnotations,
-          maxChars: 15_600
-        })
-
-        out.push({
-          documentId: item.document.id,
-          title: (item.document.displayTitle || item.document.originalFilename).slice(0, 200),
-          ...(paneLabel ? { paneLabel } : {}),
-          pageNumber: currentPage,
-          ...(fullExcerpt ? { excerpt: fullExcerpt } : {})
-        })
-      }
-      return out
-    },
-    [resolvedPanes, effectiveActivePaneId, mirrorState.currentPage, mirrorState.pageCount, annotationsByDocId]
+    [effectiveActivePaneId, resolvePaneHandle, setActivePaneId, closePeek]
   )
 
   const openPaneSummaries = useMemo(
@@ -3715,7 +2713,7 @@ export default function App(): React.JSX.Element {
     const index = resolvedPanes.findIndex(item => item.pane.id === targetPaneId)
     if (index < 0) return activePaneLabel
     return formatPaneSlotLabel(index, resolvedPanes.length)
-  }, [isCompareMode, effectiveSelection?.paneId, effectiveActivePaneId, resolvedPanes, activePaneLabel])
+  }, [isCompareMode, effectiveSelection?.paneId, effectiveActivePaneId, resolvedPanes, activePaneLabel, peekPaneIdRef])
 
   const handleFocusPaneAtPoint = useCallback((clientX: number, clientY: number): void => {
     const panels = workspaceRef.current?.querySelectorAll<HTMLElement>('.reader-panel[data-pane-id]')
@@ -3764,6 +2762,7 @@ export default function App(): React.JSX.Element {
   }, [activeWebTab, aiChatOpen, aiChatDrawerExpanded, aiChatDockMode])
 
   const isWebTabObstructed = Boolean(
+    center.open ||
     settingsOpen ||
       appSettingsSection !== null ||
       webPdfModal.open ||
@@ -3831,11 +2830,16 @@ export default function App(): React.JSX.Element {
   return (
     <div
       className="app-shell"
+      data-immersive={immersive || undefined}
       data-onboarding-ready={onboardingReady ? 'true' : 'false'}
       onDragOver={onShellDragOver}
       onDrop={onShellDrop}
     >
       <WorkspaceHeader
+        pendingTasks={center.outstanding.size}
+        onOpenTasks={() => center.setOpen(true)}
+        onEnterImmersive={activeWebTab ? undefined : () => setImmersiveDocument(selectedDocumentId)}
+        immersiveShortcut={shortcuts.toggleImmersive}
         libraryCollapsed={libraryCollapsed}
         onToggleLibrary={() => setLibraryCollapsed(collapsed => !collapsed)}
         researchBadgeLabel={researchBadgeLabel}
@@ -3902,7 +2906,12 @@ export default function App(): React.JSX.Element {
           batchQueue={batchQueue}
           failedPages={failedPages}
           onRetryFailed={() => {
-            if (failedPages) void handleTranslateBatch(1, { retry: failedPages })
+            if (!failedPages) return
+            const task = center.tasks.find(t => t.documentId === selectedDocumentId)
+            const pages = Object.keys(failedPages).map(Number)
+            if (task && pages.every(page => task.failed.includes(page))) {
+              center.scheduler.action(task.documentId, 'retry', pages)
+            } else void handleTranslateBatch(1, { retry: failedPages })
           }}
           isCurrentFullyTranslated={isCurrentFullyTranslated}
           hasCurrentLayout={Boolean(currentLayout)}
@@ -3939,7 +2948,16 @@ export default function App(): React.JSX.Element {
             void handleTranslatePage(pageNumber, force)
           }}
           onTranslateBatch={(startPage, options) => {
-            void handleTranslateBatch(startPage, options)
+            const doc = library.selected
+            if (!doc?.pageCount || doc.isTemporary || !center.configured) {
+              void handleTranslateBatch(startPage, options)
+              return
+            }
+            setBatchOptionsOpen(false)
+            const range = options?.rangeText?.trim() || `${startPage}-${doc.pageCount}`
+            if (!center.scheduler.start([doc.id], range, Boolean(options?.skipReferences))) {
+              center.setOpen(true)
+            }
           }}
           onToggleBatchOptions={() => {
             setTranslationExportOpen(false)
@@ -3962,6 +2980,8 @@ export default function App(): React.JSX.Element {
           onToggleCompareMode={handleToggleCompareMode}
         />
       ) : null}
+      {immersive && <ImmersiveBar title={activeDocument?.displayTitle ?? library.selected?.displayTitle ?? ''}
+        onExit={() => setImmersiveDocument(null)} />}
       <main
         ref={workspaceRef}
         className={workspaceClasses.join(' ')}
@@ -3972,6 +2992,7 @@ export default function App(): React.JSX.Element {
         onDrop={onWorkspaceDrop}
       >
         <LibraryPanel
+          originalIndex={originalIndex}
           documents={library.documents}
           temporaryDocuments={library.temporaryDocuments}
           pendingWebImports={pendingWebImports}
@@ -4032,14 +3053,7 @@ export default function App(): React.JSX.Element {
               setOpenTabIds([])
               setSplitPanes([])
               setLastClosedDocumentId(null)
-              for (const tab of webTabsRef.current) {
-                void window.paperflow.closeWebTab(tab.id).catch(() => {})
-              }
-              setWebTabs([])
-              setActiveWebTabId(null)
-              setPendingWebImports([])
-              setRecentlyImportedDocId(null)
-              setLibraryNoticeAction(null)
+              resetWebImports()
               setExpandedPaneId(null)
               resetOpenReaderOverlays()
               setDocViewModes({})
@@ -4060,7 +3074,7 @@ export default function App(): React.JSX.Element {
           onToggleExportIncludeNotes={setExportIncludeNotes}
           onDismissError={library.dismissErrors}
           onDismissNotice={() => {
-            setLibraryNoticeAction(null)
+            clearImportNotice()
             library.dismissNotice()
           }}
           onReportError={library.reportError}
@@ -4319,7 +3333,7 @@ export default function App(): React.JSX.Element {
                     saveProgress={writes.saveProgress}
                     key={primaryPane.document.id}
                     document={primaryPane.document}
-                    layoutKey={primaryPaneViewMode}
+                    layoutKey={primaryPaneViewMode + (immersive ? '-immersive' : '')}
                     translationPageNumbers={primaryPaneViewMode === 'source' ? undefined : visibleTranslationPages}
                     onKeyboardNavigate={primaryPaneViewMode === 'translation' ? navigatePrimaryReader : undefined}
                     onRevealSearch={primaryPaneViewMode === 'translation' ? () => handleChangePaneViewMode(primaryPane.pane.id, 'dual') : undefined}
@@ -4409,6 +3423,7 @@ export default function App(): React.JSX.Element {
               const index = offset + 1
               return (
                 <SplitPdfPane
+                  immersive={immersive}
                   saveProgress={writes.saveProgress}
                   key={item.pane.id}
                   pane={item.pane}
@@ -4483,7 +3498,7 @@ export default function App(): React.JSX.Element {
                   saveProgress={writes.saveProgress}
                   key={library.selected.id}
                   document={library.selected}
-                  layoutKey={viewMode}
+                  layoutKey={viewMode + (immersive ? '-immersive' : '')}
                   translationPageNumbers={viewMode === 'source' ? undefined : visibleTranslationPages}
                   onKeyboardNavigate={viewMode === 'translation' ? navigatePrimaryReader : undefined}
                   onRevealSearch={viewMode === 'translation' ? () => setViewMode('dual') : undefined}
@@ -4633,7 +3648,14 @@ export default function App(): React.JSX.Element {
             onCreateHighlight={handleCreateHighlight}
             onUpdateAnnotation={handleUpdateAnnotation}
             onDeleteAnnotation={handleDeleteAnnotation}
-            onCloseNoteEditor={() => setEditingAnnotation(null)}
+            onCloseNoteEditor={() => {
+              // 跨页高亮编辑时只联动被点击页。关闭后不要把这一页的投影当成新选区。
+              if (activeEditingAnnotation?.additionalPages?.length && editingAnnotation) {
+                resolvePaneHandle(editingAnnotation.paneId)?.clearSelection()
+                setSecondarySelection(null)
+              }
+              setEditingAnnotation(null)
+            }}
             onExplain={handleExplainSelection}
             onSaveExplainAsNote={handleSaveExplainAsNote}
             onCloseExplain={() => {
@@ -4648,11 +3670,7 @@ export default function App(): React.JSX.Element {
               window.getSelection()?.removeAllRanges()
             }}
             onPeekReference={handlePeekReference}
-            onClosePeek={() => {
-              peekRequestIdRef.current += 1
-              setPeekState(null)
-              setPeekPinned(false)
-            }}
+            onClosePeek={closePeek}
             onTogglePeekPin={() => setPeekPinned(p => !p)}
             onJumpToPage={handleJumpToPage}
             onJumpToCitation={handleJumpToCitation}
@@ -4668,6 +3686,7 @@ export default function App(): React.JSX.Element {
               if (effectiveSelection?.paneId) {
                 setActivePaneId(effectiveSelection.paneId)
               }
+              setImmersiveDocument(null)
               setAiChatPendingQuote(quoteText)
               setAiChatOpen(true)
               setAiChatDrawerExpanded(true)
@@ -4775,6 +3794,37 @@ export default function App(): React.JSX.Element {
           setSettingsOpen(true)
         }}
       />
+      {center.open && (
+        <TranslationTaskCenter
+          documents={library.documents}
+          selectedId={selectedDocumentId}
+          tasks={center.tasks}
+          engine={engineLabel ?? '当前引擎'}
+          language={center.language}
+          configured={center.configured}
+          usage={usageSummary}
+          error={center.error}
+          concurrency={center.concurrency}
+          intervalMs={center.intervalMs}
+          onConcurrency={center.scheduler.setConcurrency}
+          onInterval={center.scheduler.setIntervalMs}
+          onStart={center.scheduler.start}
+          onAction={(id, action) => {
+            if (action === 'read') {
+              center.setOpen(false)
+              handleOpenDocument(id)
+            } else center.scheduler.action(id, action)
+          }}
+          onPauseAll={center.scheduler.pauseAll}
+          onClearCompleted={center.scheduler.clearCompleted}
+          onClose={() => center.setOpen(false)}
+          onSettings={() => {
+            center.setOpen(false)
+            setSettingsFocusSection('default')
+            setSettingsOpen(true)
+          }}
+        />
+      )}
       <TranslationSettingsModal
         open={settingsOpen}
         documentId={activeDocumentId}
@@ -4790,11 +3840,13 @@ export default function App(): React.JSX.Element {
         }}
         onBalanceUpdated={setProviderBalance}
         onUsageUpdated={setUsageSummary}
+        onBeforeSave={center.scheduler.pauseAll}
+        onBeforeCacheClear={id => center.scheduler.action(id, 'pause')}
         onSaved={settings => {
+          invalidateTranslationSession()
           setTranslationSettings(settings)
           setTranslationError(null)
           setUnconfiguredPrompt(null)
-          setTranslationRevision(r => r + 1)
           const pendingDocId = settingsFromUnconfiguredPromptRef.current
           settingsFromUnconfiguredPromptRef.current = null
           if (
@@ -4807,18 +3859,9 @@ export default function App(): React.JSX.Element {
           }
           void refreshUsageAndBalance()
           void refreshDocumentScope(activeDocumentId)
-          if (selectedDocumentId && mirrorState.pageCount > 0) {
-            queriedCachePagesRef.current.clear()
-            setTranslationsByPage(new Map())
-            const minPage = Math.max(1, mirrorState.currentPage - 1)
-            const maxPage = Math.min(mirrorState.pageCount, mirrorState.currentPage + 1)
-            for (let p = minPage; p <= maxPage; p += 1) {
-              queriedCachePagesRef.current.add(p)
-              void loadPageCache(selectedDocumentId, p)
-            }
-          }
         }}
         onDocumentCacheCleared={docId => {
+          center.scheduler.action(docId, 'remove')
           forgetTranslation(docId)
           if (autoTranslateRequestedDocumentRef.current === docId) autoTranslateRequestedDocumentRef.current = null
           if (selectedDocumentIdRef.current === docId) {
@@ -4843,6 +3886,7 @@ export default function App(): React.JSX.Element {
         allFolders={library.folders}
         onClose={() => setEditingFolderId(null)}
         onSave={async input => {
+          if (input.glossary !== undefined) center.scheduler.pauseAll()
           const updated = await library.updateFolder(input)
           if (updated) {
             void refreshDocumentScope(activeDocumentId)

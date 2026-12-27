@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { gunzipSync } from 'node:zlib'
@@ -21,6 +22,10 @@ export interface OfflineDictionaryHit {
   definitions: QuickTranslateDefinitionGroup[]
   conciseText: string
 }
+
+// 随包 ECDICT 1.0.28 的实测统计。仅当压缩文件完全匹配时跳过解压，更新词库后自动回退到实际解析。
+const BUNDLED_SHA256 = 'bf19d3b7049720cafba16a7483c1f2231f4c0e7949c68a69eda5d28860577464'
+const BUNDLED_STATS = { entryCount: 80030, inflectionCount: 52282 }
 
 const DOMAIN_TAG_RE = /^\[(计|数|物|化|医|生|电|机|经|法|逻|统|工|信|音|军|建|农|心|哲|语|史|地|体|艺|天|矿|冶|航|水|林|纺|印|食|商|体|美|英|古|俚|口|文)\]/
 const POS_PREFIX_RE = /^((?:[a-z]{1,4}\.(?:\s*&\s*[a-z]{1,4}\.)?)|(?:\[[^\]]{1,8}\]))\s*(.*)$/i
@@ -247,18 +252,18 @@ export class OfflineDictionary {
   private readonly filePath: string
   private bundle: OfflineDictionaryBundle | null = null
   private loadAttempted = false
+  private verifiedBundledStats = false
 
   constructor(filePath?: string) {
     this.filePath = filePath ?? resolveDefaultDictionaryPath()
   }
 
-  private ensureLoaded(): OfflineDictionaryBundle | null {
+  private ensureLoaded(bytes?: Buffer): OfflineDictionaryBundle | null {
     if (this.bundle) return this.bundle
     if (this.loadAttempted) return null
     this.loadAttempted = true
     try {
-      if (!existsSync(this.filePath)) return null
-      const compressed = readFileSync(this.filePath)
+      const compressed = bytes ?? readFileSync(this.filePath)
       const json = gunzipSync(compressed).toString('utf8')
       const parsed = JSON.parse(json) as Partial<OfflineDictionaryBundle>
       if (!parsed || typeof parsed !== 'object' || !parsed.words || !parsed.lemmas) {
@@ -283,10 +288,22 @@ export class OfflineDictionary {
   }
 
   getStats(): { entryCount: number; inflectionCount: number } {
-    const loaded = this.ensureLoaded()
+    if (!this.loadAttempted) {
+      if (this.verifiedBundledStats) return { ...BUNDLED_STATS }
+      try {
+        const bytes = readFileSync(this.filePath)
+        if (createHash('sha256').update(bytes).digest('hex') === BUNDLED_SHA256) {
+          this.verifiedBundledStats = true
+          return { ...BUNDLED_STATS }
+        }
+        this.ensureLoaded(bytes)
+      } catch {
+        this.loadAttempted = true
+      }
+    }
     return {
-      entryCount: loaded?.entryCount ?? 0,
-      inflectionCount: loaded?.inflectionCount ?? 0
+      entryCount: this.bundle?.entryCount ?? 0,
+      inflectionCount: this.bundle?.inflectionCount ?? 0
     }
   }
 
@@ -315,11 +332,10 @@ export class OfflineDictionary {
   }
 
   lookup(rawQuery: string): OfflineDictionaryHit | null {
-    const bundle = this.ensureLoaded()
-    if (!bundle) return null
-
     const normalized = normalizeDictionaryQuery(rawQuery)
     if (!normalized) return null
+    const bundle = this.ensureLoaded()
+    if (!bundle) return null
 
     // 1. 精确命中
     const direct = this.readEntry(bundle, normalized)

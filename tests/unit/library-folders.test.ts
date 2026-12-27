@@ -1,3 +1,4 @@
+import { DATABASE_VERSION } from '../../src/main/services/database/migrations'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -116,7 +117,7 @@ describe('Zotero 分类文件夹数据库迁移、层级 CRUD 与跨学科词库
     db = new LibraryDatabase(dbPath)
     const inspect = new Database(dbPath, { readonly: true })
     try {
-      expect(inspect.pragma('user_version', { simple: true })).toBe(9)
+      expect(inspect.pragma('user_version', { simple: true })).toBe(DATABASE_VERSION)
     } finally {
       inspect.close()
     }

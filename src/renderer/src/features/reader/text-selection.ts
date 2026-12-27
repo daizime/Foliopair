@@ -40,9 +40,21 @@ function stopGesture(): void {
   pointerPosition = null
 }
 
+/** 失焦或指针中断不等同于用户松开鼠标。只撤回本次手势尚未确认的临时选区。 */
+function cancelGesture(): void {
+  const active = gesture
+  stopGesture()
+  if (!active?.anchor || active.blocked) return
+  const selection = document.getSelection()
+  if (selection?.anchorNode === active.anchor.node && selection.anchorOffset === active.anchor.offset &&
+      selection.focusNode === active.focus?.node && selection.focusOffset === active.focus.offset) {
+    selection.removeAllRanges()
+  }
+}
+
 function recordPointer(event: PointerEvent): void {
   if (event.type === 'pointerdown' && (event.pointerType !== 'mouse' || !event.isPrimary)) stopGesture()
-  if (gesture && event.pointerType === 'mouse' && event.type === 'pointermove' && event.buttons !== 1) stopGesture()
+  if (gesture && event.pointerType === 'mouse' && event.type === 'pointermove' && event.buttons !== 1) cancelGesture()
   if (event.type === 'pointerup') stopAutoScroll()
   pointerType = event.pointerType
   pointerPosition = event.pointerType === 'mouse' && event.isPrimary ? {
@@ -376,18 +388,18 @@ function installListeners(): void {
     restoreFocus()
   }, { signal: listeners.signal })
   document.addEventListener('mouseup', event => { const point = mousePosition(event); if (event.button === 0) { move(event, point); stopGesture() } }, options)
-  document.addEventListener('pointercancel', stopGesture, options)
+  document.addEventListener('pointercancel', cancelGesture, options)
   document.addEventListener('mouseout', event => { if (event.relatedTarget === null) stopGesture() }, options)
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape' || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) stopGesture()
   }, { signal: listeners.signal })
   document.addEventListener('focusin', event => {
-    if (gesture && event.target instanceof Node && !gesture.root.contains(event.target)) stopGesture()
+    if (gesture && event.target instanceof Node && !gesture.root.contains(event.target)) cancelGesture()
   }, options)
   document.addEventListener('scroll', event => {
     if (gesture && !gesture.blocked && event.target === gesture.root) refreshFocus(gesture.pointer, false)
   }, options)
-  window.addEventListener('blur', stopGesture, { signal: listeners.signal })
+  window.addEventListener('blur', cancelGesture, { signal: listeners.signal })
 }
 
 /** 借用已渲染的公开文字节点；释放时撤销注册，不替换TextLayer或原始文字数据。 */

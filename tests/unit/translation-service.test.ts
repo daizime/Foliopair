@@ -1,3 +1,4 @@
+import { DATABASE_VERSION } from '../../src/main/services/database/migrations'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -66,6 +67,71 @@ function insertSampleDocument(db: LibraryDatabase): string {
   })
   return id
 }
+
+test.each(['删除文献', '重置文献库'])('合成对话：%s 后迟到的响应不能恢复文摘和历史', async action => {
+  const db = new LibraryDatabase(dbPath)
+  const docId = insertSampleDocument(db)
+  const sessionKey = `doc:${docId}`
+  let finish!: (response: Response) => void
+  const fetchImpl = vi.fn<typeof fetch>().mockReturnValue(new Promise(resolve => { finish = resolve }))
+  const service = new TranslationService({ database: db, safeStorage: fakeSafeStorage, fetchImpl })
+  try {
+    db.appendChatMessage({ sessionKey, role: 'user', content: '合成历史文摘' })
+    db.appendChatMessage({ sessionKey: 'workspace:general', role: 'user', content: '合成独立对话' })
+    const pending = service.chat({ sessionKey, scope: 'free', contexts: [], question: '合成问题' })
+    await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledOnce())
+    if (action === '删除文献') {
+      service.cancel(docId)
+      db.deleteDocument(docId)
+      expect(db.listChatMessages('workspace:general')).toHaveLength(1)
+    } else {
+      service.cancel()
+      db.resetLibrary()
+    }
+    finish(Response.json({ choices: [{ message: { content: '合成迟到响应' } }] }))
+    await expect(pending).rejects.toThrow(/取消/)
+    expect(db.listChatMessages(sessionKey)).toEqual([])
+  } finally {
+    service.cancelAll()
+    db.close()
+  }
+})
+
+test('切换语言会终止旧页翻译，新进度只携带当前请求版本（合成响应）', async () => {
+  const db = new LibraryDatabase(dbPath)
+  const documentId = insertSampleDocument(db)
+  let finish!: (response: Response) => void
+  const response = new Promise<Response>(resolve => { finish = resolve })
+  const reply = (text: string): Response => Response.json({
+    choices: [{ message: { content: JSON.stringify({ translations: [{ id: 'test', text }] }) } }]
+  })
+  const fetchImpl = vi.fn<typeof fetch>().mockReturnValueOnce(response).mockResolvedValueOnce(reply('新しい訳'))
+  const service = new TranslationService({ database: db, safeStorage: fakeSafeStorage, fetchImpl })
+  try {
+    const input = { documentId, pageNumber: 1, blocks: [
+      { blockId: 'test', kind: 'paragraph' as const, sourceText: 'Synthetic.', sourceHash: '2222222222222222' }
+    ] }
+    const progress = vi.fn()
+    const stale = service.translatePage({ ...input, clientRevision: 0 }, progress)
+    await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledOnce())
+    const current = service.getSettings()
+    service.saveSettings({
+      provider: 'openai-compatible', targetLanguage: 'ja',
+      openai: { baseUrl: current.openai.baseUrl, model: current.openai.model },
+      cli: { preset: 'codex', command: 'codex', model: '', extraArgs: [], timeoutSec: 60 }
+    })
+    finish(reply('旧译文'))
+    await expect(stale).rejects.toMatchObject({ code: 'CANCELLED' })
+    expect(progress).not.toHaveBeenCalled()
+    await service.translatePage({ ...input, clientRevision: 1 }, progress)
+    expect(progress).toHaveBeenCalledWith(expect.objectContaining({ clientRevision: 1 }))
+    expect(db.getPageTranslations(documentId, 1, 'zh-CN')).toHaveLength(0)
+    expect(db.getPageTranslations(documentId, 1, 'ja')[0]?.translatedText).toBe('新しい訳')
+  } finally {
+    service.cancelAll()
+    db.close()
+  }
+})
 
 test('合成论文在检索期间取消对话后不会继续发出模型请求', async () => {
   const db = new LibraryDatabase(dbPath)
@@ -201,7 +267,7 @@ describe('SQLite v1 -> v2 无损迁移与缓存级联', () => {
       db.deleteDocument(docId)
       const inspect = new Database(dbPath, { readonly: true })
       try {
-        expect(inspect.pragma('user_version', { simple: true })).toBe(9)
+        expect(inspect.pragma('user_version', { simple: true })).toBe(DATABASE_VERSION)
         expect(inspect.prepare('SELECT COUNT(*) AS cnt FROM translation_cache').get()).toEqual({ cnt: 0 })
         expect(inspect.prepare('SELECT COUNT(*) AS cnt FROM annotations').get()).toEqual({ cnt: 0 })
       } finally {

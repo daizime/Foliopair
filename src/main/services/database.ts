@@ -8,6 +8,7 @@ import type {
   AiChatRole,
   AiMessageCitation,
   AnnotationColor,
+  AnnotationPage,
   AnnotationRecord,
   AnnotationRect,
   CreateAnnotationInput,
@@ -16,9 +17,11 @@ import type {
   DocumentRagStatus,
   DocumentRecord,
   GlossaryEntry,
+  IndexOriginalPagesInput,
   LibraryFolder,
   LibrarySearchHit,
   LibrarySearchScope,
+  OriginalIndexState,
   RagChunkRect,
   ReaderState,
   ReadingStatus,
@@ -31,6 +34,7 @@ import type {
 } from '../../shared/contracts'
 import { buildRagSearchTokens } from '../../shared/rag-tokens'
 import {
+  additionalAnnotationPagesSchema,
   annotationIdSchema,
   chatSessionKeySchema,
   createAnnotationInputSchema,
@@ -39,6 +43,7 @@ import {
   documentIdSchema,
   folderIdSchema,
   glossaryEntrySchema,
+  indexOriginalPagesInputSchema,
   pageNumberSchema,
   readerStateSchema,
   readingStatusSchema,
@@ -52,6 +57,7 @@ import { parseTagsJson } from './database/document-tags'
 import { searchLibrary } from './database/library-search'
 
 export const DOC_SUMMARY_SETTING_PREFIX = 'doc.summary.v1:'
+export const QUICK_TRANSLATE_CACHE_KEY = 'quickTranslate.cache.v1'
 
 export interface StoredRagChunk {
   chunkId: string
@@ -169,11 +175,15 @@ interface AnnotationRow {
   note: string
   rects_json: string
   sentence_ids_json: string
+  additional_pages_json: string
   created_at: string
   updated_at: string
 }
 
 function toAnnotationRecord(row: AnnotationRow): AnnotationRecord {
+  const additionalPages = row.additional_pages_json === '[]'
+    ? undefined
+    : additionalAnnotationPagesSchema.parse(JSON.parse(row.additional_pages_json))
   let rects: AnnotationRect[] = []
   let sentenceIds: string[] = []
   try {
@@ -201,6 +211,7 @@ function toAnnotationRecord(row: AnnotationRow): AnnotationRecord {
     note: row.note,
     rects,
     sentenceIds,
+    ...(additionalPages?.length ? { additionalPages } : {}),
     createdAt: row.created_at,
     updatedAt: row.updated_at
   }
@@ -567,6 +578,9 @@ export class LibraryDatabase {
     const count = pageNumberSchema.parse(pageCount)
     this.database.transaction(() => {
       this.database.prepare('UPDATE documents SET page_count = ? WHERE id = ?').run(count, document.id)
+      if (document.pageCount !== null && count < document.pageCount) {
+        this.database.prepare('DELETE FROM original_pages WHERE document_id = ? AND page_number > ?').run(document.id, count)
+      }
       this.database.prepare('UPDATE reader_state SET page_number = ? WHERE document_id = ? AND page_number > ?')
         .run(count, document.id, count)
     })()
@@ -587,6 +601,7 @@ export class LibraryDatabase {
       const result = this.database.prepare('DELETE FROM documents WHERE id = ?').run(document.id)
       if (result.changes !== 1) throw new Error('文献不存在，请重新选择文献。')
       this.database.prepare('DELETE FROM app_settings WHERE key = ?').run(`${DOC_SUMMARY_SETTING_PREFIX}${document.id}`)
+      this.clearChatMessages(`doc:${document.id}`)
       return document
     })
     return tx()
@@ -717,7 +732,7 @@ export class LibraryDatabase {
   listAnnotations(documentId: string): AnnotationRecord[] {
     const document = this.requireDocument(documentId)
     const rows = this.database.prepare(`
-      SELECT id, document_id, page_number, color, quote_text, note, rects_json, sentence_ids_json, created_at, updated_at
+      SELECT id, document_id, page_number, color, quote_text, note, rects_json, sentence_ids_json, additional_pages_json, created_at, updated_at
       FROM annotations
       WHERE document_id = ?
       ORDER BY page_number ASC, created_at ASC
@@ -725,30 +740,35 @@ export class LibraryDatabase {
     return rows.map(toAnnotationRecord)
   }
 
-  createAnnotation(input: CreateAnnotationInput): AnnotationRecord {
-    const validated = createAnnotationInputSchema.parse(input)
-    const document = this.requireDocument(validated.documentId)
-    const now = new Date().toISOString()
-    const id = randomUUID()
-    const note = (validated.note ?? '').trim()
-    const sentenceIds = validated.sentenceIds ?? []
+  private insertAnnotation(input: CreateAnnotationInput, id: string, createdAt: string, updatedAt: string): void {
+    const document = this.requireDocument(input.documentId)
+    const lastPage = input.additionalPages?.at(-1)?.pageNumber ?? input.pageNumber
+    if (document.pageCount !== null && lastPage > document.pageCount) throw new Error('批注页码超出文献页数。')
     this.database.prepare(`
       INSERT INTO annotations (
-        id, document_id, page_number, color, quote_text, note, rects_json, sentence_ids_json, created_at, updated_at
+        id, document_id, page_number, color, quote_text, note, rects_json, sentence_ids_json, additional_pages_json, created_at, updated_at
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       id,
       document.id,
-      validated.pageNumber,
-      validated.color,
-      validated.quoteText,
-      note,
-      JSON.stringify(validated.rects),
-      JSON.stringify(sentenceIds),
-      now,
-      now
+      input.pageNumber,
+      input.color,
+      input.quoteText,
+      input.note ?? '',
+      JSON.stringify(input.rects),
+      JSON.stringify(input.sentenceIds ?? []),
+      JSON.stringify(input.additionalPages ?? []),
+      createdAt,
+      updatedAt
     )
+  }
+
+  createAnnotation(input: CreateAnnotationInput): AnnotationRecord {
+    const validated = createAnnotationInputSchema.parse(input)
+    const now = new Date().toISOString()
+    const id = randomUUID()
+    this.insertAnnotation(validated, id, now, now)
     const row = this.database.prepare('SELECT * FROM annotations WHERE id = ?').get(id) as AnnotationRow | undefined
     if (!row) throw new Error('批注保存失败。')
     return toAnnotationRecord(row)
@@ -1086,6 +1106,7 @@ export class LibraryDatabase {
     note: string
     rects: AnnotationRect[]
     sentenceIds: string[]
+    additionalPages?: AnnotationPage[]
     createdAt?: string
     updatedAt?: string
   }): boolean {
@@ -1096,52 +1117,72 @@ export class LibraryDatabase {
       quoteText: input.quoteText,
       note: input.note,
       rects: input.rects,
-      sentenceIds: input.sentenceIds
+      sentenceIds: input.sentenceIds,
+      additionalPages: input.additionalPages
     })
-    const document = this.requireDocument(validated.documentId)
     const note = (validated.note ?? '').trim()
     const sourceId = input.id === undefined ? undefined : annotationIdSchema.parse(input.id)
     if (sourceId) {
       const existing = this.database.prepare('SELECT document_id FROM annotations WHERE id = ?').get(sourceId) as { document_id: string } | undefined
-      if (existing?.document_id === document.id) return false
+      if (existing?.document_id === validated.documentId) return false
       if (existing) throw new Error('备份批注 ID 与其他文献中的批注冲突。')
     } else {
       // 旧包不含批注 ID，按完整定位和句子身份比较，不能仅凭同页同词去重。
       const candidates = this.database.prepare(`
         SELECT * FROM annotations
         WHERE document_id = ? AND page_number = ? AND color = ? AND quote_text = ? AND note = ?
-      `).all(document.id, validated.pageNumber, validated.color, validated.quoteText, note) as AnnotationRow[]
+      `).all(validated.documentId, validated.pageNumber, validated.color, validated.quoteText, note) as AnnotationRow[]
       const expectedRects = JSON.stringify(validated.rects)
       const expectedSentences = JSON.stringify(validated.sentenceIds ?? [])
+      const expectedPages = JSON.stringify(validated.additionalPages ?? [])
       if (candidates.some(row => row.rects_json === expectedRects && row.sentence_ids_json === expectedSentences &&
+        row.additional_pages_json === expectedPages &&
         (!input.createdAt || row.created_at === input.createdAt))) return false
     }
 
     const now = new Date().toISOString()
-    this.database
-      .prepare(`
-        INSERT INTO annotations (
-          id, document_id, page_number, color, quote_text, note, rects_json, sentence_ids_json, created_at, updated_at
-        )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `)
-      .run(
-        sourceId ?? randomUUID(),
-        document.id,
-        validated.pageNumber,
-        validated.color,
-        validated.quoteText,
-        note,
-        JSON.stringify(validated.rects),
-        JSON.stringify(validated.sentenceIds ?? []),
-        input.createdAt || now,
-        input.updatedAt || now
-      )
+    this.insertAnnotation(validated, sourceId ?? randomUUID(), input.createdAt || now, input.updatedAt || now)
     return true
   }
 
   searchLibrary(rawQuery: string, scope?: LibrarySearchScope): LibrarySearchHit[] {
     return searchLibrary(this.database, rawQuery, scope)
+  }
+
+  private requireIndexableDocument(id: string): StoredDocumentRecord {
+    const document = this.requireDocument(id)
+    if (document.isTemporary) throw new Error('请先将临时文献收入文献库，再建立原文索引。')
+    return document
+  }
+
+  getOriginalIndex(documentId: string): OriginalIndexState {
+    const document = this.requireIndexableDocument(documentId)
+    const rows = this.database.prepare(`
+      SELECT page_number, text = '' AS empty FROM original_pages WHERE document_id = ? ORDER BY page_number
+    `).all(document.id) as Array<{ page_number: number; empty: number }>
+    return {
+      pageCount: document.pageCount,
+      indexedPages: rows.map(row => row.page_number),
+      emptyPages: rows.reduce((sum, row) => sum + row.empty, 0)
+    }
+  }
+
+  indexOriginalPages(input: IndexOriginalPagesInput): void {
+    const { documentId, pageCount, pages } = indexOriginalPagesInputSchema.parse(input)
+    this.database.transaction(() => {
+      const document = this.requireIndexableDocument(documentId)
+      if (document.pageCount === null) this.updatePageCount(documentId, pageCount)
+      else if (pageCount !== document.pageCount) throw new Error('原文索引的页数与文献不一致。')
+      const write = this.database.prepare(`
+        INSERT INTO original_pages (document_id, page_number, text) VALUES (?, ?, ?)
+        ON CONFLICT (document_id, page_number) DO UPDATE SET text = excluded.text
+        WHERE original_pages.text <> excluded.text
+      `)
+      for (const page of pages) {
+        // 与阅读器的文内查找一致。空页也入库，续建时避免反复解析扫描页。
+        write.run(documentId, page.pageNumber, page.text.replace(/\s+/gu, ' ').trim())
+      }
+    })()
   }
 
   listChatMessages(sessionKey: string): AiChatMessageRecord[] {
@@ -1459,6 +1500,7 @@ export class LibraryDatabase {
       this.database.prepare('DELETE FROM documents').run()
       this.database.prepare('DELETE FROM folders').run()
       this.database.prepare('DELETE FROM app_settings WHERE key LIKE ?').run(`${DOC_SUMMARY_SETTING_PREFIX}%`)
+      this.deleteSetting(QUICK_TRANSLATE_CACHE_KEY)
       return {
         deletedDocuments: docCountRow.count,
         deletedFolders: folderCountRow.count

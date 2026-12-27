@@ -22,11 +22,14 @@ import {
   type InlineFormulaSpan,
   type PageLayoutResult
 } from '../reader/layout-analysis'
-import { cleanSelectedQuoteText, type PagePoint, type PageRect } from '../reader/pdf-geometry'
+import type { PagePoint, PageRect } from '../reader/pdf-geometry'
 import type { PageBackdropSnapshot, ReaderMirrorState } from '../reader/PdfViewer'
 import { mapColorToDarkPaperFilter } from './dark-paper-color'
 import { isUsableTranslation } from './pane-translation-helpers'
 import { pickAnnotationForSentenceIds, resolvePageAnnotations } from './translation-annotations'
+import {
+  collectSelectedTranslatedSentences, isCurrentTranslationDraft, translatedSentenceQuote, toTranslationSvgRect
+} from './translation-selection'
 import { useTranslationViewport } from './useTranslationViewport'
 import {
   alignBlockSentences,
@@ -125,116 +128,6 @@ export function countTranslatedBlocks(
     }
   }
   return { total, translated }
-}
-
-function collectSelectedTranslatedSentences(
-  scrollRoot: HTMLElement,
-  selection: Selection | null,
-  layouts: ReadonlyMap<number, PageLayoutResult>
-): TargetSentenceSelection | null {
-  if (!selection || selection.isCollapsed || selection.rangeCount === 0) return null
-  const anchorIn = selection.anchorNode ? scrollRoot.contains(selection.anchorNode) : false
-  const focusIn = selection.focusNode ? scrollRoot.contains(selection.focusNode) : false
-  if (!anchorIn && !focusIn) return null
-
-  const range = selection.getRangeAt(0)
-  const spans = scrollRoot.querySelectorAll<HTMLElement>('.translation-overlay-sentence[data-source-sentence-ids]')
-
-  let targetPageNumber: number | null = null
-  const sentenceIds: string[] = []
-  const blockKeys: string[] = []
-  const seenSentences = new Set<string>()
-  const seenBlocks = new Set<string>()
-
-  for (const span of spans) {
-    if (!span.isConnected || span.childNodes.length === 0) continue
-    if (!range.intersectsNode(span)) continue
-
-    let hasSelectedContent = false
-    const walker = document.createTreeWalker(span, NodeFilter.SHOW_TEXT)
-    let textNode = walker.nextNode() as Text | null
-    while (textNode) {
-      if (textNode.length > 0) {
-        try {
-          const startPos = range.comparePoint(textNode, 0)
-          const endPos = range.comparePoint(textNode, textNode.length)
-          if (endPos >= 0 && startPos <= 0) {
-            const selStart = range.startContainer === textNode ? range.startOffset : 0
-            const selEnd = range.endContainer === textNode ? range.endOffset : textNode.length
-            if (selEnd > selStart && textNode.data.slice(selStart, selEnd).trim()) {
-              hasSelectedContent = true
-              break
-            }
-          }
-        } catch {
-          // ignore cross-tree errors
-        }
-      }
-      textNode = walker.nextNode() as Text | null
-    }
-
-    if (!hasSelectedContent) {
-      const imgs = span.querySelectorAll<HTMLImageElement>('img.translation-inline-formula')
-      for (const img of imgs) {
-        const parent = img.parentNode
-        if (!parent) continue
-        const childIdx = Array.prototype.indexOf.call(parent.childNodes, img)
-        if (childIdx < 0) continue
-        try {
-          const beforeImg = range.comparePoint(parent, childIdx)
-          const afterImg = range.comparePoint(parent, childIdx + 1)
-          if ((beforeImg < 0 && afterImg > 0) || (beforeImg === 0 && afterImg === 0)) {
-            hasSelectedContent = true
-            break
-          }
-        } catch {
-          continue
-        }
-      }
-    }
-    if (!hasSelectedContent) continue
-
-    const pageEl = span.closest<HTMLElement>('.translation-page[data-page-number]')
-    const pageNum = pageEl ? Number.parseInt(pageEl.dataset.pageNumber ?? '', 10) : Number.NaN
-    if (!Number.isInteger(pageNum)) continue
-    if (targetPageNumber === null) targetPageNumber = pageNum
-    if (pageNum !== targetPageNumber) continue
-
-    const blockKey = span.dataset.blockKey ?? ''
-    if (blockKey && !seenBlocks.has(blockKey)) {
-      seenBlocks.add(blockKey)
-      blockKeys.push(blockKey)
-    }
-
-    const rawIds = span.dataset.sourceSentenceIds ?? ''
-    for (const id of rawIds.split(',')) {
-      if (id && !seenSentences.has(id)) {
-        seenSentences.add(id)
-        sentenceIds.push(id)
-      }
-    }
-  }
-
-  if (targetPageNumber === null || sentenceIds.length === 0) return null
-  const layout = layouts.get(targetPageNumber)
-  if (!layout) return null
-
-  const sentenceById = new Map(layout.sentences.map(s => [s.id, s]))
-  const sourceRects: PageRect[] = []
-  for (const id of sentenceIds) {
-    const sentence = sentenceById.get(id)
-    if (sentence) sourceRects.push(...sentence.rects)
-  }
-  if (sourceRects.length === 0) return null
-
-  return {
-    pageNumber: targetPageNumber,
-    sentenceIds,
-    blockKeys,
-    sourceRects,
-    selectedText: cleanSelectedQuoteText(selection.toString()) ?? undefined,
-    toggleIfSame: false
-  }
 }
 
 interface MirrorBackdropCanvasProps {
@@ -346,8 +239,7 @@ interface OverlayPageContentProps {
 }
 
 interface EditingBlockState {
-  blockKey: string
-  sourceHash: string
+  original: TranslatedBlockRecord
   draft: string
   left: number
   top: number
@@ -398,11 +290,31 @@ const OverlayPageContent = memo(function OverlayPageContent({
     } | null
   } | null>(null)
   const [marqueeBox, setMarqueeBox] = useState<PageRect | null>(null)
-  const [editingBlock, setEditingBlock] = useState<EditingBlockState | null>(null)
+  const [pendingEdit, setEditingBlock] = useState<EditingBlockState | null>(null)
+  const editingBlock = pendingEdit && isCurrentTranslationDraft(
+    pendingEdit.original, translations?.get(pendingEdit.original.blockId)
+  ) ? pendingEdit : null
 
   useEffect(() => {
-    setEditingBlock(null)
-  }, [layout.pageNumber])
+    if (pendingEdit && !editingBlock) setEditingBlock(null)
+  }, [pendingEdit, editingBlock])
+
+  const saveEditedBlock = async (): Promise<void> => {
+    if (!editingBlock || !onEditBlockTranslation || editingBlock.saving) return
+    const clean = editingBlock.draft.trim()
+    if (!clean) return
+    const saving = { ...editingBlock, saving: true, error: null }
+    setEditingBlock(saving)
+    const { blockId, sourceHash } = editingBlock.original
+    try {
+      await onEditBlockTranslation(layout.pageNumber, blockId, sourceHash, clean)
+      setEditingBlock(curr => curr === saving ? null : curr)
+    } catch (err) {
+      setEditingBlock(curr => curr === saving
+        ? { ...curr, saving: false, error: err instanceof Error ? err.message : String(err) }
+        : curr)
+    }
+  }
 
   const columnLeftByIndex = computeColumnLeftEdges(layout.blocks)
   const columnRightByIndex = computeColumnRightEdges(layout.blocks, columnLeftByIndex)
@@ -512,8 +424,8 @@ const OverlayPageContent = memo(function OverlayPageContent({
       return
     }
 
-    const layerRect = root.getBoundingClientRect()
-    if (layerRect.width <= 0 || layerRect.height <= 0) {
+    const matrix = svg.getScreenCTM()
+    if (!matrix || matrix.a <= 0 || matrix.d <= 0) {
       svg.replaceChildren()
       return
     }
@@ -542,12 +454,7 @@ const OverlayPageContent = memo(function OverlayPageContent({
         range.selectNodeContents(span)
         for (const r of range.getClientRects()) {
           if (r.width <= 0 || r.height <= 0) continue
-          rects.push({
-            x: r.left - layerRect.left,
-            y: r.top - layerRect.top,
-            width: r.width,
-            height: r.height
-          })
+          rects.push(toTranslationSvgRect(r, matrix))
         }
       }
       rectCache.set(span, rects)
@@ -558,17 +465,7 @@ const OverlayPageContent = memo(function OverlayPageContent({
       const cached = rectCache.get(mirrorEl)
       if (cached) return cached
       const r = mirrorEl.getBoundingClientRect()
-      const rects: PageRect[] =
-        r.width > 0 && r.height > 0
-          ? [
-              {
-                x: r.left - layerRect.left,
-                y: r.top - layerRect.top,
-                width: r.width,
-                height: r.height
-              }
-            ]
-          : []
+      const rects = r.width > 0 && r.height > 0 ? [toTranslationSvgRect(r, matrix)] : []
       rectCache.set(mirrorEl, rects)
       return rects
     }
@@ -616,8 +513,8 @@ const OverlayPageContent = memo(function OverlayPageContent({
       return
     }
 
-    const layerRect = root.getBoundingClientRect()
-    if (layerRect.width <= 0 || layerRect.height <= 0) {
+    const matrix = svg.getScreenCTM()
+    if (!matrix || matrix.a <= 0 || matrix.d <= 0) {
       svg.replaceChildren()
       return
     }
@@ -631,12 +528,7 @@ const OverlayPageContent = memo(function OverlayPageContent({
       range.selectNodeContents(span)
       for (const r of range.getClientRects()) {
         if (r.width <= 0 || r.height <= 0) continue
-        collectedRects.push({
-          x: r.left - layerRect.left,
-          y: r.top - layerRect.top,
-          width: r.width,
-          height: r.height
-        })
+        collectedRects.push(toTranslationSvgRect(r, matrix))
       }
     }
 
@@ -644,12 +536,7 @@ const OverlayPageContent = memo(function OverlayPageContent({
     for (const mirrorEl of activeMirrors) {
       const r = mirrorEl.getBoundingClientRect()
       if (r.width <= 0 || r.height <= 0) continue
-      collectedRects.push({
-        x: r.left - layerRect.left,
-        y: r.top - layerRect.top,
-        width: r.width,
-        height: r.height
-      })
+      collectedRects.push(toTranslationSvgRect(r, matrix))
     }
 
     const polygons = buildHighlightPolygons(collectedRects, { padX: 2, padY: 1, radius: 3.5 })
@@ -1131,7 +1018,7 @@ const OverlayPageContent = memo(function OverlayPageContent({
           >
             {onRetranslateBlock || onEditBlockTranslation ? (
               <div className="translation-block-actions" onClick={event => event.stopPropagation()}>
-                {onEditBlockTranslation ? (
+                {onEditBlockTranslation && cached ? (
                   <button
                     type="button"
                     className="translation-block-edit-btn"
@@ -1146,8 +1033,7 @@ const OverlayPageContent = memo(function OverlayPageContent({
                       const popLeft = Math.max(8, Math.min(boxLeft, pageWidth - popWidth - 8))
                       const popTop = Math.max(8, boxTop + Math.min(boxHeight, 26))
                       setEditingBlock({
-                        blockKey,
-                        sourceHash,
+                        original: cached,
                         draft: translatedText,
                         left: popLeft,
                         top: popTop,
@@ -1259,7 +1145,7 @@ const OverlayPageContent = memo(function OverlayPageContent({
                         sentenceIds: hoverIds,
                         blockKeys: [blockKey],
                         sourceRects: hoverRects,
-                        selectedText: cleanSelectedQuoteText(seg.text) ?? undefined,
+                        selectedText: translatedSentenceQuote(seg.text, block.inlineFormulas),
                         toggleIfSame: true,
                         interaction: 'click',
                         commit: true
@@ -1370,24 +1256,7 @@ const OverlayPageContent = memo(function OverlayPageContent({
                 if (!editingBlock.saving) setEditingBlock(null)
               } else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
                 e.preventDefault()
-                const clean = editingBlock.draft.trim()
-                if (!clean || editingBlock.saving) return
-                setEditingBlock(curr => (curr ? { ...curr, saving: true, error: null } : curr))
-                void onEditBlockTranslation(layout.pageNumber, editingBlock.blockKey, editingBlock.sourceHash, clean)
-                  .then(() => {
-                    setEditingBlock(null)
-                  })
-                  .catch((err: unknown) => {
-                    setEditingBlock(curr =>
-                      curr
-                        ? {
-                            ...curr,
-                            saving: false,
-                            error: err instanceof Error ? err.message : String(err)
-                          }
-                        : curr
-                    )
-                  })
+                void saveEditedBlock()
               }
             }}
           />
@@ -1405,26 +1274,7 @@ const OverlayPageContent = memo(function OverlayPageContent({
               className="is-primary"
               data-testid="translation-block-edit-save"
               disabled={editingBlock.saving || !editingBlock.draft.trim()}
-              onClick={() => {
-                const clean = editingBlock.draft.trim()
-                if (!clean || editingBlock.saving) return
-                setEditingBlock(curr => (curr ? { ...curr, saving: true, error: null } : curr))
-                void onEditBlockTranslation(layout.pageNumber, editingBlock.blockKey, editingBlock.sourceHash, clean)
-                  .then(() => {
-                    setEditingBlock(null)
-                  })
-                  .catch((err: unknown) => {
-                    setEditingBlock(curr =>
-                      curr
-                        ? {
-                            ...curr,
-                            saving: false,
-                            error: err instanceof Error ? err.message : String(err)
-                          }
-                        : curr
-                    )
-                  })
-              }}
+              onClick={() => void saveEditedBlock()}
             >
               {editingBlock.saving ? '保存中…' : '保存译文'}
             </button>

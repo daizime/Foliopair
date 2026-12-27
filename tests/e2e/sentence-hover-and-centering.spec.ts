@@ -416,6 +416,16 @@ test('点击居中在所有阅读模式下自动适度放大并聚焦当前阅�
     const transPoly = page.locator('.translation-page[data-page-number="2"] .translation-sentence-polygon').first()
     await expect(transPoly).toBeVisible({ timeout: 8000 })
     await waitForCenterDeltaBelow(transScroll, transPoly, 30)
+    // 完成动画后再验一次，避免高亮仅在过渡中途经过中心线。
+    await expect(transScroll).not.toHaveAttribute('data-focus-zoom-animating', 'true')
+    await waitForCenterDeltaBelow(transScroll, transPoly, 30)
+    await expect.poll(() => transPoly.evaluate(path => {
+      const active = path.closest('.translation-page')?.querySelector('.translation-mirror-sentence.is-active')
+      if (!active) return Number.POSITIVE_INFINITY
+      const a = path.getBoundingClientRect()
+      const b = active.getBoundingClientRect()
+      return Math.abs((a.top + a.bottom - b.top - b.bottom) / 2)
+    })).toBeLessThanOrEqual(2)
 
     // 5. 导入单栏 PDF（合成素材）验证双栏模式下点击全宽句子：适度裁边放大且保持整句不左右溢出
     await app.evaluate(({ dialog }, files) => {

@@ -1,3 +1,4 @@
+import { DATABASE_VERSION } from '../../src/main/services/database/migrations'
 import Database from 'better-sqlite3'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -156,7 +157,7 @@ describe('Database v4 migration, document metadata, reader progress & cross-libr
 
     const inspect = new Database(dbPath, { readonly: true })
     try {
-      expect(inspect.pragma('user_version', { simple: true })).toBe(9)
+      expect(inspect.pragma('user_version', { simple: true })).toBe(DATABASE_VERSION)
     } finally {
       inspect.close()
     }

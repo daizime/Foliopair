@@ -14,6 +14,7 @@ import {
 import type { FirstPageCitationSource } from '../../../../shared/citation'
 import type {
   AiMessageCitation,
+  AnnotationPage,
   AnnotationRecord,
   DocumentRecord,
   TranslatedBlockRecord
@@ -24,7 +25,8 @@ import { usePaneTranslation } from '../translation/usePaneTranslation'
 import { computeStableTranslationBlockKey, type PageLayoutResult } from './layout-analysis'
 import type { PageRect } from './pdf-geometry'
 import { scoreOutlineHeadingMatch, type PdfOutlineItem } from './pdf-outline'
-import { PdfViewer, type ReaderMirrorState, type ReaderToolbarActions } from './PdfViewer'
+import { LazyPdfViewer as PdfViewer } from './LazyPdfViewer'
+import type { ReaderMirrorState, ReaderToolbarActions } from './PdfViewer'
 import { ReaderToolbar } from './ReaderToolbar'
 import {
   describeDropAction,
@@ -128,9 +130,11 @@ export interface PaneSelectionSnapshot {
   sentenceIds: string[]
   blockKeys: string[]
   sourceRects: PageRect[]
+  additionalPages?: AnnotationPage[]
 }
 
 export interface SplitPdfPaneProps {
+  immersive?: boolean
   saveProgress: SaveReadingProgress
   pane: SplitPane
   index: number
@@ -209,6 +213,7 @@ export function SplitPdfPane({
   translationRevision,
   activeTranslatingPage = null,
   shortcuts,
+  immersive,
   translationActions,
   onAnalyzedPageLayout,
   toolbarActionsRef,
@@ -447,7 +452,8 @@ export function SplitPdfPane({
       origin: link.origin,
       sentenceIds: link.sentenceIds,
       blockKeys: link.blockKeys,
-      sourceRects: link.sourceRects
+      sourceRects: link.sourceRects,
+      ...(link.additionalPages?.length ? { additionalPages: link.additionalPages } : {})
     }
   }, [pane.id, document.id, paneTranslation.activeLink, paneTranslation.layouts])
 
@@ -762,7 +768,7 @@ export function SplitPdfPane({
             saveProgress={saveProgress}
             key={`${pane.id}-${document.id}`}
             document={document}
-            layoutKey={paneViewMode}
+            layoutKey={paneViewMode + (immersive ? '-immersive' : '')}
             translationPageNumbers={paneViewMode === 'source' ? undefined : paneTranslation.visiblePageNumbers}
             onKeyboardNavigate={paneViewMode === 'translation' ? navigateVisiblePage : undefined}
             onRevealSearch={paneViewMode === 'translation' ? () => onChangeViewMode('dual') : undefined}

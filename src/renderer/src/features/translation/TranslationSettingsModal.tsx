@@ -49,6 +49,8 @@ export interface TranslationSettingsModalProps {
   onPrefetchNextPageChange?(enabled: boolean): void
   onClose(): void
   onSaved(settings: TranslationSettings): void
+  onBeforeSave?(): void
+  onBeforeCacheClear?(id: string): void
   onDocumentCacheCleared?(documentId: string): void
   onBalanceUpdated?(balance: ProviderBalanceSnapshot): void
   onUsageUpdated?(summary: UsageStatsSummary): void
@@ -64,6 +66,8 @@ export function TranslationSettingsModal({
   onPrefetchNextPageChange,
   onClose,
   onSaved,
+  onBeforeSave,
+  onBeforeCacheClear,
   onDocumentCacheCleared,
   onBalanceUpdated,
   onUsageUpdated
@@ -320,7 +324,9 @@ export function TranslationSettingsModal({
     setNotice(null)
     setSaving(true)
     try {
-      const saved = await window.paperflow.saveTranslationSettings(buildPayload())
+      const payload = buildPayload()
+      onBeforeSave?.()
+      const saved = await window.paperflow.saveTranslationSettings(payload)
       applySettings(saved)
       onSaved(saved)
       const prefs = buildUsagePrefsPayload()
@@ -418,6 +424,7 @@ export function TranslationSettingsModal({
     setClearing(true)
     setError(null)
     try {
+      onBeforeCacheClear?.(documentId)
       await window.paperflow.clearDocumentTranslations(documentId)
       setNotice('已清空本文档本地译文缓存。')
       onDocumentCacheCleared?.(documentId)

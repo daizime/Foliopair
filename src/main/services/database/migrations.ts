@@ -1,10 +1,12 @@
 import type Database from 'better-sqlite3'
 
+export const DATABASE_VERSION = 11
+
 /** 在同一连接、同一事务中按版本依次补齐表结构。失败时保留原库版本。 */
 export function migrateDatabase(database: Database.Database): void {
   const version = database.pragma('user_version', { simple: true }) as number
-  if (version > 9) throw new Error('文献数据库版本较新，请使用更新版本的 Foliopair。')
-  if (version === 9) return
+  if (version > DATABASE_VERSION) throw new Error('文献数据库版本较新，请使用更新版本的 Foliopair。')
+  if (version === DATABASE_VERSION) return
   database.transaction(() => {
     if (version < 1) {
       database.exec(`
@@ -188,6 +190,40 @@ export function migrateDatabase(database: Database.Database): void {
             ON document_rag_embeddings (document_id, embedding_model);
           PRAGMA user_version = 9;
         `)
+    }
+    if (version < 10) {
+      // 正文只保留一份。外部内容索引由触发器维护，覆盖重建、删除及文献外键级联。
+      database.exec(`
+        CREATE TABLE original_pages (
+          id INTEGER PRIMARY KEY,
+          document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+          page_number INTEGER NOT NULL CHECK(page_number >= 1),
+          text TEXT NOT NULL,
+          UNIQUE (document_id, page_number)
+        );
+        CREATE VIRTUAL TABLE original_pages_fts USING fts5(
+          text, content='original_pages', content_rowid='id', tokenize='trigram'
+        );
+        CREATE TRIGGER original_pages_insert AFTER INSERT ON original_pages BEGIN
+          INSERT INTO original_pages_fts(rowid, text) VALUES (new.id, new.text);
+        END;
+        CREATE TRIGGER original_pages_delete AFTER DELETE ON original_pages BEGIN
+          INSERT INTO original_pages_fts(original_pages_fts, rowid, text) VALUES ('delete', old.id, old.text);
+        END;
+        CREATE TRIGGER original_pages_update AFTER UPDATE OF text ON original_pages BEGIN
+          INSERT INTO original_pages_fts(original_pages_fts, rowid, text) VALUES ('delete', old.id, old.text);
+          INSERT INTO original_pages_fts(rowid, text) VALUES (new.id, new.text);
+        END;
+        PRAGMA user_version = 10;
+      `)
+    }
+    if (version < 11) {
+      // 后续页与首页共用同一条批注，编辑、删除和文献级联删除均保持原子性。
+      database.exec(`
+        ALTER TABLE annotations ADD COLUMN additional_pages_json TEXT NOT NULL DEFAULT '[]'
+          CHECK (json_valid(additional_pages_json) AND json_type(additional_pages_json) = 'array');
+        PRAGMA user_version = 11;
+      `)
     }
   })()
 }
