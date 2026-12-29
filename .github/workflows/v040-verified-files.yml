@@ -1,0 +1,217 @@
+name: Foliopair v0.4.0 manual artifact and client checks
+on:
+  push:
+    branches: [codex/qa-v0.4.0]
+permissions: {}
+jobs:
+  verify:
+    if: github.run_attempt <= 2 && github.repository == 'daizime/Foliopair' && github.actor == 'daizime'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    timeout-minutes: 10
+    steps:
+      - name: Verify pinned QA archives and files without publishing
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/daizime/Foliopair/git/ref/heads/main --jq .object.sha)" = '4fb01e88fc6393e7832a54d5811728f021338409'
+          test "$(gh api repos/daizime/Foliopair/git/ref/tags/v0.4.0 --jq .object.sha)" = 'b26e37223dc622a8791c9d823150d07843eb8b9d'
+          test "$(gh api repos/daizime/Foliopair/git/tags/b26e37223dc622a8791c9d823150d07843eb8b9d --jq .object.sha)" = '4fb01e88fc6393e7832a54d5811728f021338409'
+          gh api repos/daizime/Foliopair/actions/artifacts/18123633145/zip > windows.zip
+          echo '9e7faa6cb4aabc60842cf4709743cd93d48322c078d74b9bbe9e6c75074573a7  windows.zip' | sha256sum -c -
+          test "$(unzip -Z1 windows.zip | LC_ALL=C sort)" = "$(printf '%s\n' Foliopair-0.4.0-win-x64-setup.exe | LC_ALL=C sort)"
+          gh api repos/daizime/Foliopair/actions/artifacts/18125430602/zip > linux.zip
+          echo '4c31f10d5ddf3ea4ddcd3481b7c368a80598a92a81a93d61dc43fb50647bc342  linux.zip' | sha256sum -c -
+          test "$(unzip -Z1 linux.zip | LC_ALL=C sort)" = "$(printf '%s\n' Foliopair-0.4.0-linux-x64.deb Foliopair-0.4.0-linux-x64.tar.gz | LC_ALL=C sort)"
+          unzip -p windows.zip Foliopair-0.4.0-win-x64-setup.exe > Foliopair-0.4.0-win-x64-setup.exe
+          echo '9d087dd38de7604746e4ebe973cde3bc59ebbc39fd30e98f2df9c3fecae75ce5  Foliopair-0.4.0-win-x64-setup.exe' >> SHA256SUMS-v0.4.0.txt
+          unzip -p linux.zip Foliopair-0.4.0-linux-x64.deb > Foliopair-0.4.0-linux-x64.deb
+          echo '9555970e10fa24c755f876015416df0fffc878b2c3453c8a7e0fd71bea7da651  Foliopair-0.4.0-linux-x64.deb' >> SHA256SUMS-v0.4.0.txt
+          unzip -p linux.zip Foliopair-0.4.0-linux-x64.tar.gz > Foliopair-0.4.0-linux-x64.tar.gz
+          echo '3abdebf6a64a50baf5c1484ad3537912d7c73c4d72d974fade9c022302eaf3b7  Foliopair-0.4.0-linux-x64.tar.gz' >> SHA256SUMS-v0.4.0.txt
+          sha256sum -c SHA256SUMS-v0.4.0.txt
+          wc -c Foliopair-* SHA256SUMS-v0.4.0.txt
+          sha256sum SHA256SUMS-v0.4.0.txt
+  attach:
+    name: Attach only verified files to the existing draft on manual rerun
+    needs: verify
+    if: github.run_attempt == 2 && github.repository == 'daizime/Foliopair' && github.triggering_actor == 'daizime' && github.ref == 'refs/heads/codex/qa-v0.4.0'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Upload files to draft 502036758 without changing publication state
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          assert_draft() {
+            gh api repos/daizime/Foliopair/releases/502036758 | jq -e '.id == 502036758 and .tag_name == "v0.4.0" and .draft and (.prerelease | not) and .name == "Foliopair v0.4.0"' > /dev/null
+          }
+          assert_draft
+          test "$(gh api repos/daizime/Foliopair/releases/502036758 --jq '.assets | length')" = 0
+          test "$(gh api repos/daizime/Foliopair/git/ref/heads/main --jq .object.sha)" = '4fb01e88fc6393e7832a54d5811728f021338409'
+          test "$(gh api repos/daizime/Foliopair/git/ref/tags/v0.4.0 --jq .object.sha)" = 'b26e37223dc622a8791c9d823150d07843eb8b9d'
+          gh api repos/daizime/Foliopair/actions/artifacts/18123633145/zip > windows.zip
+          echo '9e7faa6cb4aabc60842cf4709743cd93d48322c078d74b9bbe9e6c75074573a7  windows.zip' | sha256sum -c -
+          test "$(unzip -Z1 windows.zip | LC_ALL=C sort)" = "$(printf '%s\n' Foliopair-0.4.0-win-x64-setup.exe | LC_ALL=C sort)"
+          gh api repos/daizime/Foliopair/actions/artifacts/18125430602/zip > linux.zip
+          echo '4c31f10d5ddf3ea4ddcd3481b7c368a80598a92a81a93d61dc43fb50647bc342  linux.zip' | sha256sum -c -
+          test "$(unzip -Z1 linux.zip | LC_ALL=C sort)" = "$(printf '%s\n' Foliopair-0.4.0-linux-x64.deb Foliopair-0.4.0-linux-x64.tar.gz | LC_ALL=C sort)"
+          unzip -p windows.zip Foliopair-0.4.0-win-x64-setup.exe > Foliopair-0.4.0-win-x64-setup.exe
+          echo '9d087dd38de7604746e4ebe973cde3bc59ebbc39fd30e98f2df9c3fecae75ce5  Foliopair-0.4.0-win-x64-setup.exe' >> SHA256SUMS-v0.4.0.txt
+          unzip -p linux.zip Foliopair-0.4.0-linux-x64.deb > Foliopair-0.4.0-linux-x64.deb
+          echo '9555970e10fa24c755f876015416df0fffc878b2c3453c8a7e0fd71bea7da651  Foliopair-0.4.0-linux-x64.deb' >> SHA256SUMS-v0.4.0.txt
+          unzip -p linux.zip Foliopair-0.4.0-linux-x64.tar.gz > Foliopair-0.4.0-linux-x64.tar.gz
+          echo '3abdebf6a64a50baf5c1484ad3537912d7c73c4d72d974fade9c022302eaf3b7  Foliopair-0.4.0-linux-x64.tar.gz' >> SHA256SUMS-v0.4.0.txt
+          sha256sum -c SHA256SUMS-v0.4.0.txt
+          for file in Foliopair-0.4.0-win-x64-setup.exe Foliopair-0.4.0-linux-x64.deb Foliopair-0.4.0-linux-x64.tar.gz SHA256SUMS-v0.4.0.txt; do
+            assert_draft
+            gh release upload v0.4.0 "$file" --repo daizime/Foliopair
+            digest="$(sha256sum "$file" | cut -d ' ' -f1)"
+            gh api repos/daizime/Foliopair/releases/502036758 | jq --arg n "$file" --arg h "sha256:$digest" -e '.draft and any(.assets[]; .name == $n and .digest == $h and .state == "uploaded")'
+          done
+          assert_draft
+          test "$(gh api repos/daizime/Foliopair/releases/502036758 --jq '.assets | length')" = 4
+  client:
+    name: Test the already public release in an installed Windows client
+    if: github.run_attempt == 3 && github.repository == 'daizime/Foliopair' && github.triggering_actor == 'daizime' && github.ref == 'refs/heads/codex/qa-v0.4.0'
+    permissions:
+      contents: read
+    runs-on: windows-2025
+    timeout-minutes: 20
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+    steps:
+      - name: Check the manual publication and pinned installer before running
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/daizime/Foliopair/releases/latest | jq -e '.id == 502036758 and .tag_name == "v0.4.0" and (.draft | not) and (.prerelease | not) and any(.assets[]; .name == "Foliopair-0.4.0-win-x64-setup.exe" and .digest == "sha256:9d087dd38de7604746e4ebe973cde3bc59ebbc39fd30e98f2df9c3fecae75ce5")'
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 4fb01e88fc6393e7832a54d5811728f021338409
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24.22.3
+          package-manager-cache: false
+      - name: Install locked dependencies
+        shell: pwsh
+        run: |
+          npm install --global pnpm@11.25.0
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          pnpm install --frozen-lockfile
+      - name: Install verified old release and check the real application update
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $folder = Join-Path $env:RUNNER_TEMP 'FoliopairLive'
+          $env:QA_PROGRAM = Join-Path $folder 'Foliopair.exe'
+          $old = Join-Path $env:RUNNER_TEMP 'Foliopair-030.exe'
+          if ((Test-Path $folder) -or (Test-Path (Join-Path $env:APPDATA 'Foliopair')) -or (Test-Path (Join-Path $env:APPDATA 'PaperFlow'))) { throw 'Expected an unused runner' }
+          Invoke-WebRequest -Uri 'https://github.com/daizime/Foliopair/releases/download/v0.3.0/Foliopair-0.3.0-win-x64-setup.exe' -OutFile $old
+          if ((Get-FileHash $old -Algorithm SHA256).Hash -ne '0c16c2eb017c0c4ddb2a51037bedc25a85f98db3fb955d4a29b373f33ab5914c') { throw 'Unexpected 0.3.0 package' }
+          $result = Start-Process -FilePath $old -ArgumentList "/S /D=$folder" -Wait -PassThru
+          if ($result.ExitCode -ne 0 -or !(Test-Path $env:QA_PROGRAM)) { throw '0.3.0 setup failed' }
+          $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+          $check = @'
+          const { _electron:electron,expect }=require('@playwright/test')
+          const assert=require('node:assert/strict')
+          const pdf=require('node:fs').readFileSync('tests/fixtures/valid.pdf')
+          const expected=process.env.QA_VERSION
+          async function main(){
+            const app=await electron.launch({executablePath:process.env.QA_PROGRAM,chromiumSandbox:true,args:[]})
+            let closed=false
+            try{
+              const page=await app.firstWindow()
+              await page.waitForSelector('.app-shell[data-onboarding-ready="true"]',{timeout:20000})
+              const info=await app.evaluate(({app,BrowserWindow})=>{
+                const win=BrowserWindow.getAllWindows()[0]
+                win.setSize(1440,900)
+                const pref=win.webContents.getLastWebPreferences()
+                return [app.getVersion(),app.isPackaged,app.commandLine.hasSwitch('user-data-dir'),app.commandLine.hasSwitch('no-sandbox'),pref.sandbox,pref.contextIsolation,pref.webSecurity,pref.nodeIntegration]
+              })
+              assert.deepEqual(info,[expected,true,false,false,true,true,true,false])
+              const modal=page.getByTestId('onboarding-skip')
+              if(await modal.isVisible())await modal.click()
+              if (expected==='0.3.0'){
+                assert.deepEqual(await page.evaluate(()=>window.paperflow.listDocuments()),[])
+                await page.evaluate(async data=>{
+                  const f=window.paperflow
+                  await f.importPdfBytes({originalFilename:'Synthetic-Live-Update.pdf',bytes:Uint8Array.from(atob(data),c=>c.charCodeAt(0))})
+                  const [{id}]=await f.listDocuments()
+                  await f.updatePageCount(id,3)
+                  await f.updateDocumentMeta({documentId:id,starred:true,tags:['qa-live-update']})
+                  await f.createAnnotation({documentId:id,pageNumber:2,color:'yellow',quoteText:'Synthetic text',note:'QA live update note',rects:[],sentenceIds:[]})
+                },pdf.toString('base64'))
+              }
+              const result=await page.evaluate(async()=>{
+                const f=window.paperflow
+                const docs=await f.listDocuments()
+                const [doc]=docs
+                return [docs.length,doc.starred,doc.tags,(await f.listAnnotations(doc.id))[0].note,Array.from(new Uint8Array(await f.readPdfBytes(doc.id)))]
+              })
+              assert.ok(pdf.equals(Buffer.from(result.pop())))
+              assert.deepEqual(result,[1,true,['qa-live-update'],'QA live update note'])
+              await page.getByTestId('library-app-settings-btn').click()
+              const pane=page.locator('.app-settings')
+              await pane.getByText('软件更新',{exact:true}).click()
+              const text=pane.locator('.app-settings__card [role=status]')
+              const button=pane.getByRole('button',{name:'检查更新',exact:true})
+              await expect(button).toBeEnabled({timeout:16000})
+              const automatic=(await text.innerText()).trim()
+              console.log('Packaged '+expected+' startup check:',automatic)
+              await button.click()
+              await expect(button).toBeEnabled({timeout:16000})
+              const manual=(await text.innerText()).trim()
+              console.log('Packaged '+expected+' manual check:',manual)
+              const wanted=expected==='0.3.0'?'发现新版 v0.4.0。':'当前已是最新版本。'
+              assert.equal(manual,wanted)
+              assert.equal(automatic,wanted)
+              if(expected==='0.3.0'){
+                await expect(page.getByTestId('library-update-pill')).toHaveCount(1)
+                const status=await page.evaluate(()=>window.paperflow.checkApplicationUpdate())
+                assert.equal(status.status,'available')
+                assert.equal(status.latestVersion,'0.4.0')
+                assert.equal(status.canInstall,true)
+                const wait=app.waitForEvent('close',{timeout:240000})
+                await pane.getByRole('button',{name:'更新',exact:true}).click()
+                await wait
+                closed=true
+                console.log('Clicked Update in the installed 0.3.0, old process exited')
+              } else {
+                await expect(page.getByTestId('library-update-pill')).toHaveCount(0)
+                console.log('Installed 0.4.0 validated PDF, favorite, tag, note, current state and no repeated notification')
+              }
+            }finally{ if(!closed)await app.close().catch(()=>{}) }
+          }
+          main().catch(e=>{console.error(e.message);process.exitCode=1})
+          '@
+          $env:QA_VERSION='0.3.0'
+          $check | node --input-type=commonjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $limit=(Get-Date).AddMinutes(2)
+          $active=$null
+          while ((Get-Date) -lt $limit) {
+            $active=Get-Process -Name Foliopair -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $env:QA_PROGRAM -and $_.MainWindowHandle -ne [IntPtr]::Zero } | Select-Object -First 1
+            if ($active -and (Get-Item $env:QA_PROGRAM).VersionInfo.ProductVersion -match '^0\.4\.0(\.0)?$') { break }
+            Start-Sleep -Milliseconds 600
+          }
+          if (!$active -or (Get-Item $env:QA_PROGRAM).VersionInfo.ProductVersion -notmatch '^0\.4\.0(\.0)?$') { throw 'Expected automatic restart into v0.4.0' }
+          Write-Host 'Observed the upgraded Windows v0.4.0 main window automatically restart'
+          if (!$active.CloseMainWindow() -or !$active.WaitForExit(30000)) { throw 'Could not close the newly started app normally' }
+          $env:QA_VERSION='0.4.0'
+          $check | node --input-type=commonjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $result = Start-Process -FilePath (Join-Path $folder 'Uninstall Foliopair.exe') -ArgumentList '/S' -Wait -PassThru
+          if ($result.ExitCode -ne 0 -or (Test-Path $env:QA_PROGRAM)) { throw 'Uninstall failed' }
