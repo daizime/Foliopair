@@ -1,8 +1,9 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { gunzipSync } from 'node:zlib'
+import { gunzipSync, gzipSync } from 'node:zlib'
 import { Header } from 'tar'
+import { normalizeTarGzModes } from '../../scripts/dist-linux'
 import { writePortableDeb } from '../../scripts/portable-deb'
 import { describe, expect, it } from 'vitest'
 import {
@@ -17,6 +18,32 @@ import {
 } from '../../scripts/dist-linux-deb'
 
 describe('scripts/dist-linux-deb 辅助逻辑', () => {
+  it('修正合成 Linux 归档的受限权限，不改变模块内容或重复改写正常归档', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'foliopair-tar-unit-'))
+    const path = join(root, 'synthetic.tar.gz')
+    try {
+      const tar = Buffer.alloc(7 * 512)
+      const modulePath = 'Foliopair/resources/app.asar.unpacked/node_modules/better-sqlite3/prebuilds/linux-x64.node'
+      const payload = Buffer.from([0x7f, 0x45, 0x4c, 0x46, 1, 2, 3])
+      new Header({ path: 'Foliopair/', type: 'Directory', size: 0, mode: 0o700 }).encode(tar, 0)
+      new Header({ path: modulePath, type: 'File', size: payload.length, mode: 0o600 }).encode(tar, 512)
+      payload.copy(tar, 1024)
+      new Header({ path: 'Foliopair/resources/app.asar', type: 'File', size: 1, mode: 0o600 }).encode(tar, 1536)
+      await writeFile(path, gzipSync(tar))
+      await normalizeTarGzModes(path, new Set())
+      const archive = await readFile(path)
+      const normalized = gunzipSync(archive)
+      expect(new Header(normalized)).toMatchObject({ mode: 0o755, cksumValid: true })
+      expect(new Header(normalized, 512)).toMatchObject({ path: modulePath, mode: 0o755, cksumValid: true })
+      expect(normalized.subarray(1024, 1024 + payload.length)).toEqual(payload)
+      expect(new Header(normalized, 1536)).toMatchObject({ mode: 0o644, cksumValid: true })
+      await normalizeTarGzModes(path, new Set())
+      expect(await readFile(path)).toEqual(archive)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   it('合成载荷验证 deb 2.0 成员顺序、对齐、root 所有权和可执行位，拒绝越界路径', async () => {
     const root = await mkdtemp(join(tmpdir(), 'foliopair-deb-unit-'))
     const target = join(root, 'test.deb')

@@ -236,7 +236,10 @@ test('高级阅读与研究工作流：紧致原图速览/自动收起/一键复
         'powershell.exe',
         [
           '-NoProfile',
+          '-NonInteractive',
           '-Command',
+          // 从 pwsh 继承的模块路径可能包含仅适配 PowerShell 7 的压缩模块。
+          "$ErrorActionPreference = 'Stop'; $env:PSModulePath = Join-Path $PSHOME 'Modules'; " +
           `Expand-Archive -LiteralPath '${backupZipPath.replace(/'/g, "''")}' -DestinationPath '${nativeUnzipDir.replace(/'/g, "''")}' -Force`
         ],
         { stdio: 'pipe' }
@@ -244,6 +247,9 @@ test('高级阅读与研究工作流：紧致原图速览/自动收起/一键复
       expect(existsSync(join(nativeUnzipDir, 'library.bib'))).toBe(true)
       expect(existsSync(join(nativeUnzipDir, 'library.ris'))).toBe(true)
       expect(existsSync(join(nativeUnzipDir, 'foliopair-backup.json'))).toBe(true)
+      for (const [name, bytes] of zipEntries) {
+        expect(readFileSync(join(nativeUnzipDir, name))).toEqual(bytes)
+      }
     }
   } finally {
     await runningA.app.close()

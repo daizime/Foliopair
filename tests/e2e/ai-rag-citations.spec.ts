@@ -180,6 +180,10 @@ test('F03: 本地混合 SQLite RAG、译文直引/蓝箭头↖悬浮原文与点
 
     const modeGroup = page.getByRole('group', { name: '视图模式', exact: true })
     await modeGroup.getByRole('button', { name: '双栏', exact: true }).click()
+    const preview = page.getByRole('dialog', { name: '预译当前阅读位置？' })
+    await expect(preview).toContainText('第 1、2 页')
+    await expect(preview).toContainText(new URL(baseUrl).origin)
+    await preview.getByRole('button', { name: '同意并预译本次页码' }).click()
     const zoomOut = page.getByTestId('zoom-level')
     const zoomOutBtn = page.getByRole('button', { name: '缩小', exact: true })
     const fitWidthBtn = page.getByRole('button', { name: '适合宽度', exact: true })

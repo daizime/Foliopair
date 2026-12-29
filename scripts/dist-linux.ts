@@ -262,9 +262,10 @@ function shouldBeExecutable(relPath: string, executables: ReadonlySet<string>, i
   return false
 }
 
-async function normalizeTarGzModes(tarGzPath: string, executables: ReadonlySet<string>): Promise<void> {
+export async function normalizeTarGzModes(tarGzPath: string, executables: ReadonlySet<string>): Promise<void> {
   const compressed = await readFile(tarGzPath)
-  const tarBuf = Buffer.from(gunzipSync(compressed))
+  const tarBuf = gunzipSync(compressed)
+  let changed = false
   let offset = 0
   let pendingPax: Record<string, string> | null = null
 
@@ -303,16 +304,18 @@ async function normalizeTarGzModes(tarGzPath: string, executables: ReadonlySet<s
     const relPath = stripTopLevelDir(normalized)
     const payload = tarBuf.subarray(offset + TAR_BLOCK_SIZE, offset + TAR_BLOCK_SIZE + size)
 
-    if (typeflag === '5') {
-      writeTarModeAndChecksum(header, 0o755)
-    } else if (typeflag === '0') {
-      const mode = shouldBeExecutable(relPath, executables, isElfPayload(payload)) ? 0o755 : 0o644
-      writeTarModeAndChecksum(header, mode)
+    if (typeflag === '5' || typeflag === '0') {
+      const mode = typeflag === '5' || shouldBeExecutable(relPath, executables, isElfPayload(payload)) ? 0o755 : 0o644
+      if ((parseTarNumber(header.subarray(100, 108)) & 0o7777) !== mode) {
+        writeTarModeAndChecksum(header, mode)
+        changed = true
+      }
     }
 
     offset += TAR_BLOCK_SIZE + Math.ceil(size / TAR_BLOCK_SIZE) * TAR_BLOCK_SIZE
   }
 
+  if (!changed) return
   const rebuilt = gzipSync(tarBuf, { level: 9 })
   const tmpPath = `${tarGzPath}.${process.pid}.tmp`
   await rm(tmpPath, { force: true })
@@ -490,10 +493,9 @@ async function main(): Promise<void> {
     throw new Error(`未找到预期产物: ${artifactRel}`)
   }
 
-  if (process.platform === 'win32') {
-    console.log(`[dist:linux] 修正 Windows 跨平台打包的 POSIX 权限位...`)
-    await normalizeTarGzModes(artifactPath, zipAudit.executables)
-  }
+  // Linux 构建机上的受限 umask 或依赖缓存也会留下 0600 的原生模块。
+  // 只修正分发归档，不改变开发工作树或包管理器缓存中的文件权限。
+  await normalizeTarGzModes(artifactPath, zipAudit.executables)
 
   const verified = await verifyTarGzArchive(artifactPath)
   const finalBytes = (await stat(artifactPath)).size

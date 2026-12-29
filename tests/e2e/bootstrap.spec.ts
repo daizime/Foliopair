@@ -4,6 +4,20 @@ test('T01 真实桌面启动、安全隔离与导航阻止', async () => {
   const { app, page } = await launchApp(await createTestData())
   try {
     await expect(page.getByText('Foliopair', { exact: true })).toBeVisible()
+    await app.evaluate(({ BrowserWindow }) => {
+      const win = BrowserWindow.getAllWindows()[0]
+      win.setMinimumSize(900, 640)
+      win.setSize(980, 720)
+    })
+    await expect.poll(() => page.evaluate(() => window.innerWidth <= 1040)).toBe(true)
+    await expect(page.locator('.app-header__brand strong')).toBeHidden()
+    await expect(page.locator('.app-header__brand .brand-mark')).toBeInViewport()
+    await page.getByRole('button', { name: '命令与本地检索' }).click()
+    await expect(page.getByLabel('查找命令和文献')).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(page.getByLabel('查找命令和文献')).toBeHidden()
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1440, 900))
+    await expect(page.getByText('Foliopair', { exact: true })).toBeVisible()
     await expect(page.getByTestId('empty-reader-stage')).toContainText('Foliopair 双栏对照阅读工作台')
     expect(await page.evaluate(() => typeof (globalThis as Record<string, unknown>).require)).toBe('undefined')
     expect(await page.evaluate(() => Object.keys(window.paperflow).sort())).toEqual([
@@ -27,6 +41,7 @@ test('T01 真实桌面启动、安全隔离与导航阻止', async () => {
       'deleteCustomAiSkill',
       'deleteDocument',
       'deleteFolder',
+      'deleteResearchBook',
       'detectLocalAiClients',
       'enrichCitationMetadata',
       'explainSelection',
@@ -35,6 +50,7 @@ test('T01 真实桌面启动、安全隔离与导航阻止', async () => {
       'exportFolderBibtex',
       'exportFolderPdfs',
       'exportMarkdownContent',
+      'exportResearchBook',
       'exportSlideDeckPptx',
       'exportTranslationDocument',
       'getApplicationStorage',
@@ -61,8 +77,12 @@ test('T01 真实桌面启动、安全隔离与导航阻止', async () => {
       'listDocumentTranslations',
       'listDocuments',
       'listFolders',
+      'listLibraryActivity',
       'listReaderProgress',
+      'listResearchBooks',
       'listTemporaryDocuments',
+      'listTrash',
+      'loadResearchBook',
       'moveApplicationStorage',
       'navigateWebTab',
       'onAiChatStream',
@@ -76,15 +96,18 @@ test('T01 真实桌面启动、安全隔离与导航阻止', async () => {
       'openWebTab',
       'pickCliExecutable',
       'promoteTemporaryDocument',
+      'purgeDocument',
       'quickTranslate',
       'readPdfBytes',
       'renameDocument',
       'resetLibrary',
       'resetUsageStats',
+      'restoreDocument',
       'runAiSkill',
       'saveCustomAiSkill',
       'saveQuickTranslateSettings',
       'saveReaderState',
+      'saveResearchBook',
       'saveResearchProfile',
       'saveTranslationSettings',
       'saveUsagePreferences',
@@ -97,6 +120,7 @@ test('T01 真实桌面启动、安全隔离与导航阻止', async () => {
       'summarizeLiteratureAbstract',
       'testTranslationConnection',
       'translatePage',
+      'translationHistory',
       'updateAnnotation',
       'updateBlockTranslation',
       'updateDocumentMeta',
@@ -105,6 +129,7 @@ test('T01 真实桌面启动、安全隔离与导航阻止', async () => {
       'upsertDocumentRagChunks'
     ])
     const preferences = await app.evaluate(({ BrowserWindow }) => (BrowserWindow.getAllWindows()[0].webContents as unknown as { getLastWebPreferences(): Record<string, unknown> }).getLastWebPreferences())
+    expect(await app.evaluate(({ app }) => app.commandLine.hasSwitch('no-sandbox'))).toBe(false)
     expect(preferences).toMatchObject({ sandbox: true, nodeIntegration: false, contextIsolation: true, webSecurity: true })
     await page.evaluate(() => { window.open('https://example.com'); window.location.href = 'https://example.com' })
     expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.getURL())).toBe('app://bundle/index.html')
