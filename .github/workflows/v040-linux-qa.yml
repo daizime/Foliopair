@@ -1,0 +1,217 @@
+name: Foliopair 0.4.0 Linux packaging and asset checks
+on:
+  push:
+    branches: [codex/qa-v0.4.0]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24.22.3
+          package-manager-cache: false
+      - name: Verify Windows artifact archive from runner 52472652267
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/candidate"
+          cd "$RUNNER_TEMP/candidate"
+          gh api repos/daizime/Foliopair/actions/artifacts/18123633145/zip > windows.zip
+          echo '9e7faa6cb4aabc60842cf4709743cd93d48322c078d74b9bbe9e6c75074573a7  windows.zip' | sha256sum --check
+          test "$(unzip -Z1 windows.zip)" = 'Foliopair-0.4.0-win-x64-setup.exe'
+          unzip -q windows.zip
+          sha256sum Foliopair-0.4.0-win-x64-setup.exe
+      - name: Install locked dependencies
+        shell: bash
+        run: |
+          npm install --global pnpm@11.25.0
+          pnpm install --frozen-lockfile
+      - name: Check repository lint
+        run: pnpm lint
+      - name: Linux unit tests with locked dependencies
+        run: pnpm test --maxWorkers=1
+      - name: Build checked Linux tar and Debian packages
+        run: pnpm dist:linux:deb
+      - name: Inspect both Linux payloads
+        shell: bash
+        run: |
+          set -euo pipefail
+          deb=release/Foliopair-0.4.0-linux-x64.deb
+          tarball=release/Foliopair-0.4.0-linux-x64.tar.gz
+          test "$(dpkg-deb -f "$deb" Architecture)" = amd64
+          test "$(dpkg-deb -f "$deb" Version)" = 0.4.0
+          test "$(dpkg-deb -f "$deb" Package)" = paperflow
+          dpkg-deb -x "$deb" "$RUNNER_TEMP/expanded"
+          mkdir "$RUNNER_TEMP/portable"
+          tar xzf "$tarball" -C "$RUNNER_TEMP/portable" --strip-components=1
+          diff --brief --recursive "$RUNNER_TEMP/expanded/opt/Foliopair" "$RUNNER_TEMP/portable"
+          cmp "$RUNNER_TEMP/portable/resources/app.asar" release/linux-unpacked/resources/app.asar
+          test -x "$RUNNER_TEMP/portable/foliopair"
+          test -x "$RUNNER_TEMP/portable/foliopair.bin"
+          test -x "$RUNNER_TEMP/portable/resources/app.asar.unpacked/node_modules/better-sqlite3/prebuilds/linux-x64.node"
+          sha256sum "$deb" "$tarball" release/linux-unpacked/resources/app.asar "$RUNNER_TEMP/portable/foliopair.bin"
+      - name: Audit Windows installer, native modules and ASAR metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          win="$RUNNER_TEMP/candidate/Foliopair-0.4.0-win-x64-setup.exe"
+          7z t "$win" | tail -6
+          7z x -y -o"$RUNNER_TEMP/nsis" "$win" | tail -6
+          payload="$(find "$RUNNER_TEMP/nsis" -type f -name app-64.7z)"
+          test -s "$payload"
+          7z x -y -o"$RUNNER_TEMP/win" "$payload" | tail -6
+          export QA_ASAR_PATH="$(find "$PWD/node_modules" -path '*/@electron/asar/package.json' -print -quit | xargs -r dirname)"
+          test -f "$QA_ASAR_PATH/package.json"
+          node --input-type=commonjs - "$RUNNER_TEMP/win" "$win" <<'NODE'
+          const asar=require(process.env.QA_ASAR_PATH)
+          const {readFileSync,statSync}=require('node:fs'),{join}=require('node:path'),assert=require('node:assert/strict')
+          const dir=process.argv[2]
+          const win=join(dir,'resources/app.asar'),lin='release/linux-unpacked/resources/app.asar'
+          const sha=b=>require('node:crypto').createHash('sha256').update(b).digest('hex')
+          const p=JSON.parse(asar.extractFile(win,'package.json'))
+          assert.equal(p.version,'0.4.0')
+          assert.equal(p.name,'foliopair')
+          assert.equal(p.main,'./out/main/index.js')
+          assert.equal(p.license,'AGPL-3.0-only')
+          assert.deepEqual(p.dependencies,JSON.parse(readFileSync('package.json')).dependencies)
+          for(const path of ['LICENSE','docs/third-party-licenses.md','resources/THIRD-PARTY-NOTICES.txt','resources/icon.png'])assert.equal(sha(asar.extractFile(win,path)),sha(readFileSync(path)),path)
+          for(const key of ['out/main/index.js','out/renderer/index.html','out/preload/index.js'])assert(asar.extractFile(win,key).length>256)
+          const main=asar.extractFile(win,'out/main/index.js').toString()
+          assert(main.includes('https://github.com/daizime/Foliopair/releases'))
+          assert(main.includes('SHA256SUMS-v'))
+          assert(!asar.listPackage(win).some(x=>/\/\.(git|cache|env)|\/tests\/e2e|\/\.github\//.test(x)))
+          const sqlite='node_modules/better-sqlite3/prebuilds/win32-x64.node'
+          assert.equal(sha(readFileSync(win+'.unpacked/'+sqlite)),sha(readFileSync(sqlite)))
+          const checkPE=(path,arch)=>{
+           const b=readFileSync(path)
+           assert.equal(b.readUInt16LE(0),0x5a4d)
+           const offset=b.readUInt32LE(0x3c)
+           assert.equal(b.readUInt32LE(offset),0x4550)
+           if (arch) assert.equal(b.readUInt16LE(offset+4),0x8664)
+           const magic=b.readUInt16LE(offset+24)
+           assert([0x20b,0x10b].includes(magic))
+           const sig=offset+24+(magic===0x20b?112:96)+32
+           return [path.split('/').at(-1),arch?'x64':'installer',b.readUInt32LE(sig+4)>0?'has PE signature data':'unsigned']
+          }
+          console.log('Windows binaries',checkPE(join(dir,'Foliopair.exe'),true),checkPE(win+'.unpacked/'+sqlite,true))
+          if(process.argv[3])console.log(checkPE(process.argv[3],false))
+          const files=a=>asar.listPackage(a).map(n=>n.slice(1)).filter(n=>n.startsWith('out/')&&!asar.statFile(a,n).files).sort()
+          const w=files(win),l=files(lin)
+          const diff=w.filter(f=>!l.includes(f)||sha(asar.extractFile(win,f))!==sha(asar.extractFile(lin,f)))
+          console.log('ASAR',sha(readFileSync(win)),'versions, metadata, source licenses, native engine, update provider verified')
+          console.log('Win/Linux out',w.length,l.length,'matches',w.length-diff.length,'differences',diff.slice(0,12))
+
+          const tree=a=>sha(files(a).map(n=>n+' '+sha(asar.extractFile(a,n))).join('\n'))
+          console.log('Linux file set',tree(lin),'Windows file set',tree(win))
+          assert.equal(tree(lin),'f13b7f9e24a980cbb6936dd7abb4fab1239e024eb30f0932e4d38ef4e918985c')
+          assert.equal(tree(win),tree(lin))
+          for (const [name,a] of [['Linux',lin],['Windows',win]]) {
+            assert.equal(files(a).length,212)
+            console.log(name,'main',sha(asar.extractFile(a,'out/main/index.js')),'preload',sha(asar.extractFile(a,'out/preload/index.js')))
+            assert.equal(JSON.parse(asar.extractFile(a,'package.json')).version,'0.4.0')
+          }
+          NODE
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: foliopair-0.4.0-linux-qa
+          path: |
+            release/Foliopair-0.4.0-linux-x64.tar.gz
+            release/Foliopair-0.4.0-linux-x64.deb
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 2
+      - name: Check a real Debian install, 0.3.0 upgrade and removal on the disposable runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          if dpkg-query -W -f='${Status}' paperflow 2>/dev/null | grep -q 'install ok installed'; then exit 1; fi
+          curl --fail --silent --show-error --location --retry 2 -o "$RUNNER_TEMP/fp-old.deb" https://github.com/daizime/Foliopair/releases/download/v0.3.0/Foliopair-0.3.0-linux-x64.deb
+          echo "6926cc43972454930878ef3729cf8193899b9ad89b26316b3dc6bcfe668c7269  $RUNNER_TEMP/fp-old.deb" | sha256sum -c -
+          test "$(dpkg-deb -f "$RUNNER_TEMP/fp-old.deb" Package)" = paperflow
+          sudo apt-get -q -o Acquire::Retries=2 update
+          sudo apt-get -y -q --no-install-recommends install xvfb xauth dbus-x11 fonts-noto-cjk "$RUNNER_TEMP/fp-old.deb"
+          export QA_PROGRAM=/usr/bin/foliopair
+          export QA_PROFILE="$RUNNER_TEMP/isolated-synthetic-upgrade"
+          mkdir -p "$QA_PROFILE"
+          cat > verify-installed.cjs <<'NODE'
+          const { _electron: electron } = require('@playwright/test')
+          const assert = require('node:assert/strict')
+          const pdf = require('node:fs').readFileSync('tests/fixtures/valid.pdf')
+          async function main() {
+            const app = await electron.launch({executablePath:process.env.QA_PROGRAM,chromiumSandbox:true,args:['--user-data-dir='+process.env.QA_PROFILE]})
+            try {
+              const page = await app.firstWindow()
+              await page.waitForSelector('.app-shell[data-onboarding-ready="true"]',{timeout:20000})
+              const [packaged,version,dir] = await app.evaluate(({app})=>[app.isPackaged,app.getVersion(),app.getPath('userData')])
+              assert.equal(await app.evaluate(({app})=>app.commandLine.hasSwitch('no-sandbox')),false)
+              assert.equal(packaged,true)
+              assert.equal(version,process.env.QA_VERSION)
+              assert.equal(dir.toLowerCase(),process.env.QA_PROFILE.toLowerCase())
+              const result = await page.evaluate(async ({create,base64}) => {
+                const f = window.paperflow
+                if(create) {
+                  await f.importPdfBytes({originalFilename:'Synthetic-Upgrade.pdf',bytes:Uint8Array.from(atob(base64),c=>c.charCodeAt(0))})
+                  const [{id}] = await f.listDocuments()
+                  await f.updatePageCount(id,3)
+                  await f.updateDocumentMeta({documentId:id,starred:true,tags:['synthetic-upgrade']})
+                  await f.saveReaderState({documentId:id,pageNumber:2,scale:1.5,updatedAt:new Date().toISOString()})
+                  await f.createAnnotation({documentId:id,pageNumber:3,color:'yellow',quoteText:'Synthetic quote',note:'Synthetic note',rects:[],sentenceIds:[]})
+                }
+                const docs=await f.listDocuments()
+                const [doc]=docs
+                return [docs.length,doc.tags,doc.starred,(await f.getReaderState(doc.id)).pageNumber,(await f.listAnnotations(doc.id))[0].note,Array.from(new Uint8Array(await f.readPdfBytes(doc.id)))]
+              },{create:version==='0.3.0',base64:pdf.toString('base64')})
+              assert.ok(pdf.equals(Buffer.from(result.pop())))
+              assert.deepEqual(result,[1,['synthetic-upgrade'],true,2,'Synthetic note'])
+              if (version === '0.4.0') {
+                const file = require('node:path').join(process.env.QA_PROFILE,'verified-upgrade.pdf')
+                await app.evaluate(({dialog},filePath)=>{dialog.showSaveDialog=async()=>({canceled:false,filePath})},file)
+                const receipt=await page.evaluate(async()=>{
+                  const f=window.paperflow
+                  const [{id}]=await f.listDocuments()
+                  return f.exportTranslationDocument({
+                    documentId:id,title:'Synthetic upgrade',format:'zh-pdf',
+                    pages:[{pageNumber:1,blocks:[{kind:'paragraph',sourceText:'Synthetic original',translatedText:'Synthetic translation'}]}]
+                  })
+                })
+                assert.equal(receipt.canceled,false)
+                assert.equal(receipt.pageCount,1)
+                const bytes=require('node:fs').readFileSync(file)
+                assert.equal(bytes.subarray(0,5).toString(),'%PDF-')
+                const doc=await require('pdf-lib').PDFDocument.load(bytes)
+                assert.equal(doc.getPageCount(),1)
+                console.log('Verified real PDF export from upgraded installation',bytes.length)
+              }
+              console.log('Installed '+version+' verified synthetic PDF, tag, favorite, reading position, annotation')
+            } finally { await app.close() }
+          }
+          main().catch(error=>{console.error(error);process.exitCode=1})
+          NODE
+          function check_installed() {
+            test "$(dpkg-query -W -f='${Version}' paperflow)" = "$1"
+            test -x /usr/bin/foliopair
+            test "$(stat -c '%u:%g:%a' /opt/Foliopair/chrome-sandbox)" = 0:0:4755
+            grep -Fq 'Exec=/opt/Foliopair/foliopair %U' /usr/share/applications/foliopair.desktop
+            QA_VERSION="$1" xvfb-run -a -s '-screen 0 1920x1080x24 -nolisten tcp' dbus-run-session -- node verify-installed.cjs
+          }
+          check_installed 0.3.0
+          sudo dpkg --install release/Foliopair-0.4.0-linux-x64.deb
+          check_installed 0.4.0
+          cmp /opt/Foliopair/resources/app.asar release/linux-unpacked/resources/app.asar
+          PAPERFLOW_EXECUTABLE=/usr/bin/foliopair xvfb-run -a -s '-screen 0 1920x1080x24 -nolisten tcp' dbus-run-session -- pnpm exec playwright test tests/e2e/bootstrap.spec.ts tests/e2e/security.spec.ts tests/e2e/library.spec.ts tests/e2e/research-workbench.spec.ts --workers=1 --output=test-results/installed
+          sudo dpkg --remove paperflow
+          test ! -e /usr/bin/foliopair
+          test ! -e /opt/Foliopair/foliopair.bin
+          test -s "$QA_PROFILE/foliopair.sqlite"
+          echo 'Debian install, upgrade, smoke, removal and data preservation verified'
