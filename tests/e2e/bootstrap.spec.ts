@@ -27,6 +27,7 @@ test('T01 真实桌面启动、安全隔离与导航阻止', async () => {
       'deleteCustomAiSkill',
       'deleteDocument',
       'deleteFolder',
+      'deleteResearchBook',
       'detectLocalAiClients',
       'enrichCitationMetadata',
       'explainSelection',
@@ -35,6 +36,7 @@ test('T01 真实桌面启动、安全隔离与导航阻止', async () => {
       'exportFolderBibtex',
       'exportFolderPdfs',
       'exportMarkdownContent',
+      'exportResearchBook',
       'exportSlideDeckPptx',
       'exportTranslationDocument',
       'getApplicationStorage',
@@ -61,8 +63,12 @@ test('T01 真实桌面启动、安全隔离与导航阻止', async () => {
       'listDocumentTranslations',
       'listDocuments',
       'listFolders',
+      'listLibraryActivity',
       'listReaderProgress',
+      'listResearchBooks',
       'listTemporaryDocuments',
+      'listTrash',
+      'loadResearchBook',
       'moveApplicationStorage',
       'navigateWebTab',
       'onAiChatStream',
@@ -76,15 +82,18 @@ test('T01 真实桌面启动、安全隔离与导航阻止', async () => {
       'openWebTab',
       'pickCliExecutable',
       'promoteTemporaryDocument',
+      'purgeDocument',
       'quickTranslate',
       'readPdfBytes',
       'renameDocument',
       'resetLibrary',
       'resetUsageStats',
+      'restoreDocument',
       'runAiSkill',
       'saveCustomAiSkill',
       'saveQuickTranslateSettings',
       'saveReaderState',
+      'saveResearchBook',
       'saveResearchProfile',
       'saveTranslationSettings',
       'saveUsagePreferences',
@@ -97,6 +106,7 @@ test('T01 真实桌面启动、安全隔离与导航阻止', async () => {
       'summarizeLiteratureAbstract',
       'testTranslationConnection',
       'translatePage',
+      'translationHistory',
       'updateAnnotation',
       'updateBlockTranslation',
       'updateDocumentMeta',
@@ -105,6 +115,7 @@ test('T01 真实桌面启动、安全隔离与导航阻止', async () => {
       'upsertDocumentRagChunks'
     ])
     const preferences = await app.evaluate(({ BrowserWindow }) => (BrowserWindow.getAllWindows()[0].webContents as unknown as { getLastWebPreferences(): Record<string, unknown> }).getLastWebPreferences())
+    expect(await app.evaluate(({ app }) => app.commandLine.hasSwitch('no-sandbox'))).toBe(false)
     expect(preferences).toMatchObject({ sandbox: true, nodeIntegration: false, contextIsolation: true, webSecurity: true })
     await page.evaluate(() => { window.open('https://example.com'); window.location.href = 'https://example.com' })
     expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.getURL())).toBe('app://bundle/index.html')

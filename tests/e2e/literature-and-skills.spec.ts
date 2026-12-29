@@ -3,10 +3,17 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { PDFDocument, StandardFonts } from 'pdf-lib'
-import { expect, test } from '@playwright/test'
+import { expect, test, type ElectronApplication } from '@playwright/test'
 import { readZipBuffer } from '../../src/main/services/zip-archive'
 import layoutManifest from '../fixtures/verification/layout-analysis/manifest.json'
 import { createTestData, launchApp } from './helpers'
+
+async function expectOnlyMainWindow(app: ElectronApplication): Promise<void> {
+  // Playwright 会将内嵌 WebContentsView 也记作页面。直接验证原生窗口和主页面地址。
+  expect(await app.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows().map(win => win.webContents.getURL())
+  )).toEqual(['app://bundle/index.html'])
+}
 
 async function makeSyntheticPdfBuffer(label: string): Promise<Uint8Array> {
   // 合成素材：供网页直开、403 认证下载与 AI 推荐卡片验证的合成单页 PDF
@@ -402,9 +409,9 @@ test('网页链接直开与临时阅览、403 自动转隔离认证、AI 对话�
     await page.getByTestId('web-pdf-open-temp-btn').click()
 
     await expect(page.getByTestId('web-pdf-modal')).toHaveCount(0, { timeout: 15000 })
-    expect(app.windows().length).toBe(1)
+    await expectOnlyMainWindow(app)
     await expect(page.getByTestId('temp-doc-banner')).toBeVisible({ timeout: 25000 })
-    expect(app.windows().length).toBe(1)
+    await expectOnlyMainWindow(app)
     expect(paywallDirectHit403).toBe(true)
     expect(paywallAuthCookieIssued).toBe(true)
     expect(paywallAuthPdfDownloaded).toBe(true)
@@ -422,7 +429,7 @@ test('网页链接直开与临时阅览、403 自动转隔离认证、AI 对话�
     await page.getByTestId('web-pdf-open-library-btn').click()
     await expect(page.getByTestId('web-pdf-modal')).toHaveCount(0, { timeout: 15000 })
     expect(cookieReuseHits).toBe(1)
-    expect(app.windows().length).toBe(1)
+    await expectOnlyMainWindow(app)
     await expect(page.getByTestId('folder-filter-all')).toContainText('2', { timeout: 10000 })
     expect(await page.locator('.workspace-tab.is-primary').getAttribute('data-testid')).toBe(
       activeTabBeforeCookieReuse
@@ -479,14 +486,14 @@ test('网页链接直开与临时阅览、403 自动转隔离认证、AI 对话�
     await secondCard.getByTestId('ai-paper-import-btn').click()
     await expect(page.getByTestId('library-pending-web-imports')).toBeVisible({ timeout: 15000 })
     await expect(page.getByTestId('library-pending-web-imports')).toContainText('待验证获取')
-    expect(app.windows().length).toBe(1)
+    await expectOnlyMainWindow(app)
     expect(await page.locator('.workspace-tab.is-primary').getAttribute('data-testid')).toBe(
       activeTabBeforeCardImport
     )
 
     await page.getByTestId('pending-web-import-verify-btn').first().click()
     await expect(page.getByTestId('library-pending-web-imports')).toHaveCount(0, { timeout: 25000 })
-    expect(app.windows().length).toBe(1)
+    await expectOnlyMainWindow(app)
     expect(paywallCardAuthDownloaded).toBe(true)
     await expect(page.getByTestId('folder-filter-all')).toContainText('4', { timeout: 10000 })
     await expect(secondCard).toContainText('已在文献库', { timeout: 10000 })
@@ -615,7 +622,7 @@ test('主窗口内嵌网页标签页防遮挡：悬浮 AI 自动停靠、打开�
     await page.getByTestId('web-pdf-open-library-btn').click()
     await expect(page.getByTestId('web-pdf-modal')).toHaveCount(0, { timeout: 10000 })
     await expect(page.getByTestId('library-pending-web-imports')).toBeVisible({ timeout: 10000 })
-    expect(app.windows().length).toBe(1)
+    await expectOnlyMainWindow(app)
 
     // 点击左侧「去验证」：主窗口内嵌打开网页标签页，悬浮 AI 自动停靠右侧防遮挡
     await page.getByTestId('pending-web-import-verify-btn').first().click()

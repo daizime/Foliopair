@@ -20,9 +20,13 @@ export async function launchApp(
   if (factor !== undefined && (!Number.isFinite(factor) || factor <= 0)) {
     throw new Error('deviceScaleFactor must be a finite positive number')
   }
+  const privateKeyring = process.platform === 'linux' && process.env.FOLIOPAIR_E2E_PRIVATE_KEYRING === '1'
   const app = await electron.launch({
+    // Playwright 在 Linux 默认追加禁用沙箱的开关。桌面验收要与正式版保持一致。
+    chromiumSandbox: true,
     ...(process.env.PAPERFLOW_EXECUTABLE ? { executablePath: process.env.PAPERFLOW_EXECUTABLE } : {}),
     args: [
+      ...(privateKeyring ? ['-r', resolve('tests/e2e/linux-keyring.cjs')] : []),
       ...(process.env.PAPERFLOW_EXECUTABLE ? [] : [resolve('out/main/index.js')]),
       ...(options.storageHome ? [] : ['--user-data-dir=' + dataDir]),
       ...(factor === undefined ? [] : ['--force-device-scale-factor=' + factor])
@@ -31,6 +35,10 @@ export async function launchApp(
   })
   try {
     const page = await app.firstWindow()
+    if (privateKeyring) {
+      expect(await app.evaluate(({ safeStorage }) => safeStorage.isEncryptionAvailable() &&
+        safeStorage.getSelectedStorageBackend() === 'gnome_libsecret')).toBe(true)
+    }
     await expect(page.getByText('Foliopair', { exact: true })).toBeVisible()
     await expect(page.locator('.app-shell')).toHaveAttribute('data-onboarding-ready', 'true', { timeout: 15000 })
     if (!options.keepOnboardingOpen) {

@@ -1,6 +1,6 @@
 # Foliopair 架构说明
 
-> v0.3.0 保留 `org.paperflow.desktop`、`window.paperflow` 及旧版数据库、备份的迁移入口。在完成主进程域解耦、前端工作区/翻译队列剥离与大文档资源上限收口的同时，提供数据目录迁移、按需更新、临时阅读、隔离验证标签页、文献片段索引与引用回跳。
+> v0.4.0 保留 `org.paperflow.desktop`、`window.paperflow` 及旧版数据库、备份的迁移入口。在完成主进程域解耦、前端工作区/翻译队列剥离与大文档资源上限收口的同时，提供数据目录迁移、按需更新、临时阅读、隔离验证标签页、文献片段索引与引用回跳。
 
 本说明记录 Foliopair 当前版本的进程与模块、安全边界、IPC 业务契约、本地存储与阅读器生命周期，并保留 T01–T08 沉淀的选区与坐标边界。构建、实机与打包验收以 `implementation-notes.md` 和 `verification/summary.md` 的实际命令和结果为准。
 
@@ -36,7 +36,7 @@ flowchart LR
 | `src/main/services/data-directory.ts` · `application-updates.ts` | 数据目录解析与两阶段 SHA-256 校验迁移（兼容 `paperflow.sqlite` 并在重命名前收拢 WAL）；GitHub Releases 最新版探测、`SHA256SUMS` 与 GitHub 官方域名校验及 Windows 安装包按需校验下载 |
 | `src/main/ipc/index.ts` | 统一校验受信窗口、`mainFrame` 和精确 URL，将同步与异步 Zod 校验错误转换为用户提示。五个业务模块通过同一注册函数接入，分别管理应用、文献库与网页、翻译与对话、检索、导出与备份 |
 | `src/main/services/document-service.ts` | 文件快照/字节导入、扩展名/头/大小检查、SHA-256、去重、临时文件、库副本、删除与孤立文件清理 |
-| `src/main/services/database.ts` · `database/` | `LibraryDatabase` 管理连接、完整性与外键校验、关闭前 WAL checkpoint、设置与译文缓存。`migrations.ts` 按原有版本顺序在同一事务中升级至 v9，`library-search.ts` 复用该连接检索正式文献，`document-tags.ts` 统一标签解析 |
+| `src/main/services/database.ts` · `database/` | `LibraryDatabase` 管理连接、完整性与外键校验、关闭前 WAL checkpoint、设置与译文缓存。`migrations.ts` 按原有版本顺序在同一事务中升级至 v14，`library-search.ts` 复用该连接检索正式文献，`document-tags.ts` 统一标签解析 |
 | `src/main/services/pdf-validation.ts` | 隐藏校验窗口、20 秒超时、专用返回信道与资源销毁 |
 | `src/main/services/translation-service.ts` · `ai/` | `TranslationService` 协调翻译、划句解释、AI 对话、学术技能、OpenAI 兼容请求、缓存与取消。`ai/` 负责提示词、批次拆分、输出解析、公式占位符校验、本机 CLI 发现、授权后执行与进程树清理 |
 | `src/main/services/translation-credentials.ts` | API Key 按完整 Base URL 绑定的 `safeStorage` 加密凭据库（`translation.openaiCredentials.v2`，迁移旧 `translation.openaiApiKey.v1`），仅向渲染层返回 `hasApiKey` / `apiKeyPreview` |
@@ -232,7 +232,7 @@ userData/
 
 主进程按显式 `--user-data-dir`、本机目录配置、旧版文献库、新版默认目录的顺序选择数据目录。Windows 安装器将数据路径存入 `%LOCALAPPDATA%\Foliopair\data-dir.txt`。应用内迁移由主进程打开原生目录选择器，重启时校验复制件，并在新文献库加载成功后清理与来源快照相符的旧文件。旧版数据库在迁移后使用新版文件名。
 
-`PRAGMA user_version = 9` 管理建表与非破坏升级事务：支持从 `v0` 全新初始化，以及从 `v1`–`v8` 在原库上逐级升级并保留已有文献、阅读进度、译文缓存与批注；高于 9 的版本直接拒绝打开。整个迁移在单个事务内完成。启用外键、WAL、5 秒 busy timeout。各版本变更如下：
+`PRAGMA user_version = 14` 管理建表与升级事务。支持全新初始化及从 v1–v13 逐级升级，保留已有文献、阅读进度、译文缓存与批注。高于 14 的版本会拒绝打开。整个迁移在单个事务内完成。启用外键、WAL、5 秒 busy timeout。各版本变更如下：
 
 | `user_version` | 本版新增 |
 | --- | --- |
@@ -245,8 +245,15 @@ userData/
 | 7 | `documents.reading_status` |
 | 8 | `documents.is_temporary` 和 `source_url` |
 | 9 | `chat_messages.citations_json`、`document_rag_chunks` 和 `document_rag_embeddings` |
+| 10 | `original_pages` 及其全文索引和维护触发器 |
+| 11 | `annotations.additional_pages_json` 存储跨页批注 |
+| 12 | `document_trash` 与 `active_documents` 视图 |
+| 13 | `translation_revisions` 保存段落译文历史 |
+| 14 | `research_books` 与 `research_sources` 存储主题、来源与证据 |
 
-共九张业务表。
+科研主题的业务入口位于 `src/main/ipc/research.ts`。保存使用修订号防止覆盖。移入回收站的文献保留证据并在工作台中隐藏，恢复后重现。永久清除文献时级联删除关联来源。科研主题的 ZIP 备份需要显式勾选。
+
+以下为基础业务表。
 
 | 表 | 字段与约束 |
 | --- | --- |
