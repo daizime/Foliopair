@@ -1,0 +1,57 @@
+name: Foliopair 0.4.0 Windows QA
+on:
+  push:
+    branches: [codex/qa-v0.4.0]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 55
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: baf740dfcfef72ec49a11848ad6e1c2c6cc89e3c
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24.22.3
+          package-manager-cache: false
+      - name: Install locked dependencies
+        shell: pwsh
+        run: |
+          npm install --global pnpm@11.25.0
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          pnpm install --frozen-lockfile
+      - name: Unit tests including native file locking
+        run: pnpm test --maxWorkers=1
+      - name: Build offline NSIS installer
+        run: pnpm dist:win
+      - name: Check and install in temporary runner
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = (Resolve-Path 'release/Foliopair-0.4.0-win-x64-setup.exe').Path
+          $folder = Join-Path $env:RUNNER_TEMP 'FP040'
+          $installed = Join-Path $folder 'Foliopair.exe'
+          $uninstaller = Join-Path $folder 'Uninstall Foliopair.exe'
+          Get-FileHash -Path $exe -Algorithm SHA256
+          $result = Start-Process -FilePath $exe -ArgumentList "/S /D=$folder" -Wait -PassThru
+          if ($result.ExitCode -ne 0 -or !(Test-Path $installed) -or !(Test-Path $uninstaller)) { throw 'Install failed' }
+          if ((Get-Item -LiteralPath $installed).VersionInfo.ProductVersion -notmatch '^0\.4\.0(\.0)?$') { throw 'Wrong version' }
+          $env:PAPERFLOW_EXECUTABLE = $installed
+          pnpm exec playwright test tests/e2e/bootstrap.spec.ts tests/e2e/security.spec.ts tests/e2e/library.spec.ts tests/e2e/research-workbench.spec.ts --workers=1 --output=test-results/installed
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $result = Start-Process -FilePath $uninstaller -ArgumentList '/S' -Wait -PassThru
+          if ($result.ExitCode -ne 0 -or (Test-Path $installed)) { throw 'Uninstall failed' }
+      - name: Run desktop regression with synthetic fixtures
+        run: pnpm exec playwright test --workers=1 --output=test-results/full
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: foliopair-0.4.0-windows-qa
+          path: release/Foliopair-0.4.0-win-x64-setup.exe
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 2
