@@ -1,0 +1,129 @@
+name: Foliopair 0.4.0 Linux packaging and asset checks
+on:
+  push:
+    branches: [codex/qa-v0.4.0]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24.22.3
+          package-manager-cache: false
+      - name: Verify Windows artifact archive from runner 52469755082
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/candidate"
+          cd "$RUNNER_TEMP/candidate"
+          gh api repos/daizime/Foliopair/actions/artifacts/18124320088/zip > windows.zip
+          echo 'a107c088643d289aa98df65308d7a59d8f6806e363784bc0535b792ce0f0cb43  windows.zip' | sha256sum --check
+          test "$(unzip -Z1 windows.zip)" = 'Foliopair-0.4.0-win-x64-setup.exe'
+          unzip -q windows.zip
+          sha256sum Foliopair-0.4.0-win-x64-setup.exe
+      - name: Install locked dependencies
+        shell: bash
+        run: |
+          npm install --global pnpm@11.25.0
+          pnpm install --frozen-lockfile
+      - name: Linux unit tests with locked dependencies
+        run: pnpm test --maxWorkers=1
+      - name: Build checked Linux tar and Debian packages
+        run: pnpm dist:linux:deb
+      - name: Inspect both Linux payloads
+        shell: bash
+        run: |
+          set -euo pipefail
+          deb=release/Foliopair-0.4.0-linux-x64.deb
+          tarball=release/Foliopair-0.4.0-linux-x64.tar.gz
+          test "$(dpkg-deb -f "$deb" Architecture)" = amd64
+          test "$(dpkg-deb -f "$deb" Version)" = 0.4.0
+          test "$(dpkg-deb -f "$deb" Package)" = paperflow
+          dpkg-deb -x "$deb" "$RUNNER_TEMP/expanded"
+          mkdir "$RUNNER_TEMP/portable"
+          tar xzf "$tarball" -C "$RUNNER_TEMP/portable" --strip-components=1
+          diff --brief --recursive "$RUNNER_TEMP/expanded/opt/Foliopair" "$RUNNER_TEMP/portable"
+          cmp "$RUNNER_TEMP/portable/resources/app.asar" release/linux-unpacked/resources/app.asar
+          test -x "$RUNNER_TEMP/portable/foliopair"
+          test -x "$RUNNER_TEMP/portable/foliopair.bin"
+          test -x "$RUNNER_TEMP/portable/resources/app.asar.unpacked/node_modules/better-sqlite3/prebuilds/linux-x64.node"
+          sha256sum "$deb" "$tarball" release/linux-unpacked/resources/app.asar "$RUNNER_TEMP/portable/foliopair.bin"
+      - name: Audit Windows installer, native modules and ASAR metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          win="$RUNNER_TEMP/candidate/Foliopair-0.4.0-win-x64-setup.exe"
+          7z t "$win" | tail -6
+          7z x -y -o"$RUNNER_TEMP/nsis" "$win" | tail -6
+          payload="$(find "$RUNNER_TEMP/nsis" -type f -name app-64.7z)"
+          test -s "$payload"
+          7z x -y -o"$RUNNER_TEMP/win" "$payload" | tail -6
+          export QA_ASAR_PATH="$(find "$PWD/node_modules" -path '*/@electron/asar/package.json' -print -quit | xargs -r dirname)"
+          test -f "$QA_ASAR_PATH/package.json"
+          node --input-type=commonjs - "$RUNNER_TEMP/win" "$win" <<'NODE'
+          const asar=require(process.env.QA_ASAR_PATH)
+          const {readFileSync,statSync}=require('node:fs'),{join}=require('node:path'),assert=require('node:assert/strict')
+          const dir=process.argv[2]
+          const win=join(dir,'resources/app.asar'),lin='release/linux-unpacked/resources/app.asar'
+          const sha=b=>require('node:crypto').createHash('sha256').update(b).digest('hex')
+          const p=JSON.parse(asar.extractFile(win,'package.json'))
+          assert.equal(p.version,'0.4.0')
+          assert.equal(p.name,'foliopair')
+          assert.equal(p.main,'./out/main/index.js')
+          assert.equal(p.license,'AGPL-3.0-only')
+          assert.deepEqual(p.dependencies,JSON.parse(readFileSync('package.json')).dependencies)
+          for(const path of ['LICENSE','docs/third-party-licenses.md','resources/THIRD-PARTY-NOTICES.txt','resources/icon.png'])assert.equal(sha(asar.extractFile(win,path)),sha(readFileSync(path)),path)
+          for(const key of ['out/main/index.js','out/renderer/index.html','out/preload/index.js'])assert(asar.extractFile(win,key).length>256)
+          const main=asar.extractFile(win,'out/main/index.js').toString()
+          assert(main.includes('https://github.com/daizime/Foliopair/releases'))
+          assert(main.includes('SHA256SUMS-v'))
+          assert(!asar.listPackage(win).some(x=>/\/\.(git|cache|env)|\/tests\/e2e|\/\.github\//.test(x)))
+          const sqlite='node_modules/better-sqlite3/prebuilds/win32-x64.node'
+          assert.equal(sha(readFileSync(win+'.unpacked/'+sqlite)),sha(readFileSync(sqlite)))
+          const checkPE=(path,arch)=>{
+           const b=readFileSync(path)
+           assert.equal(b.readUInt16LE(0),0x5a4d)
+           const offset=b.readUInt32LE(0x3c)
+           assert.equal(b.readUInt32LE(offset),0x4550)
+           if (arch) assert.equal(b.readUInt16LE(offset+4),0x8664)
+           const magic=b.readUInt16LE(offset+24)
+           assert([0x20b,0x10b].includes(magic))
+           const sig=offset+24+(magic===0x20b?112:96)+32
+           return [path.split('/').at(-1),arch?'x64':'installer',b.readUInt32LE(sig+4)>0?'has PE signature data':'unsigned']
+          }
+          console.log('Windows binaries',checkPE(join(dir,'Foliopair.exe'),true),checkPE(win+'.unpacked/'+sqlite,true))
+          if(process.argv[3])console.log(checkPE(process.argv[3],false))
+          const files=a=>asar.listPackage(a).map(n=>n.slice(1)).filter(n=>n.startsWith('out/')&&!asar.statFile(a,n).files).sort()
+          const w=files(win),l=files(lin)
+          const diff=w.filter(f=>!l.includes(f)||sha(asar.extractFile(win,f))!==sha(asar.extractFile(lin,f)))
+          console.log('ASAR',sha(readFileSync(win)),'versions, metadata, source licenses, native engine, update provider verified')
+          console.log('Win/Linux out',w.length,l.length,'matches',w.length-diff.length,'differences',diff.slice(0,12))
+
+          const tree=a=>sha(files(a).map(n=>n+' '+sha(asar.extractFile(a,n))).join('\n'))
+          console.log('Linux file set',tree(lin),'Windows file set',tree(win))
+          for (const [name,a] of [['Linux',lin],['Windows',win]]) {
+            assert.equal(files(a).length,212)
+            console.log(name,'main',sha(asar.extractFile(a,'out/main/index.js')),'preload',sha(asar.extractFile(a,'out/preload/index.js')))
+            assert.equal(JSON.parse(asar.extractFile(a,'package.json')).version,'0.4.0')
+          }
+          NODE
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: foliopair-0.4.0-linux-qa
+          path: |
+            release/Foliopair-0.4.0-linux-x64.tar.gz
+            release/Foliopair-0.4.0-linux-x64.deb
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 2
