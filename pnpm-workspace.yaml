@@ -2,6 +2,8 @@ packages:
   - .
 allowBuilds:
   electron: true
+  # Windows 只构建 NSIS，显式拒绝未使用的 Squirrel 安装器脚本。
+  electron-winstaller: false
   better-sqlite3: true
   esbuild: true
   '@tailwindcss/oxide': true
