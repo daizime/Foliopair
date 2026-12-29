@@ -1,5 +1,5 @@
 import { BrowserWindow, session } from 'electron'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -239,7 +239,8 @@ export function renderTranslationHtmlToPdfBuffer(html: string): Promise<Buffer> 
 }
 
 async function renderHtmlToPdf(html: string): Promise<Buffer> {
-  const tempDir = mkdtempSync(join(tmpdir(), 'foliopair-pdf-export-'))
+  // Chromium 会展开 Windows 8.3 短路径。先解析实际目录，仍然只允许本次导出的唯一文件 URL。
+  const tempDir = mkdtempSync(join(realpathSync.native(tmpdir()), 'foliopair-pdf-export-'))
   const htmlPath = join(tempDir, 'export.html')
   const allowedUrl = pathToFileURL(htmlPath).href
   const exportSession = session.fromPartition(PDF_EXPORT_PARTITION)

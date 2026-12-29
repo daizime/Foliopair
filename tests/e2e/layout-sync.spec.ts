@@ -139,6 +139,10 @@ test('双栏学术布局结构对齐、阅读顺序重排、单句高亮与同�
     await page.keyboard.press('Control+C')
     expect(await app.evaluate(({ clipboard }) => clipboard.readText())).toContain('Every sentence keeps unscaled boxes')
 
+    // 上一步划词浮窗会遮挡右栏目标句。先正常关闭浮窗，再测量和拖选。
+    await page.getByTestId('quick-translate-close').click()
+    await expect(page.getByTestId('quick-translate-popover')).toHaveCount(0)
+
     // 3b. 右栏未译底图拖拽选句：从第 1 句扫选到第 2 句（左栏同步高亮）+ 仅拖选第 2 句不串扰上一句
     await waitForScrollIdle(page.locator('.translation-scroll'))
     const pairFirstOrder = await page.evaluate(() => {
