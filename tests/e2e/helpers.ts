@@ -39,6 +39,19 @@ export async function launchApp(
       expect(await app.evaluate(({ safeStorage }) => safeStorage.isEncryptionAvailable() &&
         safeStorage.getSelectedStorageBackend() === 'gnome_libsecret')).toBe(true)
     }
+    // 先确定常规桌面窗口，再检查宽屏品牌文字。窄屏样式另由启动测试实际缩放验证。
+    if (factor !== undefined || await page.evaluate(() => window.innerWidth <= 1040)) {
+      await app.evaluate(({ BrowserWindow }) => {
+        const win = BrowserWindow.getAllWindows()[0]
+        if (!win) return
+        win.setMinimumSize(1080, 680)
+        win.setSize(1440, 900)
+      })
+      await expect.poll(() => page.evaluate(() => window.innerWidth > 1040 && window.innerHeight >= 620)).toBe(true)
+    }
+    if (factor !== undefined) {
+      await expect.poll(() => page.evaluate(() => window.devicePixelRatio)).toBeCloseTo(factor, 2)
+    }
     await expect(page.getByText('Foliopair', { exact: true })).toBeVisible()
     await expect(page.locator('.app-shell')).toHaveAttribute('data-onboarding-ready', 'true', { timeout: 15000 })
     if (!options.keepOnboardingOpen) {
@@ -47,16 +60,6 @@ export async function launchApp(
         await skipBtn.click()
         await expect(page.getByTestId('onboarding-modal')).toBeHidden({ timeout: 10000 })
       }
-    }
-    if (factor !== undefined) {
-      await app.evaluate(({ BrowserWindow }) => {
-        const win = BrowserWindow.getAllWindows()[0]
-        if (!win) return
-        win.setMinimumSize(1080, 680)
-        win.setSize(1440, 900)
-      })
-      await expect.poll(() => page.evaluate(() => window.innerWidth >= 1040 && window.innerHeight >= 620)).toBe(true)
-      await expect.poll(() => page.evaluate(() => window.devicePixelRatio)).toBeCloseTo(factor, 2)
     }
     return { app, page }
   } catch (error) {

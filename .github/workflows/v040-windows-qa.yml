@@ -27,7 +27,15 @@ jobs:
       - name: Unit tests including native file locking
         run: pnpm test --maxWorkers=1
       - name: Build offline NSIS installer
+        id: package
         run: pnpm dist:win
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: foliopair-0.4.0-windows-qa
+          path: release/Foliopair-0.4.0-win-x64-setup.exe
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 2
       - name: Check and install in temporary runner
         shell: pwsh
         run: |
@@ -36,7 +44,9 @@ jobs:
           $folder = Join-Path $env:RUNNER_TEMP 'FP040'
           $installed = Join-Path $folder 'Foliopair.exe'
           $uninstaller = Join-Path $folder 'Uninstall Foliopair.exe'
-          Get-FileHash -Path $exe -Algorithm SHA256
+          Write-Host ("Setup SHA256 " + (Get-FileHash -Path $exe -Algorithm SHA256).Hash)
+          Add-Type -AssemblyName System.Windows.Forms
+          Write-Host ([System.Windows.Forms.Screen]::PrimaryScreen.Bounds)
           $result = Start-Process -FilePath $exe -ArgumentList "/S /D=$folder" -Wait -PassThru
           if ($result.ExitCode -ne 0 -or !(Test-Path $installed) -or !(Test-Path $uninstaller)) { throw 'Install failed' }
           if ((Get-Item -LiteralPath $installed).VersionInfo.ProductVersion -notmatch '^0\.4\.0(\.0)?$') { throw 'Wrong version' }
@@ -45,12 +55,63 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $result = Start-Process -FilePath $uninstaller -ArgumentList '/S' -Wait -PassThru
           if ($result.ExitCode -ne 0 -or (Test-Path $installed)) { throw 'Uninstall failed' }
+      - name: Upgrade published 0.3.0 with an isolated synthetic profile
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $oldExe = Join-Path $env:RUNNER_TEMP 'FP-030.exe'
+          Invoke-WebRequest -Uri 'https://github.com/daizime/Foliopair/releases/download/v0.3.0/Foliopair-0.3.0-win-x64-setup.exe' -OutFile $oldExe
+          if ((Get-FileHash -Path $oldExe -Algorithm SHA256).Hash -ne '0c16c2eb017c0c4ddb2a51037bedc25a85f98db3fb955d4a29b373f33ab5914c') { throw 'Unexpected 0.3.0 hash' }
+          $folder = Join-Path $env:RUNNER_TEMP 'FPUpgrade'
+          $env:QA_PROGRAM = Join-Path $folder 'Foliopair.exe'
+          $env:QA_PROFILE = Join-Path $env:RUNNER_TEMP 'FoliopairSyntheticProfile'
+          $exercise = @'
+          const { _electron: electron } = require('@playwright/test')
+          const assert = require('node:assert/strict')
+          const pdf = require('node:fs').readFileSync('tests/fixtures/valid.pdf')
+          async function main() {
+            const app = await electron.launch({executablePath:process.env.QA_PROGRAM,chromiumSandbox:true,args:['--user-data-dir='+process.env.QA_PROFILE]})
+            try {
+              const page = await app.firstWindow()
+              await page.waitForSelector('.app-shell[data-onboarding-ready="true"]',{timeout:20000})
+              const [packaged,version,dir] = await app.evaluate(({app})=>[app.isPackaged,app.getVersion(),app.getPath('userData')])
+              assert.equal(packaged,true)
+              assert.equal(version,process.env.QA_VERSION)
+              assert.equal(dir.toLowerCase(),process.env.QA_PROFILE.toLowerCase())
+              const result = await page.evaluate(async ({create,base64}) => {
+                const f = window.paperflow
+                if(create) {
+                  await f.importPdfBytes({originalFilename:'Synthetic-Upgrade.pdf',bytes:Uint8Array.from(atob(base64),c=>c.charCodeAt(0))})
+                  const [{id}] = await f.listDocuments()
+                  await f.updatePageCount(id,3)
+                  await f.updateDocumentMeta({documentId:id,starred:true,tags:['synthetic-upgrade']})
+                  await f.saveReaderState({documentId:id,pageNumber:2,scale:1.5,updatedAt:new Date().toISOString()})
+                  await f.createAnnotation({documentId:id,pageNumber:3,color:'yellow',quoteText:'Synthetic quote',note:'Synthetic note',rects:[],sentenceIds:[]})
+                }
+                const docs=await f.listDocuments()
+                const [doc]=docs
+                return [docs.length,doc.tags,doc.starred,(await f.getReaderState(doc.id)).pageNumber,(await f.listAnnotations(doc.id))[0].note,Array.from(new Uint8Array(await f.readPdfBytes(doc.id)))]
+              },{create:version==='0.3.0',base64:pdf.toString('base64')})
+              assert.ok(pdf.equals(Buffer.from(result.pop())))
+              assert.deepEqual(result,[1,['synthetic-upgrade'],true,2,'Synthetic note'])
+              console.log('Installed '+version+' verified synthetic PDF, tag, favorite, reading position, annotation')
+            } finally { await app.close() }
+          }
+          main().catch(error=>{console.error(error);process.exitCode=1})
+          '@
+          $result = Start-Process -FilePath $oldExe -ArgumentList "/S /D=$folder" -Wait -PassThru
+          if ($result.ExitCode -ne 0) { throw '0.3.0 install failed' }
+          $env:QA_VERSION = '0.3.0'
+          $exercise | node --input-type=commonjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $exe = (Resolve-Path 'release/Foliopair-0.4.0-win-x64-setup.exe').Path
+          $result = Start-Process -FilePath $exe -ArgumentList '/S --updated' -Wait -PassThru
+          if ($result.ExitCode -ne 0) { throw 'Silent upgrade failed' }
+          $env:QA_VERSION = '0.4.0'
+          $exercise | node --input-type=commonjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $result = Start-Process -FilePath (Join-Path $folder 'Uninstall Foliopair.exe') -ArgumentList '/S' -Wait -PassThru
+          if ($result.ExitCode -ne 0 -or (Test-Path $env:QA_PROGRAM)) { throw 'Uninstall after upgrade failed' }
       - name: Run desktop regression with synthetic fixtures
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         run: pnpm exec playwright test --workers=1 --output=test-results/full
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: foliopair-0.4.0-windows-qa
-          path: release/Foliopair-0.4.0-win-x64-setup.exe
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 2

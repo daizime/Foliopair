@@ -4,6 +4,20 @@ test('T01 真实桌面启动、安全隔离与导航阻止', async () => {
   const { app, page } = await launchApp(await createTestData())
   try {
     await expect(page.getByText('Foliopair', { exact: true })).toBeVisible()
+    await app.evaluate(({ BrowserWindow }) => {
+      const win = BrowserWindow.getAllWindows()[0]
+      win.setMinimumSize(900, 640)
+      win.setSize(980, 720)
+    })
+    await expect.poll(() => page.evaluate(() => window.innerWidth <= 1040)).toBe(true)
+    await expect(page.locator('.app-header__brand strong')).toBeHidden()
+    await expect(page.locator('.app-header__brand .brand-mark')).toBeInViewport()
+    await page.getByRole('button', { name: '命令与本地检索' }).click()
+    await expect(page.getByLabel('查找命令和文献')).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(page.getByLabel('查找命令和文献')).toBeHidden()
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1440, 900))
+    await expect(page.getByText('Foliopair', { exact: true })).toBeVisible()
     await expect(page.getByTestId('empty-reader-stage')).toContainText('Foliopair 双栏对照阅读工作台')
     expect(await page.evaluate(() => typeof (globalThis as Record<string, unknown>).require)).toBe('undefined')
     expect(await page.evaluate(() => Object.keys(window.paperflow).sort())).toEqual([

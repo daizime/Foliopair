@@ -21,6 +21,7 @@ import {
   type SafeStorageAdapter
 } from '../../src/main/services/translation-service'
 import { saveTranslationSettingsSchema } from '../../src/shared/schemas'
+import { writeSyntheticNodeCli } from '../synthetic-node-cli'
 
 let workRoot: string
 let dbPath: string
@@ -409,7 +410,7 @@ describe('TranslationService 双引擎翻译与密钥保护', () => {
 
   test('CLI 模式：stdin 传参调用本机 Node 桩脚本并支持参数注入拦截', async () => {
     const stubScript = join(workRoot, 'cli-stub.mjs')
-    await writeFile(
+    const cli = await writeSyntheticNodeCli(
       stubScript,
       [
         "import { readFileSync } from 'node:fs'",
@@ -417,8 +418,7 @@ describe('TranslationService 双引擎翻译与密钥保护', () => {
         "const arrStart = input.lastIndexOf('[')",
         'const items = JSON.parse(input.slice(arrStart))',
         'console.log(JSON.stringify({ translations: items.map(x => ({ id: x.id, text: "CLI译：" + x.text })) }))'
-      ].join('\n'),
-      'utf8'
+      ].join('\n')
     )
 
     // 确认 Zod 拒绝危险 Shell 元字符注入
@@ -444,9 +444,9 @@ describe('TranslationService 双引擎翻译与密钥保护', () => {
         openai: { baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
         cli: {
           preset: 'custom',
-          command: process.execPath,
+          command: cli.command,
           model: '',
-          extraArgs: [stubScript],
+          extraArgs: cli.extraArgs,
           timeoutSec: 30
         }
       })
@@ -456,7 +456,7 @@ describe('TranslationService 双引擎翻译与密钥保护', () => {
       expect(testRes.ok).toBe(true)
       expect(testRes.testedProvider).toBe('cli')
       expect(testRes.testedLabel).toBe('自定义 CLI')
-      expect(testRes.testedTarget).toBe(process.execPath)
+      expect(testRes.testedTarget).toBe(cli.command)
       expect(testRes.sampleOutput).toContain('CLI译：')
 
       const pageRes = await service.translatePage({
@@ -475,9 +475,9 @@ describe('TranslationService 双引擎翻译与密钥保护', () => {
         openai: { baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
         cli: {
           preset: 'custom',
-          command: process.execPath,
+          command: cli.command,
           model: '',
-          extraArgs: [stubScript],
+          extraArgs: cli.extraArgs,
           timeoutSec: 30
         }
       })
@@ -487,9 +487,9 @@ describe('TranslationService 双引擎翻译与密钥保护', () => {
         openai: { baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
         cli: {
           preset: 'custom',
-          command: process.execPath,
+          command: cli.command,
           model: '',
-          extraArgs: [stubScript],
+          extraArgs: cli.extraArgs,
           timeoutSec: 30
         }
       })

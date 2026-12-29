@@ -7,6 +7,7 @@ import { PDFDocument } from 'pdf-lib'
 import layoutManifest from '../fixtures/verification/layout-analysis/manifest.json'
 import { createTestData, importFixture, launchApp } from './helpers'
 import { traceSelection } from './selection-probe'
+import { writeSyntheticNodeCli } from '../synthetic-node-cli'
 
 async function waitForPageReady(page: Page, pageNumber: number): Promise<void> {
   await expect(page.locator(`.pdf-page[data-page-number="${pageNumber}"]`)).toHaveAttribute('data-rendered', 'true', {
@@ -96,7 +97,7 @@ test('1:1 双栏对照、文献库收起、原页底图覆写译文、OpenAI 兼
 
   const cliTempDir = await mkdtemp(join(tmpdir(), 'paperflow-e2e-cli-'))
   const cliStubPath = join(cliTempDir, 'stub-cli.mjs')
-  await writeFile(
+  const cli = await writeSyntheticNodeCli(
     cliStubPath,
     [
       "import { readFileSync } from 'node:fs'",
@@ -105,8 +106,7 @@ test('1:1 双栏对照、文献库收起、原页底图覆写译文、OpenAI 兼
       'const blocks = JSON.parse(raw.slice(start))',
       'const translations = blocks.map(item => ({ id: item.id, text: [(item.text.includes("Deterministic Layout Pipeline") ? "CLI复译：面向本地科研阅读器的确定性版面流水线" : "CLI复译：" + item.text.replace(/⟪M\\d+⟫/g, "").slice(0, 16)), ...(item.text.match(/⟪M\\d+⟫/g) ?? [])].join(" ") }))',
       'console.log(JSON.stringify({ translations }))'
-    ].join('\n'),
-    'utf8'
+    ].join('\n')
   )
 
   const dataDir = await createTestData()
@@ -678,10 +678,10 @@ test('1:1 双栏对照、文献库收起、原页底图覆写译文、OpenAI 兼
     await expect(deckTrigger).toHaveAttribute('data-engine-id', 'cli-custom')
     await running.app.evaluate(({ dialog }, exePath) => {
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [exePath] })
-    }, process.execPath)
+    }, cli.command)
     await p2.getByRole('button', { name: '浏览程序…', exact: true }).click()
-    await expect(p2.getByLabel('CLI 命令', { exact: true })).toHaveValue(process.execPath)
-    await p2.getByLabel('CLI 附加参数', { exact: true }).fill(cliStubPath)
+    await expect(p2.getByLabel('CLI 命令', { exact: true })).toHaveValue(cli.command)
+    await p2.getByLabel('CLI 附加参数', { exact: true }).fill(cli.extraArgs.join(' '))
     const cliTestBtn = p2.getByTestId('translation-test-btn')
     await expect(cliTestBtn).toContainText('测试 CLI（自定义 CLI）')
     // 原生确认结果由测试模拟。拒绝后依旧保留现有引擎，接受后实际运行合成 CLI。
@@ -1045,9 +1045,11 @@ test('主动开启双栏并确认后预译前两页，普通打开及恢复视�
     await expect(page.locator('.pdf-page[data-page-number="1"]')).toHaveAttribute('data-rendered', 'true', {
       timeout: 30000
     })
-    await expect(page.locator('.pdf-page[data-page-number="1"] .textLayer')).toContainText('高性能事务引擎', {
+    // Linux 的 Noto CJK 经 Chromium 打印后可能提取出康熙部首“⾼”。在相同文字上比较兼容字形。
+    const chinesePage = page.locator('.pdf-page[data-page-number="1"] .textLayer')
+    await expect.poll(async () => (await chinesePage.textContent())?.normalize('NFKC'), {
       timeout: 15000
-    })
+    }).toContain('高性能事务引擎')
     await expect(page.locator('.translation-panel')).toHaveCount(0)
     await page.waitForTimeout(800)
     await expect(page.getByTestId('translation-unconfigured-prompt')).toHaveCount(0)
@@ -1159,6 +1161,7 @@ test('主动开启双栏并确认后预译前两页，普通打开及恢复视�
     await p2.getByRole('group', { name: '视图模式', exact: true }).getByRole('button', { name: '双栏', exact: true }).click()
     await expect(p2.locator('.translation-panel')).toBeVisible()
     await p2.waitForTimeout(800)
+    expect(requests).toHaveLength(requestCountBeforeRestart)
     expect(requests.filter(r => r.firstText.includes('分布式') || r.firstText.includes('协同缓冲池')).length).toBe(0)
 
     expect(failures).toEqual([])
