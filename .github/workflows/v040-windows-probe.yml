@@ -1,0 +1,80 @@
+name: Foliopair Windows verification of ZIP, PDF and settings
+on:
+  push:
+    branches: [codex/qa-v0.4.0]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24.22.3
+          package-manager-cache: false
+      - name: Install locked dependencies
+        shell: pwsh
+        run: |
+          npm install --global pnpm@11.25.0
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          pnpm install --frozen-lockfile
+      - name: Build test candidate with diagnostics limited to test files
+        shell: pwsh
+        run: |
+          pnpm build
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          @'
+          const {readFileSync,writeFileSync,realpathSync}=require('node:fs')
+          const {tmpdir}=require('node:os')
+          console.log("QA temporary paths",tmpdir(),realpathSync.native(tmpdir()))
+          const a='tests/e2e/advanced-study.spec.ts'
+          const w='tests/e2e/workflow-upgrades.spec.ts'
+          let s=readFileSync(a,'utf8')
+          s=s.replace(/\x60Expand-Archive -LiteralPath/,'`$ErrorActionPreference = "Stop"; Expand-Archive -LiteralPath')
+            .replace("{ stdio: 'pipe' }","{ stdio: 'inherit' }")
+            .replace("expect(existsSync(join(nativeUnzipDir, 'library.bib')))","console.log('QA native unzip target',nativeUnzipDir,'entries',Array.from(zipEntries.keys())); expect(existsSync(join(nativeUnzipDir, 'library.bib')))")
+          writeFileSync(a,s)
+          s=readFileSync(w,'utf8').replace("    const exportPdfPath =",`
+              await app.evaluate(({app})=>{
+                const results=[]
+                ;(globalThis as any).__qaPrint = results
+                app.on('browser-window-created',(_event,win)=>{
+                  results.push('hidden window created')
+                  win.webContents.on('did-fail-load',(_e,code,desc,url)=>{ results.push([code,desc,url.split('?')[0]]) })
+                  win.webContents.on('did-finish-load',()=>{ results.push('loaded') })
+                  win.on('closed',()=>{ results.push('closed') })
+                })
+              })
+              await page.evaluate(()=>{
+                const alerts = new Set()
+                ;(window as any).__qaAlerts=alerts
+                new MutationObserver(()=>{
+                  const msg=document.querySelector('.library-error-banner, .library-feedback--success')?.textContent
+                  if(msg) alerts.add(msg.slice(0,320))
+                }).observe(document.body,{subtree:true,childList:true,characterData:true})
+              })
+              const exportPdfPath =`)
+            .replace("    }, { timeout: 20000 }).toBe('%PDF-')",`    }, { timeout: 20000 }).toBe('%PDF-').finally(async()=>{
+                console.log('QA export alerts',await page.evaluate(()=>Array.from((window as any).__qaAlerts)))
+                console.log('QA export events',await app.evaluate(()=>(globalThis as any).__qaPrint))
+              })`)
+          writeFileSync(w,s)
+          '@ | node --input-type=commonjs
+      - name: Three reported cases in the stock Windows temporary directory
+        shell: pwsh
+        run: |
+          pnpm exec playwright test tests/e2e/advanced-study.spec.ts tests/e2e/quick-translate.spec.ts tests/e2e/workflow-upgrades.spec.ts --workers=1 --output=test-results/default
+      - name: Cross-check with a distinct canonical temporary path
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $env:TEMP = Join-Path $env:RUNNER_TEMP 'Foliopair synthetic long path'
+          $env:TMP = $env:TEMP
+          New-Item -ItemType Directory -Path $env:TEMP -Force | Out-Null
+          pnpm exec playwright test tests/e2e/advanced-study.spec.ts tests/e2e/quick-translate.spec.ts tests/e2e/workflow-upgrades.spec.ts --workers=1 --output=test-results/canonical

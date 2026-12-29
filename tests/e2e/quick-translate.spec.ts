@@ -252,8 +252,10 @@ test('划选免 Token 即时翻译：离线词典、本页译作反查、整句�
     await settingsDialog.getByRole('button', { name: '划词翻译', exact: true }).click()
     const onlineToggle = settingsDialog.getByTestId('settings-quick-translate-online-toggle')
     await expect(onlineToggle).not.toBeChecked()
-    await onlineToggle.check()
+    // 受控复选框要等主进程保存设置后才会更新，不能在 click 返回时立即判断状态。
+    await onlineToggle.click()
     await expect(onlineToggle).toBeChecked()
+    expect((await page.evaluate(() => window.paperflow.getQuickTranslateSettings())).onlineEnabled).toBe(true)
     await settingsDialog.getByRole('button', { name: '关闭应用设置', exact: true }).click()
     await page.keyboard.press('Escape')
     const finishSentence = await traceSelection(page, 'quick-translate-selection')
@@ -361,8 +363,9 @@ test('划选免 Token 即时翻译：离线词典、本页译作反查、整句�
     }
     const masterToggle = settingsDialog.getByTestId('settings-quick-translate-enabled-toggle')
     await expect(masterToggle).toBeChecked()
-    await masterToggle.uncheck()
+    await masterToggle.click()
     await expect(masterToggle).not.toBeChecked()
+    expect((await page.evaluate(() => window.paperflow.getQuickTranslateSettings())).enabled).toBe(false)
     await settingsDialog.getByRole('button', { name: '关闭应用设置', exact: true }).click()
 
     await dragSelectTextInPage1(page, 'throughput')
